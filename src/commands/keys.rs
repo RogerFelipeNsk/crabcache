@@ -1,6 +1,7 @@
 //! Keyspace commands: DEL/EXISTS, expiry, TYPE, KEYS/SCAN, RENAME, DBSIZE/FLUSH.
 
 use super::Ctx;
+use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
 use crate::store::{Clock, Shard};
 use crate::util::{eq_ic, glob_match, parse_i64};
@@ -11,6 +12,8 @@ pub fn del(c: &mut Ctx, args: &Args) {
         let (mut g, h) = c.db.lock_key(key);
         if let Some(i) = g.lookup(h, key, c.clock.ms) {
             g.remove_at(i, h);
+            drop(g);
+            c.shared.persist.note(WalOp::Del { key: key.to_vec() });
             n += 1;
         }
     }
@@ -100,8 +103,15 @@ fn expire_generic(c: &mut Ctx, args: &Args, millis: bool, absolute: bool, cmd: &
     }
     if when <= now {
         g.remove_at(i, h);
+        drop(g);
+        c.shared.persist.note(WalOp::Del { key: key.to_vec() });
     } else {
         g.set_expire(i, h, when as u64);
+        drop(g);
+        c.shared.persist.note(WalOp::Expire {
+            key: key.to_vec(),
+            expire_at: when as u64,
+        });
     }
     reply::int(c.out, 1);
 }
@@ -165,6 +175,11 @@ pub fn persist(c: &mut Ctx, args: &Args) {
     match g.lookup(h, key, c.clock.ms) {
         Some(i) if g.entry(i).expire_at() != 0 => {
             g.set_expire(i, h, 0);
+            drop(g);
+            c.shared.persist.note(WalOp::Expire {
+                key: key.to_vec(),
+                expire_at: 0,
+            });
             reply::int(c.out, 1);
         }
         _ => reply::int(c.out, 0),
@@ -308,8 +323,18 @@ fn rename_generic(c: &mut Ctx, args: &Args, nx: bool) {
     };
     match result {
         Err(e) => reply::error(c.out, e),
-        Ok(done) if nx => reply::int(c.out, done as i64),
-        Ok(_) => reply::ok(c.out),
+        Ok(true) => {
+            c.shared.persist.note(WalOp::Rename {
+                from: src.to_vec(),
+                to: dst.to_vec(),
+            });
+            if nx {
+                reply::int(c.out, 1);
+            } else {
+                reply::ok(c.out);
+            }
+        }
+        Ok(false) => reply::int(c.out, 0),
     }
 }
 
@@ -380,5 +405,6 @@ pub fn flush(c: &mut Ctx, args: &Args) {
         _ => return reply::syntax_error(c.out),
     }
     c.db.flush();
+    c.shared.persist.note(WalOp::Flush);
     reply::ok(c.out);
 }

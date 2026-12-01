@@ -65,11 +65,10 @@ pub struct Server {
 
 impl Server {
     pub async fn bind(config: Config) -> io::Result<Self> {
+        let shared = Arc::new(Shared::new(config.clone()));
+        shared.persist.load(&shared.db).map_err(io::Error::other)?;
         let listener = TcpListener::bind((config.bind.as_str(), config.port)).await?;
-        Ok(Self {
-            listener,
-            shared: Arc::new(Shared::new(config)),
-        })
+        Ok(Self { listener, shared })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -102,10 +101,39 @@ impl Server {
         let expire = tokio::spawn(expire_task(self.shared()));
         let evict = tokio::spawn(evict_task(self.shared()));
         let pack = tokio::spawn(pack_task(self.shared()));
+        let autosave_shared = self.shared();
+        let autosave = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                if autosave_shared.persist.maybe_autosave() {
+                    autosave_shared
+                        .persist
+                        .start_worker(Arc::clone(&autosave_shared));
+                }
+            }
+        });
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
                 _ = &mut shutdown => break,
+                _ = self.shared.persist.wake.notified() => {
+                    let shared = self.shared();
+                    shared.persist.start_worker(Arc::clone(&shared));
+                    if shared.persist.wants_shutdown()
+                        && !shared.persist.worker_running()
+                        && !shared.persist.bgsave_in_progress()
+                    {
+                        if shared.persist.shutdown_wants_save() {
+                            let shared = Arc::clone(&shared);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                shared.persist.save(&shared.db)
+                            })
+                            .await;
+                        }
+                        break;
+                    }
+                }
                 res = self.listener.accept() => match res {
                     Ok((stream, addr)) => {
                         if let Some(stream) = self.admit(stream).await {
@@ -130,6 +158,7 @@ impl Server {
         expire.abort();
         evict.abort();
         pack.abort();
+        autosave.abort();
         let _ = stop_tx.send(true);
         drop(workers);
         let _ = tokio::task::spawn_blocking(move || {

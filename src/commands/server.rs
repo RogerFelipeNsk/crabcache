@@ -1,6 +1,7 @@
 //! Connection and server commands: PING, AUTH, HELLO, CLIENT, COMMAND, CONFIG, INFO, ...
 
 use super::Ctx;
+use crate::config::AppendFsync;
 use crate::protocol::{Args, reply};
 use crate::store::Policy;
 use crate::store::compress::CompressionAlgo;
@@ -276,8 +277,19 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
         ("port", cfg.port.to_string()),
         ("bind", cfg.bind.clone()),
         ("databases", "1".to_string()),
-        ("save", String::new()),
-        ("appendonly", "no".to_string()),
+        ("dir", c.shared.persist.dir()),
+        ("dbfilename", c.shared.persist.filename()),
+        ("save", c.shared.persist.save_spec()),
+        (
+            "appendonly",
+            if c.shared.persist.aof_enabled() {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        ),
+        ("appendfsync", c.shared.persist.fsync_name().to_string()),
         ("proto-max-bulk-len", cfg.proto_max_bulk_len.to_string()),
         (
             "client-query-buffer-limit",
@@ -321,6 +333,11 @@ pub fn config(c: &mut Ctx, args: &Args) {
                 MinTtl(u64),
                 HotMemory(u64),
                 LatencyTargetUs(u64),
+                Dir(String),
+                DbFileName(String),
+                Save(String),
+                AppendOnly(bool),
+                AppendFsync(AppendFsync),
             }
             // Validate everything before applying anything, like Redis.
             let mut updates = Vec::new();
@@ -409,6 +426,46 @@ pub fn config(c: &mut Ctx, args: &Args) {
                             None => return reply::error(c.out, &bad()),
                         }
                     }
+                    b"dir" => updates.push(Update::Dir(String::from_utf8_lossy(v).into_owned())),
+                    b"dbfilename" => {
+                        let name = String::from_utf8_lossy(v).into_owned();
+                        if name.is_empty() || name.contains('/') || name.contains('\\') {
+                            return reply::error(
+                                c.out,
+                                "ERR CONFIG SET failed (possibly related to argument 'dbfilename') - argument must be a file name",
+                            );
+                        }
+                        updates.push(Update::DbFileName(name));
+                    }
+                    b"save" => {
+                        let spec = String::from_utf8_lossy(v).into_owned();
+                        if crate::persistence::parse_save(&spec).is_err() {
+                            return reply::error(
+                                c.out,
+                                "ERR CONFIG SET failed (possibly related to argument 'save') - argument must be second/change pairs",
+                            );
+                        }
+                        updates.push(Update::Save(spec));
+                    }
+                    b"appendonly" => match v.to_ascii_lowercase().as_slice() {
+                        b"yes" => updates.push(Update::AppendOnly(true)),
+                        b"no" => updates.push(Update::AppendOnly(false)),
+                        _ => {
+                            return reply::error(
+                                c.out,
+                                "ERR CONFIG SET failed (possibly related to argument 'appendonly') - argument must be 'yes' or 'no'",
+                            );
+                        }
+                    },
+                    b"appendfsync" => match AppendFsync::parse(v) {
+                        Some(mode) => updates.push(Update::AppendFsync(mode)),
+                        None => {
+                            return reply::error(
+                                c.out,
+                                "ERR CONFIG SET failed (possibly related to argument 'appendfsync') - argument must be always, everysec or no",
+                            );
+                        }
+                    },
                     b"maxmemory-samples" => match parse_i64(v).filter(|&n| (1..=64).contains(&n)) {
                         Some(n) => updates.push(Update::Samples(n as usize)),
                         None => return reply::error(c.out, &bad()),
@@ -440,6 +497,13 @@ pub fn config(c: &mut Ctx, args: &Args) {
                     Update::MinTtl(n) => c.db.codec.set_min_ttl_secs(n),
                     Update::HotMemory(n) => c.db.codec.set_hot_max_bytes(n),
                     Update::LatencyTargetUs(n) => c.db.codec.set_latency_target_us(n),
+                    Update::Dir(dir) => c.shared.persist.set_dir(dir),
+                    Update::DbFileName(name) => c.shared.persist.set_filename(name),
+                    Update::Save(spec) => {
+                        let _ = c.shared.persist.set_save(&spec);
+                    }
+                    Update::AppendOnly(on) => c.shared.persist.set_appendonly(on),
+                    Update::AppendFsync(mode) => c.shared.persist.set_fsync(mode),
                 }
             }
             reply::ok(c.out);
@@ -487,6 +551,42 @@ fn fragmentation_ratio(rss: u64, used: u64) -> String {
     }
     let hundredths = (u128::from(rss) * 100 + u128::from(used) / 2) / u128::from(used);
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
+}
+
+pub fn save(c: &mut Ctx, _args: &Args) {
+    match c.shared.persist.save(c.db) {
+        Ok(()) => reply::ok(c.out),
+        Err(err) => reply::error(c.out, &err),
+    }
+}
+
+pub fn bgsave(c: &mut Ctx, _args: &Args) {
+    match c.shared.persist.request_bgsave() {
+        Ok(()) => reply::simple(c.out, b"Background saving started"),
+        Err(err) => reply::error(c.out, &err),
+    }
+}
+
+pub fn lastsave(c: &mut Ctx, _args: &Args) {
+    reply::int(c.out, c.shared.persist.last_save_unix() as i64);
+}
+
+pub fn bgrewriteaof(c: &mut Ctx, _args: &Args) {
+    match c.shared.persist.request_rewrite() {
+        Ok(()) => reply::simple(c.out, b"Background append only file rewriting started"),
+        Err(err) => reply::error(c.out, &err),
+    }
+}
+
+pub fn shutdown(c: &mut Ctx, args: &Args) {
+    let save = match args.len() {
+        1 => c.shared.persist.should_load(),
+        2 if eq_ic(args.get(1), "SAVE") => true,
+        2 if eq_ic(args.get(1), "NOSAVE") => false,
+        _ => return reply::syntax_error(c.out),
+    };
+    c.shared.persist.request_shutdown(save);
+    c.session.close = true;
 }
 
 pub fn info(c: &mut Ctx, args: &Args) {
@@ -642,6 +742,22 @@ pub fn info(c: &mut Ctx, args: &Args) {
             );
         }
         s.push_str("\r\n");
+    }
+    if show("persistence") {
+        let p = &c.shared.persist;
+        let _ = write!(
+            s,
+            "# Persistence\r\nloading:{}\r\nrdb_changes_since_last_save:{}\r\nrdb_bgsave_in_progress:{}\r\nrdb_last_save_time:{}\r\nrdb_last_bgsave_status:{}\r\nrdb_last_bgsave_duration_ms:{}\r\naof_enabled:{}\r\naof_current_size:{}\r\nwal_pending_bytes:{}\r\n\r\n",
+            u8::from(p.loading()),
+            p.changes(),
+            u8::from(p.bgsave_in_progress()),
+            p.last_save_unix(),
+            p.last_status(),
+            p.last_duration_ms(),
+            u8::from(p.aof_enabled()),
+            p.aof_size(),
+            p.wal_pending(),
+        );
     }
     if show("keyspace") {
         s.push_str("# Keyspace\r\n");

@@ -1,0 +1,299 @@
+//! Forkless point-in-time snapshot (`.crab` v1).
+//!
+//! There is no `fork()`. While a save is active each shard remembers keys it has already
+//! published. A mutation of a key that is not yet published sends the previous image through the
+//! same channel the scanner uses, so the file is the keyspace as of the epoch bump. Keys created
+//! after that bump are marked seen and omitted. The file is written to `name.tmp.<pid>`,
+//! `fsync`ed, then renamed into place, and the parent directory is `fsync`ed.
+
+use super::crc::Crc32c;
+use crate::store::compress::StoredDict;
+use crate::store::entry::Packed;
+use crate::store::{Db, Entry, SnapEntry};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAGIC: &[u8; 8] = b"CRABSNAP";
+const VERSION: u16 = 1;
+
+pub struct SaveReport {
+    pub keys: u64,
+    pub bytes: u64,
+    pub epoch: u64,
+    pub duration: Duration,
+}
+
+pub fn write_snapshot(db: &Db, final_path: &Path, epoch: u64) -> Result<SaveReport, String> {
+    let started = Instant::now();
+    let at_ms = db.clock().ms;
+    let unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let dicts = db.codec.dict_images();
+    let tmp = tmp_path(final_path);
+    let (tx, rx) = mpsc::channel::<SnapEntry>();
+    let path = final_path.to_path_buf();
+    let tmp_for_writer = tmp.clone();
+    let writer = std::thread::Builder::new()
+        .name("crabcache-snapshot".into())
+        .spawn(move || write_file(tmp_for_writer, path, epoch, unix_ms, at_ms, dicts, rx))
+        .map_err(|e| e.to_string())?;
+    db.arm_snapshot(tx);
+    loop {
+        let mut published = 0;
+        for shard in 0..db.shard_count() {
+            published += db.snap_export(shard, 64, at_ms);
+        }
+        if published == 0 {
+            break;
+        }
+    }
+    db.disarm_snapshot();
+    let report = writer
+        .join()
+        .map_err(|_| "snapshot thread panicked".to_string())?;
+    let mut report = report?;
+    report.duration = started.elapsed();
+    report.epoch = epoch;
+    Ok(report)
+}
+
+pub fn load_snapshot(db: &Db, path: &Path) -> Result<u64, String> {
+    let mut file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.len() < 8 + 2 + 2 + 8 + 8 + 4 + 8 + 4 {
+        return Err(format!("snapshot {} is truncated", path.display()));
+    }
+    let (body, crc_bytes) = bytes.split_at(bytes.len() - 4);
+    let expected = u32::from_le_bytes(crc_bytes.try_into().unwrap());
+    let mut crc = Crc32c::new();
+    crc.update(body);
+    if crc.finish() != expected {
+        return Err(format!("snapshot {} checksum mismatch", path.display()));
+    }
+    parse_into(db, body)
+}
+
+fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
+    if buf.len() < 8 || &buf[..8] != MAGIC {
+        return Err("snapshot magic is not CRABSNAP".into());
+    }
+    buf = &buf[8..];
+    let version = take_u16(&mut buf)?;
+    if version != VERSION {
+        return Err(format!("unsupported snapshot version {version}"));
+    }
+    let _flags = take_u16(&mut buf)?;
+    let _unix_ms = take_u64(&mut buf)?;
+    let epoch = take_u64(&mut buf)?;
+    let dicts = take_u32(&mut buf)? as usize;
+    let mut images = Vec::with_capacity(dicts);
+    for _ in 0..dicts {
+        let id = take_u32(&mut buf)?;
+        let version = take_u32(&mut buf)?;
+        let level = take_i32(&mut buf)?;
+        let retired = take_u8(&mut buf)? != 0;
+        let ratio_bits = take_u64(&mut buf)?;
+        let prefix = take_bytes(&mut buf)?;
+        let raw = take_bytes(&mut buf)?;
+        images.push(StoredDict {
+            id,
+            version,
+            level,
+            retired,
+            trained_ratio: f64::from_bits(ratio_bits),
+            prefix,
+            raw,
+        });
+    }
+    db.codec.restore_dicts(images)?;
+    let now = db.clock().ms;
+    let mut keys = 0u64;
+    loop {
+        let tag = take_u8(&mut buf)?;
+        if tag == 0 {
+            break;
+        }
+        if tag != 1 {
+            return Err(format!("snapshot unknown entry tag {tag}"));
+        }
+        let key = take_bytes(&mut buf)?;
+        let expire_at = take_u64(&mut buf)?;
+        let meta = take_u32(&mut buf)?;
+        let packed_flag = take_u8(&mut buf)?;
+        let packed = if packed_flag == 1 {
+            Some(Packed {
+                dict: take_u32(&mut buf)?,
+                original_len: take_u32(&mut buf)?,
+            })
+        } else if packed_flag == 0 {
+            None
+        } else {
+            return Err(format!("snapshot bad packed flag {packed_flag}"));
+        };
+        let stored = take_bytes(&mut buf)?;
+        if expire_at != 0 && expire_at <= now {
+            continue;
+        }
+        let entry = match packed {
+            Some(p) => Entry::new_packed(&key, &stored, expire_at, meta, p),
+            None => Entry::new(&key, &stored, expire_at, meta),
+        };
+        let hash = db.hash(&key);
+        let mut guard = db.lock(db.shard_index(hash));
+        guard.insert(hash, entry, db.clock().secs);
+        keys += 1;
+    }
+    let _footer_keys = take_u64(&mut buf)?;
+    if !buf.is_empty() {
+        return Err("snapshot has trailing bytes".into());
+    }
+    let _ = keys;
+    Ok(epoch)
+}
+
+fn write_file(
+    tmp: PathBuf,
+    final_path: PathBuf,
+    epoch: u64,
+    unix_ms: u64,
+    at_ms: u64,
+    dicts: Vec<StoredDict>,
+    rx: mpsc::Receiver<SnapEntry>,
+) -> Result<SaveReport, String> {
+    let mut file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    let mut crc = Crc32c::new();
+    let write = |file: &mut File, crc: &mut Crc32c, bytes: &[u8]| -> Result<(), String> {
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        crc.update(bytes);
+        Ok(())
+    };
+    write(&mut file, &mut crc, MAGIC)?;
+    write(&mut file, &mut crc, &VERSION.to_le_bytes())?;
+    write(&mut file, &mut crc, &0u16.to_le_bytes())?;
+    write(&mut file, &mut crc, &unix_ms.to_le_bytes())?;
+    write(&mut file, &mut crc, &epoch.to_le_bytes())?;
+    write(&mut file, &mut crc, &(dicts.len() as u32).to_le_bytes())?;
+    for dict in &dicts {
+        write(&mut file, &mut crc, &dict.id.to_le_bytes())?;
+        write(&mut file, &mut crc, &dict.version.to_le_bytes())?;
+        write(&mut file, &mut crc, &dict.level.to_le_bytes())?;
+        write(&mut file, &mut crc, &[u8::from(dict.retired)])?;
+        write(
+            &mut file,
+            &mut crc,
+            &dict.trained_ratio.to_bits().to_le_bytes(),
+        )?;
+        put_bytes(&mut file, &mut crc, &dict.prefix)?;
+        put_bytes(&mut file, &mut crc, &dict.raw)?;
+    }
+    let mut keys = 0u64;
+    for entry in rx {
+        if entry.expire_at != 0 && entry.expire_at <= at_ms {
+            continue;
+        }
+        write(&mut file, &mut crc, &[1])?;
+        put_bytes(&mut file, &mut crc, &entry.key)?;
+        write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
+        write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
+        if let Some(packed) = entry.packed {
+            write(&mut file, &mut crc, &[1])?;
+            write(&mut file, &mut crc, &packed.dict.to_le_bytes())?;
+            write(&mut file, &mut crc, &packed.original_len.to_le_bytes())?;
+        } else {
+            write(&mut file, &mut crc, &[0])?;
+        }
+        put_bytes(&mut file, &mut crc, &entry.stored)?;
+        keys += 1;
+    }
+    write(&mut file, &mut crc, &[0])?;
+    write(&mut file, &mut crc, &keys.to_le_bytes())?;
+    let sum = crc.finish();
+    file.write_all(&sum.to_le_bytes())
+        .map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    drop(file);
+    std::fs::rename(&tmp, &final_path).map_err(|e| format!("rename snapshot: {e}"))?;
+    if let Some(dir) = final_path.parent()
+        && let Ok(dir_file) = File::open(dir)
+    {
+        let _ = dir_file.sync_all();
+    }
+    let bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+    Ok(SaveReport {
+        keys,
+        bytes,
+        epoch,
+        duration: Duration::ZERO,
+    })
+}
+
+fn put_bytes(file: &mut File, crc: &mut Crc32c, bytes: &[u8]) -> Result<(), String> {
+    file.write_all(&(bytes.len() as u32).to_le_bytes())
+        .map_err(|e| e.to_string())?;
+    crc.update(&(bytes.len() as u32).to_le_bytes());
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    crc.update(bytes);
+    Ok(())
+}
+
+fn tmp_path(final_path: &Path) -> PathBuf {
+    let name = final_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dump.crab");
+    final_path.with_file_name(format!("{name}.tmp.{}", std::process::id()))
+}
+
+fn take_u8(buf: &mut &[u8]) -> Result<u8, String> {
+    let b = *buf.first().ok_or("snapshot truncated")?;
+    *buf = &buf[1..];
+    Ok(b)
+}
+
+fn take_u16(buf: &mut &[u8]) -> Result<u16, String> {
+    if buf.len() < 2 {
+        return Err("snapshot truncated".into());
+    }
+    let n = u16::from_le_bytes(buf[..2].try_into().unwrap());
+    *buf = &buf[2..];
+    Ok(n)
+}
+
+fn take_u32(buf: &mut &[u8]) -> Result<u32, String> {
+    if buf.len() < 4 {
+        return Err("snapshot truncated".into());
+    }
+    let n = u32::from_le_bytes(buf[..4].try_into().unwrap());
+    *buf = &buf[4..];
+    Ok(n)
+}
+
+fn take_i32(buf: &mut &[u8]) -> Result<i32, String> {
+    Ok(take_u32(buf)? as i32)
+}
+
+fn take_u64(buf: &mut &[u8]) -> Result<u64, String> {
+    if buf.len() < 8 {
+        return Err("snapshot truncated".into());
+    }
+    let n = u64::from_le_bytes(buf[..8].try_into().unwrap());
+    *buf = &buf[8..];
+    Ok(n)
+}
+
+fn take_bytes(buf: &mut &[u8]) -> Result<Vec<u8>, String> {
+    let n = take_u32(buf)? as usize;
+    if buf.len() < n {
+        return Err("snapshot truncated".into());
+    }
+    let out = buf[..n].to_vec();
+    *buf = &buf[n..];
+    Ok(out)
+}

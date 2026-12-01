@@ -8,6 +8,7 @@ mod server;
 mod strings;
 
 use crate::config::Config;
+use crate::persistence::Persist;
 use crate::protocol::{Args, reply};
 use crate::store::{Clock, Db};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -17,6 +18,7 @@ pub struct Shared {
     pub db: Db,
     pub config: Config,
     pub stats: Stats,
+    pub persist: Persist,
 }
 
 impl Shared {
@@ -43,10 +45,12 @@ impl Shared {
         db.codec.set_hot_max_bytes(config.compression_hot_maxmemory);
         db.codec
             .set_latency_target_us(config.compression_latency_target_us);
+        let persist = Persist::from_config(&config);
         Self {
             db,
             config,
             stats: Stats::default(),
+            persist,
         }
     }
 }
@@ -198,6 +202,11 @@ pub fn execute(
         b"INFO" => (server::info, -1, "info"),
         b"TIME" => (server::time, 1, "time"),
         b"MEMORY" => (server::memory, -2, "memory"),
+        b"SAVE" => (server::save, 1, "save"),
+        b"BGSAVE" => (server::bgsave, 1, "bgsave"),
+        b"LASTSAVE" => (server::lastsave, 1, "lastsave"),
+        b"BGREWRITEAOF" => (server::bgrewriteaof, 1, "bgrewriteaof"),
+        b"SHUTDOWN" => (server::shutdown, -1, "shutdown"),
         _ => {
             unknown_command(c.out, args);
             return;

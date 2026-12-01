@@ -4,7 +4,44 @@ use crate::protocol::Limits;
 use crate::store::Policy;
 use crate::store::compress::CompressionAlgo;
 use crate::util::parse_memory;
-use clap::Parser;
+use clap::{Parser, ValueEnum};
+
+/// How often the WAL is `fsync`ed. `everysec` is the default and does not wait for the client reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "lower")]
+#[repr(u8)]
+pub enum AppendFsync {
+    Always = 0,
+    EverySec = 1,
+    No = 2,
+}
+
+impl AppendFsync {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::EverySec => "everysec",
+            Self::No => "no",
+        }
+    }
+
+    pub fn parse(s: &[u8]) -> Option<Self> {
+        Some(match s.to_ascii_lowercase().as_slice() {
+            b"always" => Self::Always,
+            b"everysec" => Self::EverySec,
+            b"no" => Self::No,
+            _ => return None,
+        })
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Always,
+            2 => Self::No,
+            _ => Self::EverySec,
+        }
+    }
+}
 
 #[derive(Parser, Debug, Clone)]
 #[command(
@@ -104,6 +141,31 @@ pub struct Config {
     /// Per-client limit on buffered, not yet executed request bytes.
     #[arg(long, env = "CRABCACHE_CLIENT_QUERY_BUFFER_LIMIT", default_value = "1gb", value_parser = parse_mem_arg)]
     pub client_query_buffer_limit: u64,
+
+    /// Directory for `dump.crab` and `appendonly.wal`. Persistence stays off until `--save` or `--appendonly`.
+    #[arg(long, env = "CRABCACHE_DIR", default_value = ".")]
+    pub dir: String,
+
+    /// Snapshot file name inside `--dir`.
+    #[arg(long, env = "CRABCACHE_DBFILENAME", default_value = "dump.crab")]
+    pub dbfilename: String,
+
+    /// Auto-save rules, Redis-style pairs of seconds and changes. Empty disables auto-save.
+    #[arg(long, env = "CRABCACHE_SAVE", default_value = "")]
+    pub save: String,
+
+    /// Log every mutation to the WAL. Off by default, so a restart stays empty unless this or `--save` is set.
+    #[arg(long, env = "CRABCACHE_APPENDONLY", default_value_t = false, action = clap::ArgAction::Set)]
+    pub appendonly: bool,
+
+    /// always | everysec | no
+    #[arg(
+        long,
+        env = "CRABCACHE_APPENDFSYNC",
+        default_value = "everysec",
+        value_enum
+    )]
+    pub appendfsync: AppendFsync,
 }
 
 impl Config {

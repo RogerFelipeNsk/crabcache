@@ -1,0 +1,420 @@
+//! Forkless durability: a point-in-time `.crab` snapshot plus an optional WAL.
+//!
+//! Both are off unless `--save` or `--appendonly` is set, so a default process stays ephemeral.
+//! Saves never call `fork()`.
+
+mod crc;
+mod snapshot;
+mod wal;
+
+use crate::config::{AppendFsync, Config};
+use crate::store::Db;
+use parking_lot::{Mutex, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicU64,
+    Ordering::{AcqRel, Relaxed},
+};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Notify;
+pub use wal::WalOp;
+
+pub struct Persist {
+    dir: RwLock<PathBuf>,
+    filename: RwLock<String>,
+    save_rules: RwLock<Vec<(u64, u64)>>,
+    appendonly: AtomicBool,
+    fsync: AtomicU8,
+    epoch: AtomicU64,
+    changes: AtomicU64,
+    last_save_unix: AtomicU64,
+    last_duration_ms: AtomicU64,
+    /// 0 ok, 1 error, 2 never.
+    last_status: AtomicU8,
+    busy: AtomicBool,
+    /// 1 = BGSAVE, 2 = BGREWRITEAOF. Consumed by the background worker.
+    job: AtomicU8,
+    worker: AtomicBool,
+    loading: AtomicBool,
+    want_shutdown: AtomicBool,
+    shutdown_save: AtomicBool,
+    pub wake: Notify,
+    wal: Mutex<Option<wal::Wal>>,
+}
+
+impl Persist {
+    pub fn from_config(config: &Config) -> Self {
+        let persist = Self {
+            dir: RwLock::new(PathBuf::from(&config.dir)),
+            filename: RwLock::new(config.dbfilename.clone()),
+            save_rules: RwLock::new(parse_save(&config.save).unwrap_or_default()),
+            appendonly: AtomicBool::new(config.appendonly),
+            fsync: AtomicU8::new(config.appendfsync as u8),
+            epoch: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
+            last_save_unix: AtomicU64::new(unix_secs()),
+            last_duration_ms: AtomicU64::new(0),
+            last_status: AtomicU8::new(2),
+            busy: AtomicBool::new(false),
+            job: AtomicU8::new(0),
+            worker: AtomicBool::new(false),
+            loading: AtomicBool::new(false),
+            want_shutdown: AtomicBool::new(false),
+            shutdown_save: AtomicBool::new(false),
+            wake: Notify::new(),
+            wal: Mutex::new(None),
+        };
+        if config.appendonly {
+            persist.open_wal();
+        }
+        persist
+    }
+
+    pub fn should_load(&self) -> bool {
+        self.appendonly.load(Relaxed) || !self.save_rules.read().is_empty()
+    }
+
+    /// Loads `.crab` (when persistence is configured and the file exists) and replays the WAL.
+    pub fn load(&self, db: &Db) -> Result<(), String> {
+        if !self.should_load() {
+            return Ok(());
+        }
+        self.loading.store(true, Relaxed);
+        let result = (|| {
+            let path = self.snapshot_path();
+            let mut min_epoch = 0u64;
+            if path.exists() {
+                min_epoch = snapshot::load_snapshot(db, &path)?;
+                self.epoch.store(min_epoch, Relaxed);
+                self.last_save_unix.store(unix_secs(), Relaxed);
+                self.last_status.store(0, Relaxed);
+            }
+            if self.appendonly.load(Relaxed) {
+                wal::replay(&self.wal_path(), db, min_epoch)?;
+            }
+            Ok(())
+        })();
+        self.loading.store(false, Relaxed);
+        result
+    }
+
+    pub fn note(&self, op: WalOp) {
+        if self.loading.load(Relaxed) {
+            return;
+        }
+        self.changes.fetch_add(1, Relaxed);
+        if !self.appendonly.load(Relaxed) {
+            return;
+        }
+        let epoch = self.epoch.load(Relaxed);
+        if let Some(wal) = self.wal.lock().as_ref() {
+            wal.log(epoch, &op);
+        }
+    }
+
+    pub fn save(&self, db: &Db) -> Result<(), String> {
+        if self
+            .busy
+            .compare_exchange(false, true, AcqRel, Relaxed)
+            .is_err()
+        {
+            return Err("ERR Background save already in progress".into());
+        }
+        let result = self.write_snapshot(db);
+        self.busy.store(false, Relaxed);
+        result
+    }
+
+    pub fn request_bgsave(&self) -> Result<(), String> {
+        self.enqueue(1, "ERR Background save already in progress")
+    }
+
+    pub fn request_rewrite(&self) -> Result<(), String> {
+        self.enqueue(
+            2,
+            "ERR Background append only file rewriting already in progress",
+        )
+    }
+
+    fn enqueue(&self, job: u8, busy_err: &str) -> Result<(), String> {
+        if self
+            .busy
+            .compare_exchange(false, true, AcqRel, Relaxed)
+            .is_err()
+        {
+            return Err(busy_err.to_string());
+        }
+        self.job.store(job, Relaxed);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    /// Starts the forked-less save thread if a job is queued and no worker is running.
+    pub fn start_worker(&self, shared: std::sync::Arc<crate::commands::Shared>) {
+        if !self.busy.load(Relaxed) {
+            return;
+        }
+        if self
+            .worker
+            .compare_exchange(false, true, AcqRel, Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let rewrite = self.job.swap(0, Relaxed) == 2;
+        let shared_bg = std::sync::Arc::clone(&shared);
+        if std::thread::Builder::new()
+            .name("crabcache-bgsave".into())
+            .spawn(move || {
+                shared_bg.persist.run_requested_save(&shared_bg.db, rewrite);
+                shared_bg.persist.worker.store(false, Relaxed);
+                shared_bg.persist.wake.notify_one();
+            })
+            .is_err()
+        {
+            self.worker.store(false, Relaxed);
+            self.busy.store(false, Relaxed);
+        }
+    }
+
+    pub fn worker_running(&self) -> bool {
+        self.worker.load(Relaxed)
+    }
+
+    pub fn wants_shutdown(&self) -> bool {
+        self.want_shutdown.load(Relaxed)
+    }
+
+    /// Runs a save that was already marked busy by [`Self::request_bgsave`].
+    pub fn run_requested_save(&self, db: &Db, rewrite: bool) {
+        let saved = self.write_snapshot(db);
+        if rewrite && saved.is_ok() {
+            let epoch = self.epoch.load(Relaxed);
+            if let Some(wal) = self.wal.lock().as_ref()
+                && let Err(err) = wal.compact(epoch)
+            {
+                tracing::warn!(%err, "wal compact failed");
+                self.last_status.store(1, Relaxed);
+            }
+        }
+        self.busy.store(false, Relaxed);
+    }
+
+    pub fn request_shutdown(&self, save: bool) {
+        self.shutdown_save.store(save, Relaxed);
+        self.want_shutdown.store(true, Relaxed);
+        self.wake.notify_one();
+    }
+
+    pub fn take_shutdown(&self) -> bool {
+        self.want_shutdown.swap(false, AcqRel)
+    }
+
+    pub fn shutdown_wants_save(&self) -> bool {
+        self.shutdown_save.load(Relaxed)
+    }
+
+    pub fn bgsave_in_progress(&self) -> bool {
+        self.busy.load(Relaxed)
+    }
+
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Relaxed)
+    }
+
+    pub fn last_save_unix(&self) -> u64 {
+        self.last_save_unix.load(Relaxed)
+    }
+
+    pub fn last_duration_ms(&self) -> u64 {
+        self.last_duration_ms.load(Relaxed)
+    }
+
+    pub fn last_status(&self) -> &'static str {
+        match self.last_status.load(Relaxed) {
+            0 => "ok",
+            1 => "err",
+            _ => "ok",
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading.load(Relaxed)
+    }
+
+    pub fn aof_enabled(&self) -> bool {
+        self.appendonly.load(Relaxed)
+    }
+
+    pub fn aof_size(&self) -> u64 {
+        self.wal
+            .lock()
+            .as_ref()
+            .map(|w| w.current_size())
+            .unwrap_or(0)
+    }
+
+    pub fn wal_pending(&self) -> u64 {
+        self.wal
+            .lock()
+            .as_ref()
+            .map(|w| w.pending_bytes())
+            .unwrap_or(0)
+    }
+
+    pub fn dir(&self) -> String {
+        self.dir.read().display().to_string()
+    }
+
+    pub fn filename(&self) -> String {
+        self.filename.read().clone()
+    }
+
+    pub fn save_spec(&self) -> String {
+        self.save_rules
+            .read()
+            .iter()
+            .map(|(secs, changes)| format!("{secs} {changes}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn fsync_name(&self) -> &'static str {
+        AppendFsync::from_u8(self.fsync.load(Relaxed)).name()
+    }
+
+    pub fn set_dir(&self, dir: String) {
+        *self.dir.write() = PathBuf::from(dir);
+    }
+
+    pub fn set_filename(&self, name: String) {
+        *self.filename.write() = name;
+    }
+
+    pub fn set_save(&self, spec: &str) -> Result<(), String> {
+        let rules = parse_save(spec)?;
+        *self.save_rules.write() = rules;
+        Ok(())
+    }
+
+    pub fn set_appendonly(&self, on: bool) {
+        self.appendonly.store(on, Relaxed);
+        if on {
+            self.open_wal();
+        }
+    }
+
+    pub fn set_fsync(&self, mode: AppendFsync) {
+        self.fsync.store(mode as u8, Relaxed);
+        if let Some(wal) = self.wal.lock().as_ref() {
+            wal.set_mode(mode);
+        }
+    }
+
+    pub fn save_rules(&self) -> Vec<(u64, u64)> {
+        self.save_rules.read().clone()
+    }
+
+    pub fn maybe_autosave(&self) -> bool {
+        let changes = self.changes();
+        if changes == 0 || self.busy.load(Relaxed) {
+            return false;
+        }
+        let elapsed = unix_secs().saturating_sub(self.last_save_unix());
+        let due = self
+            .save_rules
+            .read()
+            .iter()
+            .any(|&(secs, need)| elapsed >= secs && changes >= need);
+        if !due {
+            return false;
+        }
+        self.request_bgsave().is_ok()
+    }
+
+    fn write_snapshot(&self, db: &Db) -> Result<(), String> {
+        let started = std::time::Instant::now();
+        let epoch = self.epoch.fetch_add(1, AcqRel) + 1;
+        let path = self.snapshot_path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        match snapshot::write_snapshot(db, &path, epoch) {
+            Ok(report) => {
+                tracing::debug!(
+                    keys = report.keys,
+                    bytes = report.bytes,
+                    epoch,
+                    "snapshot written"
+                );
+                self.changes.store(0, Relaxed);
+                self.last_save_unix.store(unix_secs(), Relaxed);
+                self.last_duration_ms
+                    .store(started.elapsed().as_millis() as u64, Relaxed);
+                self.last_status.store(0, Relaxed);
+                Ok(())
+            }
+            Err(err) => {
+                self.last_status.store(1, Relaxed);
+                self.last_duration_ms
+                    .store(started.elapsed().as_millis() as u64, Relaxed);
+                Err(err)
+            }
+        }
+    }
+
+    fn open_wal(&self) {
+        let mut slot = self.wal.lock();
+        if slot.is_some() {
+            return;
+        }
+        match wal::Wal::open(
+            self.wal_path(),
+            AppendFsync::from_u8(self.fsync.load(Relaxed)),
+        ) {
+            Ok(wal) => *slot = Some(wal),
+            Err(err) => tracing::error!(%err, "failed to open wal"),
+        }
+    }
+
+    fn snapshot_path(&self) -> PathBuf {
+        self.dir.read().join(self.filename.read().as_str())
+    }
+
+    fn wal_path(&self) -> PathBuf {
+        self.dir.read().join("appendonly.wal")
+    }
+}
+
+pub fn parse_save(spec: &str) -> Result<Vec<(u64, u64)>, String> {
+    let spec = spec.trim();
+    if spec.is_empty() || spec.eq_ignore_ascii_case("\"\"") {
+        return Ok(Vec::new());
+    }
+    let nums: Vec<&str> = spec.split_whitespace().collect();
+    if !nums.len().is_multiple_of(2) {
+        return Err("save rules must be pairs of seconds and changes".into());
+    }
+    let mut rules = Vec::with_capacity(nums.len() / 2);
+    for pair in nums.chunks(2) {
+        let secs: u64 = pair[0]
+            .parse()
+            .map_err(|_| format!("invalid save seconds '{}'", pair[0]))?;
+        let changes: u64 = pair[1]
+            .parse()
+            .map_err(|_| format!("invalid save changes '{}'", pair[1]))?;
+        rules.push((secs, changes));
+    }
+    Ok(rules)
+}
+
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn snapshot_file(dir: &Path, filename: &str) -> PathBuf {
+    dir.join(filename)
+}

@@ -8,7 +8,7 @@ pub mod shard;
 
 pub use compress::Codec;
 pub use entry::Entry;
-pub use shard::{PackCandidate, PackStats, Shard, ShardStats};
+pub use shard::{PackCandidate, PackStats, Shard, ShardStats, SnapEntry};
 
 use ahash::RandomState;
 use parking_lot::{Mutex, MutexGuard};
@@ -545,6 +545,23 @@ impl Db {
         for i in 0..self.shard_count() {
             self.lock(i).clear();
         }
+    }
+
+    /// Arms every shard. The caller keeps one sender; dropping it (and these clones) ends the snapshot.
+    pub fn arm_snapshot(&self, tx: std::sync::mpsc::Sender<SnapEntry>) {
+        for i in 0..self.shard_count() {
+            self.lock(i).arm_snapshot(tx.clone());
+        }
+    }
+
+    pub fn disarm_snapshot(&self) {
+        for i in 0..self.shard_count() {
+            self.lock(i).disarm_snapshot();
+        }
+    }
+
+    pub fn snap_export(&self, shard: usize, limit: usize, at_ms: u64) -> usize {
+        self.lock(shard).snap_export(limit, at_ms)
     }
 
     pub fn reset_stats(&self) {

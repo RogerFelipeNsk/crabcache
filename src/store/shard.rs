@@ -12,8 +12,24 @@ use super::{Clock, Policy};
 use ahash::RandomState;
 use hashbrown::HashTable;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+/// Previous image of one key, published while a forkless snapshot is in progress.
+pub struct SnapEntry {
+    pub key: Vec<u8>,
+    pub stored: Vec<u8>,
+    pub expire_at: u64,
+    pub meta: u32,
+    pub packed: Option<Packed>,
+}
+
+struct SnapTrack {
+    visited: HashSet<u64>,
+    cursor: usize,
+    tx: Sender<SnapEntry>,
+}
 
 const LFU_INIT_VAL: u32 = 5;
 const LFU_LOG_FACTOR: f64 = 10.0;
@@ -88,6 +104,17 @@ pub struct Shard {
     hasher: RandomState,
     rng: u64,
     pub stats: ShardStats,
+    snap: Option<SnapTrack>,
+}
+
+fn snap_image(e: &Entry) -> SnapEntry {
+    SnapEntry {
+        key: e.key().to_vec(),
+        stored: e.stored().to_vec(),
+        expire_at: e.expire_at(),
+        meta: e.meta,
+        packed: e.packed(),
+    }
 }
 
 impl Shard {
@@ -110,6 +137,60 @@ impl Shard {
             hasher,
             rng: seed | 1,
             stats: ShardStats::default(),
+            snap: None,
+        }
+    }
+
+    /// Arms logical copy-on-write. Later mutations of keys not yet exported send their pre-image.
+    pub fn arm_snapshot(&mut self, tx: Sender<SnapEntry>) {
+        self.snap = Some(SnapTrack {
+            visited: HashSet::new(),
+            cursor: 0,
+            tx,
+        });
+    }
+
+    pub fn disarm_snapshot(&mut self) {
+        self.snap = None;
+    }
+
+    /// Publishes up to `limit` not-yet-exported live entries. Returns how many were sent.
+    pub fn snap_export(&mut self, limit: usize, at_ms: u64) -> usize {
+        if self.snap.is_none() {
+            return 0;
+        }
+        let mut sent = 0;
+        while sent < limit {
+            let cursor = self.snap.as_ref().unwrap().cursor;
+            if cursor >= self.entries.len() {
+                break;
+            }
+            let hash = self.hasher.hash_one(self.entries[cursor].key());
+            let fresh = self.snap.as_mut().unwrap().visited.insert(hash);
+            if fresh && !self.entries[cursor].is_expired(at_ms) {
+                let image = snap_image(&self.entries[cursor]);
+                let _ = self.snap.as_ref().unwrap().tx.send(image);
+                sent += 1;
+            }
+            self.snap.as_mut().unwrap().cursor += 1;
+        }
+        sent
+    }
+
+    /// Marks `hash` as covered by the snapshot. `index` is the pre-mutation entry, when one exists.
+    fn snap_observe(&mut self, hash: u64, index: Option<usize>) {
+        let Some(track) = self.snap.as_mut() else {
+            return;
+        };
+        if !track.visited.insert(hash) {
+            return;
+        }
+        let Some(i) = index else {
+            return;
+        };
+        let image = snap_image(&self.entries[i]);
+        if let Some(track) = self.snap.as_ref() {
+            let _ = track.tx.send(image);
         }
     }
 
@@ -345,6 +426,7 @@ impl Shard {
 
     /// Inserts an entry whose key is known to be absent. Returns its index.
     pub fn insert(&mut self, hash: u64, entry: Entry, now_secs: u32) -> usize {
+        self.snap_observe(hash, None);
         let i = self.entries.len();
         let expire_at = entry.expire_at();
         self.track_add(&entry);
@@ -365,6 +447,7 @@ impl Shard {
 
     /// Replaces entry `i` (same key) with a prebuilt entry, so the allocation can happen outside the lock.
     pub fn replace(&mut self, i: usize, hash: u64, entry: Entry) -> Entry {
+        self.snap_observe(hash, Some(i));
         self.forget_hot(i);
         let (old_at, new_at) = (self.entries[i].expire_at(), entry.expire_at());
         match (old_at != 0, new_at != 0) {
@@ -382,6 +465,8 @@ impl Shard {
     }
 
     pub fn set_value(&mut self, i: usize, value: &[u8], now_secs: u32) {
+        let hash = self.hasher.hash_one(self.entries[i].key());
+        self.snap_observe(hash, Some(i));
         self.forget_hot(i);
         self.record_access(i, now_secs);
         let before = Footprint::of(&self.entries[i]);
@@ -393,6 +478,7 @@ impl Shard {
 
     /// Sets (`at > 0`) or clears (`at == 0`) the expiry of entry `i`.
     pub fn set_expire(&mut self, i: usize, hash: u64, at: u64) {
+        self.snap_observe(hash, Some(i));
         let old = self.entries[i].expire_at();
         match (old != 0, at != 0) {
             (false, true) => self.ttl_keys += 1,
@@ -415,6 +501,7 @@ impl Shard {
     }
 
     pub fn remove_at(&mut self, i: usize, hash: u64) -> Entry {
+        self.snap_observe(hash, Some(i));
         let last = self.entries.len() - 1;
         self.forget_hot(i);
         for (index, _) in &mut self.hot_promoted {
@@ -442,6 +529,11 @@ impl Shard {
         if e.expire_at() != 0 {
             self.ttl_keys -= 1;
         }
+        if let Some(track) = self.snap.as_mut()
+            && i < track.cursor
+        {
+            track.cursor = i;
+        }
         e
     }
 
@@ -450,6 +542,13 @@ impl Shard {
     }
 
     pub fn clear(&mut self) {
+        if self.snap.is_some() {
+            let n = self.entries.len();
+            for i in 0..n {
+                let hash = self.hasher.hash_one(self.entries[i].key());
+                self.snap_observe(hash, Some(i));
+            }
+        }
         for (dict, (keys, orig, stored)) in self.dict_usage.drain() {
             self.registry.dec_ref(dict, keys, orig, stored);
         }

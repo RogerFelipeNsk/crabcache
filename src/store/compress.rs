@@ -128,6 +128,8 @@ pub struct Dict {
     pub trained_ratio: f64,
     pub prepared_bytes: usize,
     pub raw_bytes: usize,
+    /// Dictionary bytes kept so a snapshot can rebuild this exact `dict_id`.
+    pub raw: Vec<u8>,
     pub level: i32,
     pub active_keys: AtomicUsize,
     pub live_original_bytes: AtomicU64,
@@ -218,6 +220,17 @@ impl Dict {
         }
         false
     }
+}
+
+/// Dictionary image stored in a `.crab` snapshot. `id` is restored into the same slot.
+pub struct StoredDict {
+    pub id: u32,
+    pub version: u32,
+    pub level: i32,
+    pub retired: bool,
+    pub trained_ratio: f64,
+    pub prefix: Vec<u8>,
+    pub raw: Vec<u8>,
 }
 
 /// Shared registry mapping dictionary IDs to live `Arc<Dict>` instances and tracking shard references.
@@ -693,6 +706,73 @@ impl Codec {
 
     pub fn dict(&self, id: u32) -> Option<Arc<Dict>> {
         self.registry.get(id)
+    }
+
+    pub fn dict_images(&self) -> Vec<StoredDict> {
+        self.dicts()
+            .into_iter()
+            .filter(|d| !d.raw.is_empty())
+            .map(|d| StoredDict {
+                id: d.id,
+                version: d.version,
+                level: d.level,
+                retired: d.is_retired(),
+                trained_ratio: d.trained_ratio,
+                prefix: d.prefix.to_vec(),
+                raw: d.raw.clone(),
+            })
+            .collect()
+    }
+
+    /// Installs snapshot dictionaries at their original ids, without retraining.
+    pub fn restore_dicts(&self, images: Vec<StoredDict>) -> Result<(), String> {
+        let mut slots = self.registry.slots.write();
+        let mut by_prefix = self.registry.by_prefix.write();
+        let Some(max_id) = images.iter().map(|d| d.id).max() else {
+            return Ok(());
+        };
+        if max_id == LZ4_DICT_ID {
+            return Err("snapshot dictionary id is reserved".into());
+        }
+        let need = max_id as usize + 1;
+        if slots.len() < need {
+            slots.resize_with(need, || None);
+        }
+        for image in images {
+            if image.raw.is_empty() {
+                continue;
+            }
+            let cdict = CDict::create(&image.raw, image.level);
+            let ddict = DDict::create(&image.raw);
+            let prepared =
+                cdict.sizeof() + ddict.sizeof() + image.prefix.len() + std::mem::size_of::<Dict>();
+            let dict = Arc::new(Dict {
+                id: image.id,
+                version: image.version,
+                prefix: image.prefix.clone().into_boxed_slice(),
+                trained_ratio: image.trained_ratio,
+                prepared_bytes: prepared,
+                raw_bytes: image.raw.len(),
+                raw: image.raw,
+                level: image.level,
+                active_keys: AtomicUsize::new(0),
+                live_original_bytes: AtomicU64::new(0),
+                live_stored_bytes: AtomicU64::new(0),
+                retired: AtomicBool::new(image.retired),
+                drifted: AtomicBool::new(false),
+                recent_evals: AtomicU64::new(0),
+                recent_original_bytes: AtomicU64::new(0),
+                recent_stored_bytes: AtomicU64::new(0),
+                recent_rejects: AtomicU64::new(0),
+                cdict,
+                ddict,
+            });
+            slots[image.id as usize] = Some(Arc::clone(&dict));
+            if !image.retired {
+                by_prefix.insert(image.prefix.into_boxed_slice(), dict);
+            }
+        }
+        Ok(())
     }
 
     pub fn dict_for_key(&self, key: &[u8]) -> Option<Arc<Dict>> {
@@ -1215,11 +1295,11 @@ impl Codec {
                     && cost < best_cost
                 {
                     best_cost = cost;
-                    best = Some((raw.len(), level, ratio, prepared, cdict, ddict));
+                    best = Some((raw.clone(), level, ratio, prepared, cdict, ddict));
                 }
             }
         }
-        let Some((raw_bytes, level, ratio, prepared_bytes, cdict, ddict)) = best else {
+        let Some((raw, level, ratio, prepared_bytes, cdict, ddict)) = best else {
             return TrainOutcome::Rejected { ratio: best_ratio };
         };
         let mut by_prefix = self.registry.by_prefix.write();
@@ -1240,7 +1320,8 @@ impl Codec {
                 prefix: prefix.into(),
                 trained_ratio: ratio,
                 prepared_bytes,
-                raw_bytes,
+                raw_bytes: raw.len(),
+                raw,
                 level,
                 active_keys: AtomicUsize::new(0),
                 live_original_bytes: AtomicU64::new(0),

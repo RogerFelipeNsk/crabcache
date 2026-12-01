@@ -1,9 +1,33 @@
 //! String commands: GET/SET family, counters, MGET/MSET, APPEND, GETRANGE.
 
 use super::Ctx;
+use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
 use crate::store::{Clock, Db, Entry, ShardGuard, entry::ENTRY_OVERHEAD};
 use crate::util::{eq_ic, parse_i64};
+
+/// Logical post-state of `key` after a successful mutation. `now_ms` is 0 so this read does not expire it.
+fn capture(c: &Ctx, g: &mut ShardGuard, hash: u64, key: &[u8]) -> WalOp {
+    match g.lookup(hash, key, 0) {
+        Some(i) => {
+            let expire_at = g.entry(i).expire_at();
+            let value =
+                c.db.codec
+                    .with_value(g.entry(i), |v| v.to_vec())
+                    .unwrap_or_default();
+            WalOp::Set {
+                key: key.to_vec(),
+                value,
+                expire_at,
+            }
+        }
+        None => WalOp::Del { key: key.to_vec() },
+    }
+}
+
+fn commit(c: &Ctx, op: WalOp) {
+    c.shared.persist.note(op);
+}
 
 const MAX_STRING: usize = 512 * 1024 * 1024;
 
@@ -250,6 +274,9 @@ pub fn set(c: &mut Ctx, args: &Args) {
         }
     }
     put(&mut g, h, e, keep_ttl, dl, c.clock);
+    let op = capture(c, &mut g, h, key);
+    drop(g);
+    commit(c, op);
     if !get {
         reply::ok(c.out);
     }
@@ -266,6 +293,9 @@ pub fn setnx(c: &mut Ctx, args: &Args) {
         reply::int(c.out, 0);
     } else {
         store(&mut g, h, e, false, c.clock);
+        let op = capture(c, &mut g, h, key);
+        drop(g);
+        commit(c, op);
         reply::int(c.out, 1);
     }
 }
@@ -281,6 +311,9 @@ fn setex_generic(c: &mut Ctx, args: &Args, unit: ExpireUnit, cmd: &str) {
         return oom(c.out);
     }
     put(&mut g, h, e, false, Some(dl), c.clock);
+    let op = capture(c, &mut g, h, key);
+    drop(g);
+    commit(c, op);
     reply::ok(c.out);
 }
 
@@ -304,6 +337,9 @@ pub fn getset(c: &mut Ctx, args: &Args) {
         None => reply::null(c.out, c.session.resp3),
     }
     store(&mut g, h, e, false, c.clock);
+    let op = capture(c, &mut g, h, key);
+    drop(g);
+    commit(c, op);
 }
 
 pub fn getdel(c: &mut Ctx, args: &Args) {
@@ -314,6 +350,7 @@ pub fn getdel(c: &mut Ctx, args: &Args) {
             g.stats.hits += 1;
             let e = g.remove_at(i, h);
             drop(g);
+            commit(c, WalOp::Del { key: key.to_vec() });
             reply_value(c.db, c.out, &e);
         }
         None => {
@@ -359,13 +396,25 @@ pub fn getex(c: &mut Ctx, args: &Args) {
     g.stats.hits += 1;
     g.record_access(i, c.clock.secs);
     reply_value(c.db, c.out, g.entry(i));
-    match at {
+    let changed = match at {
         Some(Deadline::Past) => {
             g.remove_at(i, h);
+            true
         }
-        Some(Deadline::At(at)) => g.set_expire(i, h, at),
-        None if persist => g.set_expire(i, h, 0),
-        None => {}
+        Some(Deadline::At(at)) => {
+            g.set_expire(i, h, at);
+            true
+        }
+        None if persist => {
+            g.set_expire(i, h, 0);
+            true
+        }
+        None => false,
+    };
+    if changed {
+        let op = capture(c, &mut g, h, key);
+        drop(g);
+        commit(c, op);
     }
 }
 
@@ -420,6 +469,7 @@ pub fn mset(c: &mut Ctx, args: &Args) {
     }
     let incoming: usize =
         args.iter().skip(1).map(<[u8]>::len).sum::<usize>() + ENTRY_OVERHEAD * (args.len() / 2);
+    let mut ops = Vec::new();
     with_pairs_locked(c, args, |c, guards, located| {
         if guards[0].admit(incoming, c.clock).is_err() {
             return oom(c.out);
@@ -427,9 +477,13 @@ pub fn mset(c: &mut Ctx, args: &Args) {
         for (n, &(gi, h)) in located.iter().enumerate() {
             let (k, v) = (args.get(1 + 2 * n), args.get(2 + 2 * n));
             store(&mut guards[gi], h, Entry::new(k, v, 0, 0), false, c.clock);
+            ops.push(capture(c, &mut guards[gi], h, k));
         }
         reply::ok(c.out);
     });
+    for op in ops {
+        commit(c, op);
+    }
 }
 
 pub fn msetnx(c: &mut Ctx, args: &Args) {
@@ -438,6 +492,7 @@ pub fn msetnx(c: &mut Ctx, args: &Args) {
     }
     let incoming: usize =
         args.iter().skip(1).map(<[u8]>::len).sum::<usize>() + ENTRY_OVERHEAD * (args.len() / 2);
+    let mut ops = Vec::new();
     with_pairs_locked(c, args, |c, guards, located| {
         if guards[0].admit(incoming, c.clock).is_err() {
             return oom(c.out);
@@ -453,9 +508,13 @@ pub fn msetnx(c: &mut Ctx, args: &Args) {
         for (n, &(gi, h)) in located.iter().enumerate() {
             let (k, v) = (args.get(1 + 2 * n), args.get(2 + 2 * n));
             store(&mut guards[gi], h, Entry::new(k, v, 0, 0), false, c.clock);
+            ops.push(capture(c, &mut guards[gi], h, k));
         }
         reply::int(c.out, 1);
     });
+    for op in ops {
+        commit(c, op);
+    }
 }
 
 fn incr_by(c: &mut Ctx, key: &[u8], delta: i64) {
@@ -475,6 +534,9 @@ fn incr_by(c: &mut Ctx, key: &[u8], delta: i64) {
                 return reply::error(c.out, "ERR increment or decrement would overflow");
             };
             g.set_value(i, buf.format(new).as_bytes(), c.clock.secs);
+            let op = capture(c, &mut g, h, key);
+            drop(g);
+            commit(c, op);
             reply::int(c.out, new);
         }
         None => {
@@ -484,6 +546,9 @@ fn incr_by(c: &mut Ctx, key: &[u8], delta: i64) {
                 Entry::new(key, buf.format(delta).as_bytes(), 0, meta),
                 c.clock.secs,
             );
+            let op = capture(c, &mut g, h, key);
+            drop(g);
+            commit(c, op);
             reply::int(c.out, delta);
         }
     }
@@ -539,11 +604,17 @@ pub fn append(c: &mut Ctx, args: &Args) {
                 return reply::error(c.out, CORRUPT);
             };
             g.set_value(i, &v, c.clock.secs);
+            let op = capture(c, &mut g, h, key);
+            drop(g);
+            commit(c, op);
             reply::int(c.out, v.len() as i64);
         }
         None => {
             let meta = g.policy().initial_meta(c.clock);
             g.insert(h, Entry::new(key, add, 0, meta), c.clock.secs);
+            let op = capture(c, &mut g, h, key);
+            drop(g);
+            commit(c, op);
             reply::int(c.out, add.len() as i64);
         }
     }
