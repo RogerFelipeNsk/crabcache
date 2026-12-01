@@ -4,11 +4,16 @@
 pub mod chunked;
 pub mod compress;
 pub mod entry;
+pub mod object;
 pub mod shard;
 
 pub use compress::Codec;
 pub use entry::Entry;
-pub use shard::{PackCandidate, PackStats, Shard, ShardStats, SnapEntry};
+pub use object::ObjKind;
+pub use object::Object;
+pub use shard::{
+    Held, ObjAccess, PackCandidate, PackStats, Shard, ShardStats, SnapEntry, SnapKind,
+};
 
 use ahash::RandomState;
 use parking_lot::{Mutex, MutexGuard};
@@ -325,14 +330,15 @@ impl Db {
         let mut candidates = Vec::new();
         {
             let g = self.lock(shard);
+            let n_strings = g.entries().len();
             // Dense entries may have moved since the previous pass.
-            cursor.pos = cursor.pos.min(g.len());
-            if g.pack_stats().keys as usize == g.len() && !g.has_retired_dicts(&self.codec) {
+            cursor.pos = cursor.pos.min(n_strings);
+            if g.pack_stats().keys as usize == n_strings && !g.has_retired_dicts(&self.codec) {
                 cursor.shard = (shard + 1) % self.shard_count();
                 cursor.pos = 0;
                 return work;
             }
-            let end = cursor.pos.saturating_add(scan).min(g.len());
+            let end = cursor.pos.saturating_add(scan).min(n_strings);
             while cursor.pos < end && Instant::now() < budget.until {
                 let i = cursor.pos;
                 let e = g.entry(i);
@@ -402,7 +408,7 @@ impl Db {
                     break;
                 }
             }
-            if cursor.pos >= g.len() {
+            if cursor.pos >= n_strings {
                 cursor.shard = (shard + 1) % self.shard_count();
                 cursor.pos = 0;
             }

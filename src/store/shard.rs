@@ -8,6 +8,7 @@
 use super::chunked::Chunked;
 use super::compress::DictRegistry;
 use super::entry::{Entry, LZ4_DICT_ID, Packed};
+use super::object::{ObjKind, Object};
 use super::{Clock, Policy};
 use ahash::RandomState;
 use hashbrown::HashTable;
@@ -23,11 +24,50 @@ pub struct SnapEntry {
     pub expire_at: u64,
     pub meta: u32,
     pub packed: Option<Packed>,
+    pub kind: SnapKind,
+}
+
+/// Payload carried by a snapshot image. Strings keep the historical byte layout.
+pub enum SnapKind {
+    String,
+    /// `(field, value, field_expire_at)`.
+    Hash(Vec<(Vec<u8>, Vec<u8>, u64)>),
+    /// `(member, score_bits)`.
+    ZSet(Vec<(Vec<u8>, u64)>),
+}
+
+/// A key lifted out of a shard so RENAME can put it back under a new name.
+pub enum Held {
+    Str(Entry),
+    Obj(Object),
+}
+
+impl Held {
+    pub fn with_key(self, key: &[u8]) -> Self {
+        match self {
+            Held::Str(entry) => Held::Str(entry.with_key(key)),
+            Held::Obj(object) => Held::Obj(object.with_key(key)),
+        }
+    }
+}
+
+/// Returned when a command touches a key of another type.
+#[derive(Clone, Copy, Debug)]
+pub struct TypeMismatch;
+
+/// Clock and policy passed into a hash or sorted-set mutation.
+pub struct ObjAccess {
+    pub now_ms: u64,
+    pub meta: u32,
+    pub policy: Policy,
+    pub clock: Clock,
+    pub create: bool,
 }
 
 struct SnapTrack {
     visited: HashSet<u64>,
     cursor: usize,
+    obj_cursor: usize,
     tx: Sender<SnapEntry>,
 }
 
@@ -93,6 +133,9 @@ pub struct Shard {
     hot_promoted: Vec<(usize, usize)>,
     entries: Chunked<Entry>,
     index: HashTable<u32>,
+    /// Hash and sorted-set keys. Strings stay in `entries` so `Entry` remains 16 bytes.
+    objects: Vec<Object>,
+    object_index: HashTable<u32>,
     /// `(deadline_ms, key_hash)`. May hold stale deadlines; they are skipped when popped.
     expiries: BinaryHeap<Reverse<(u64, u64)>>,
     ttl_keys: usize,
@@ -114,6 +157,22 @@ fn snap_image(e: &Entry) -> SnapEntry {
         expire_at: e.expire_at(),
         meta: e.meta,
         packed: e.packed(),
+        kind: SnapKind::String,
+    }
+}
+
+fn snap_object(o: &Object) -> SnapEntry {
+    let kind = match o.kind() {
+        ObjKind::Hash => SnapKind::Hash(o.hash_fields()),
+        ObjKind::ZSet => SnapKind::ZSet(o.zset_members()),
+    };
+    SnapEntry {
+        key: o.key().to_vec(),
+        stored: Vec::new(),
+        expire_at: o.expire_at,
+        meta: o.meta,
+        packed: None,
+        kind,
     }
 }
 
@@ -128,6 +187,8 @@ impl Shard {
             hot_promoted: Vec::new(),
             entries: Chunked::default(),
             index: HashTable::new(),
+            objects: Vec::new(),
+            object_index: HashTable::new(),
             expiries: BinaryHeap::new(),
             ttl_keys: 0,
             used: 0,
@@ -146,6 +207,7 @@ impl Shard {
         self.snap = Some(SnapTrack {
             visited: HashSet::new(),
             cursor: 0,
+            obj_cursor: 0,
             tx,
         });
     }
@@ -174,7 +236,39 @@ impl Shard {
             }
             self.snap.as_mut().unwrap().cursor += 1;
         }
+        while sent < limit {
+            let obj_cursor = self.snap.as_ref().unwrap().obj_cursor;
+            if obj_cursor >= self.objects.len() {
+                break;
+            }
+            let hash = self.hasher.hash_one(self.objects[obj_cursor].key());
+            let fresh = self.snap.as_mut().unwrap().visited.insert(hash);
+            let expired = self.objects[obj_cursor].expire_at != 0
+                && self.objects[obj_cursor].expire_at <= at_ms;
+            if fresh && !expired {
+                let image = snap_object(&self.objects[obj_cursor]);
+                let _ = self.snap.as_ref().unwrap().tx.send(image);
+                sent += 1;
+            }
+            self.snap.as_mut().unwrap().obj_cursor += 1;
+        }
         sent
+    }
+
+    fn snap_observe_object(&mut self, hash: u64, index: Option<usize>) {
+        let Some(track) = self.snap.as_mut() else {
+            return;
+        };
+        if !track.visited.insert(hash) {
+            return;
+        }
+        let Some(i) = index else {
+            return;
+        };
+        let image = snap_object(&self.objects[i]);
+        if let Some(track) = self.snap.as_ref() {
+            let _ = track.tx.send(image);
+        }
     }
 
     /// Marks `hash` as covered by the snapshot. `index` is the pre-mutation entry, when one exists.
@@ -195,11 +289,11 @@ impl Shard {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.objects.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.objects.is_empty()
     }
 
     /// Estimated memory used by the entries of this shard.
@@ -279,7 +373,7 @@ impl Shard {
     pub fn enable_access_tracking(&mut self, now_secs: u32) {
         if self.access_secs.is_none() {
             let mut clocks = Chunked::default();
-            for _ in 0..self.len() {
+            for _ in 0..self.entries.len() {
                 clocks.push(now_secs);
             }
             self.access_secs = Some(clocks);
@@ -548,16 +642,23 @@ impl Shard {
                 let hash = self.hasher.hash_one(self.entries[i].key());
                 self.snap_observe(hash, Some(i));
             }
+            let n = self.objects.len();
+            for i in 0..n {
+                let hash = self.hasher.hash_one(self.objects[i].key());
+                self.snap_observe_object(hash, Some(i));
+            }
         }
         for (dict, (keys, orig, stored)) in self.dict_usage.drain() {
             self.registry.dec_ref(dict, keys, orig, stored);
         }
         self.hot_promoted = Vec::new();
         self.entries.clear();
+        self.objects.clear();
         if let Some(clocks) = &mut self.access_secs {
             clocks.clear();
         }
         self.index = HashTable::new();
+        self.object_index = HashTable::new();
         self.expiries = BinaryHeap::new();
         self.ttl_keys = 0;
         self.used = 0;
@@ -675,6 +776,15 @@ impl Shard {
             {
                 self.remove_at(i as usize, h);
                 self.stats.expired += 1;
+            } else {
+                let objects = &self.objects;
+                if let Some(&i) = self
+                    .object_index
+                    .find(h, |&j| objects[j as usize].expire_at == t)
+                {
+                    self.remove_object_at(i as usize, h);
+                    self.stats.expired += 1;
+                }
             }
             processed += 1;
         }
@@ -683,25 +793,41 @@ impl Shard {
 
     /// Evicts one entry chosen among `samples` random candidates. Returns false if the shard is empty.
     pub fn evict_one(&mut self, policy: Policy, samples: usize, clock: Clock) -> bool {
-        if self.entries.is_empty() {
+        let n_strings = self.entries.len();
+        let n_objects = self.objects.len();
+        let total = n_strings + n_objects;
+        if total == 0 {
             return false;
         }
         let mut victim = 0;
+        let mut victim_object = false;
         let mut best = u64::MAX;
         for _ in 0..samples.max(1) {
-            let i = (self.next_u64() % self.entries.len() as u64) as usize;
+            let pick = (self.next_u64() % total as u64) as usize;
+            let (object, i, meta) = if pick < n_strings {
+                (false, pick, self.entries[pick].meta)
+            } else {
+                let i = pick - n_strings;
+                (true, i, self.objects[i].meta)
+            };
             let score = match policy {
-                Policy::AllKeysLfu => lfu_decayed(self.entries[i].meta, clock) as u64,
-                Policy::AllKeysLru => self.entries[i].meta as u64,
+                Policy::AllKeysLfu => lfu_decayed(meta, clock) as u64,
+                Policy::AllKeysLru => meta as u64,
                 _ => 0,
             };
             if score < best {
                 best = score;
                 victim = i;
+                victim_object = object;
             }
         }
-        let h = self.hash_of(self.entries[victim].key());
-        self.remove_at(victim, h);
+        if victim_object {
+            let h = self.hash_of(self.objects[victim].key());
+            self.remove_object_at(victim, h);
+        } else {
+            let h = self.hash_of(self.entries[victim].key());
+            self.remove_at(victim, h);
+        }
         self.stats.evicted += 1;
         true
     }
@@ -721,13 +847,245 @@ impl Shard {
         self.expiries.push(Reverse((at, hash)));
         if self.expiries.len() > 2 * self.ttl_keys + 1024 {
             let hasher = &self.hasher;
-            self.expiries = self
+            let mut heap: BinaryHeap<_> = self
                 .entries
                 .iter()
                 .filter(|e| e.expire_at() != 0)
                 .map(|e| Reverse((e.expire_at(), hasher.hash_one(e.key()))))
                 .collect();
+            for o in &self.objects {
+                if o.expire_at != 0 {
+                    heap.push(Reverse((o.expire_at, hasher.hash_one(o.key()))));
+                }
+            }
+            self.expiries = heap;
         }
+    }
+
+    pub fn discard_object(&mut self, hash: u64, key: &[u8]) {
+        if let Some(i) = self.find_object(hash, key) {
+            self.remove_object_at(i, hash);
+        }
+    }
+
+    pub fn lookup_object(&mut self, hash: u64, key: &[u8], now_ms: u64) -> Option<usize> {
+        let i = self.find_object(hash, key)?;
+        if self.objects[i].expire_at != 0 && self.objects[i].expire_at <= now_ms {
+            self.remove_object_at(i, hash);
+            self.stats.expired += 1;
+            return None;
+        }
+        Some(i)
+    }
+
+    fn find_object(&self, hash: u64, key: &[u8]) -> Option<usize> {
+        let objects = &self.objects;
+        self.object_index
+            .find(hash, |&i| objects[i as usize].key() == key)
+            .map(|&i| i as usize)
+    }
+
+    pub fn value_kind(&mut self, hash: u64, key: &[u8], now_ms: u64) -> Option<&'static str> {
+        if self.lookup(hash, key, now_ms).is_some() {
+            return Some("string");
+        }
+        let i = self.lookup_object(hash, key, now_ms)?;
+        Some(match self.objects[i].kind() {
+            ObjKind::Hash => "hash",
+            ObjKind::ZSet => "zset",
+        })
+    }
+
+    pub fn object_mem(&self, i: usize) -> usize {
+        self.objects[i].mem()
+    }
+
+    pub fn object_expire_at(&self, i: usize) -> u64 {
+        self.objects[i].expire_at
+    }
+
+    pub fn object_key(&self, i: usize) -> &[u8] {
+        self.objects[i].key()
+    }
+
+    pub fn object_len(&self) -> usize {
+        self.objects.len()
+    }
+
+    pub fn for_objects(&self, mut f: impl FnMut(&[u8], ObjKind, u64)) {
+        for o in &self.objects {
+            f(o.key(), o.kind(), o.expire_at);
+        }
+    }
+
+    pub fn random_object_index(&mut self) -> Option<usize> {
+        if self.objects.is_empty() {
+            None
+        } else {
+            Some((self.next_u64() % self.objects.len() as u64) as usize)
+        }
+    }
+
+    pub fn set_object_expire(&mut self, i: usize, hash: u64, at: u64) {
+        self.snap_observe_object(hash, Some(i));
+        let old = self.objects[i].expire_at;
+        match (old != 0, at != 0) {
+            (false, true) => self.ttl_keys += 1,
+            (true, false) => self.ttl_keys -= 1,
+            _ => {}
+        }
+        self.objects[i].expire_at = at;
+        if at != 0 && at != old {
+            self.push_expiry(at, hash);
+        }
+    }
+
+    pub fn take_key(&mut self, hash: u64, key: &[u8], now_ms: u64) -> Option<Held> {
+        if let Some(i) = self.lookup(hash, key, now_ms) {
+            return Some(Held::Str(self.remove_at(i, hash)));
+        }
+        let i = self.lookup_object(hash, key, now_ms)?;
+        Some(Held::Obj(self.remove_object_at(i, hash)))
+    }
+
+    pub fn put_held(&mut self, hash: u64, held: Held, now_secs: u32) {
+        match held {
+            Held::Str(entry) => {
+                self.insert(hash, entry, now_secs);
+            }
+            Held::Obj(object) => self.insert_object(hash, object),
+        }
+    }
+
+    pub fn with_hash<T>(
+        &mut self,
+        hash: u64,
+        key: &[u8],
+        access: ObjAccess,
+        f: impl FnOnce(&mut Object) -> T,
+    ) -> Result<Option<T>, TypeMismatch> {
+        self.with_kind(hash, key, access, ObjKind::Hash, f)
+    }
+
+    pub fn with_zset<T>(
+        &mut self,
+        hash: u64,
+        key: &[u8],
+        access: ObjAccess,
+        f: impl FnOnce(&mut Object) -> T,
+    ) -> Result<Option<T>, TypeMismatch> {
+        self.with_kind(hash, key, access, ObjKind::ZSet, f)
+    }
+
+    fn with_kind<T>(
+        &mut self,
+        hash: u64,
+        key: &[u8],
+        access: ObjAccess,
+        kind: ObjKind,
+        f: impl FnOnce(&mut Object) -> T,
+    ) -> Result<Option<T>, TypeMismatch> {
+        if self.lookup(hash, key, access.now_ms).is_some() {
+            return Err(TypeMismatch);
+        }
+        if let Some(i) = self.find_object(hash, key) {
+            if self.objects[i].expire_at != 0 && self.objects[i].expire_at <= access.now_ms {
+                self.remove_object_at(i, hash);
+            } else if self.objects[i].kind() != kind {
+                return Err(TypeMismatch);
+            } else {
+                self.snap_observe_object(hash, Some(i));
+                self.bump_object(i, access.policy, access.clock);
+                let before = self.objects[i].mem();
+                let out = f(&mut self.objects[i]);
+                let after = self.objects[i].mem();
+                self.note_mem(before, after);
+                if self.objects[i].is_empty() {
+                    self.remove_object_at(i, hash);
+                }
+                return Ok(Some(out));
+            }
+        }
+        if !access.create {
+            return Ok(None);
+        }
+        let mut obj = match kind {
+            ObjKind::Hash => Object::new_hash(key, access.meta),
+            ObjKind::ZSet => Object::new_zset(key, access.meta),
+        };
+        let out = f(&mut obj);
+        if !obj.is_empty() {
+            self.insert_object(hash, obj);
+        }
+        Ok(Some(out))
+    }
+
+    pub fn touch_object(&mut self, i: usize, policy: Policy, clock: Clock) {
+        self.bump_object(i, policy, clock);
+    }
+
+    fn bump_object(&mut self, i: usize, policy: Policy, clock: Clock) {
+        let meta = self.objects[i].meta;
+        self.objects[i].meta = match policy {
+            Policy::AllKeysLfu => {
+                let r = self.next_f64();
+                let counter = lfu_incr(lfu_decayed(meta, clock), r);
+                (lfu_minutes(clock) << 8) | counter
+            }
+            _ => clock.secs,
+        };
+    }
+
+    fn note_mem(&mut self, before: usize, after: usize) {
+        if after >= before {
+            self.used += after - before;
+        } else {
+            self.used -= before - after;
+        }
+    }
+
+    fn insert_object(&mut self, hash: u64, obj: Object) {
+        self.snap_observe_object(hash, None);
+        let expire_at = obj.expire_at;
+        self.used += obj.mem();
+        let i = self.objects.len();
+        self.objects.push(obj);
+        let (objects, hasher) = (&self.objects, &self.hasher);
+        self.object_index.insert_unique(hash, i as u32, |&j| {
+            hasher.hash_one(objects[j as usize].key())
+        });
+        if expire_at != 0 {
+            self.ttl_keys += 1;
+            self.push_expiry(expire_at, hash);
+        }
+    }
+
+    fn remove_object_at(&mut self, i: usize, hash: u64) -> Object {
+        self.snap_observe_object(hash, Some(i));
+        let last = self.objects.len() - 1;
+        match self.object_index.find_entry(hash, |&j| j as usize == i) {
+            Ok(slot) => {
+                slot.remove();
+            }
+            Err(_) => unreachable!("object {i} missing from index"),
+        }
+        if i != last {
+            let moved = self.hasher.hash_one(self.objects[last].key());
+            if let Some(slot) = self.object_index.find_mut(moved, |&j| j as usize == last) {
+                *slot = i as u32;
+            }
+        }
+        let obj = self.objects.swap_remove(i);
+        self.used -= obj.mem();
+        if obj.expire_at != 0 {
+            self.ttl_keys -= 1;
+        }
+        if let Some(track) = self.snap.as_mut()
+            && i < track.obj_cursor
+        {
+            track.obj_cursor = i;
+        }
+        obj
     }
 
     fn next_u64(&mut self) -> u64 {

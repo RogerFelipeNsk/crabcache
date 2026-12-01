@@ -3,9 +3,11 @@
 //! Reply texts and error messages follow Redis 7/8 so existing clients and tools behave the same; the
 //! differential test suite checks this against a real Redis.
 
+mod hashes;
 mod keys;
 mod server;
 mod strings;
+mod zsets;
 
 use crate::config::Config;
 use crate::persistence::Persist;
@@ -76,6 +78,16 @@ pub struct Session {
     pub close: bool,
     rng: u64,
     pub(crate) pressure_sample: u8,
+    /// Commands queued by MULTI. `None` outside a transaction.
+    txn: Option<Txn>,
+    /// True while EXEC is running the queue, so those commands are not queued again.
+    in_exec: bool,
+}
+
+struct Txn {
+    queue: Vec<Vec<Vec<u8>>>,
+    /// A queue-time syntax or unknown-command error. EXEC then returns EXECABORT.
+    dirty: bool,
 }
 
 impl Session {
@@ -90,7 +102,14 @@ impl Session {
             close: false,
             rng: 0x2545_F491_4F6C_DD1D ^ id,
             pressure_sample: 0,
+            txn: None,
+            in_exec: false,
         }
+    }
+
+    /// Drops a transaction opened by MULTI. RESET and a dropped connection both end here.
+    pub fn clear_txn(&mut self) {
+        self.txn = None;
     }
 
     fn next_rand(&mut self) -> u64 {
@@ -146,8 +165,53 @@ pub fn execute(
     };
     let c = &mut ctx;
 
-    // (handler, arity, lowercase name for errors)
-    let (handler, arity, lname): (fn(&mut Ctx, &Args), i32, &str) = match cmd {
+    if !c.session.in_exec {
+        if matches!(cmd, b"MULTI" | b"EXEC" | b"DISCARD") {
+            if args.len() != 1 {
+                let lname = match cmd {
+                    b"MULTI" => "multi",
+                    b"EXEC" => "exec",
+                    _ => "discard",
+                };
+                return reply::wrong_arity(c.out, lname);
+            }
+            if !c.session.authenticated {
+                return reply::error(c.out, "NOAUTH Authentication required.");
+            }
+            return match cmd {
+                b"MULTI" => multi(c),
+                b"EXEC" => exec_txn(c, clock),
+                _ => discard(c),
+            };
+        }
+        if cmd == b"RESET" && args.len() == 1 {
+            c.session.txn = None;
+        } else if c.session.txn.is_some() {
+            return queue_command(c, args, cmd);
+        }
+    }
+
+    let Some((handler, arity, lname)) = command_spec(cmd) else {
+        unknown_command(c.out, args);
+        return;
+    };
+    if !arity_ok(args.len(), arity) {
+        reply::wrong_arity(c.out, lname);
+        return;
+    }
+    // Same order as Redis: unknown command and arity errors come before NOAUTH.
+    if !c.session.authenticated && !matches!(cmd, b"AUTH" | b"HELLO" | b"QUIT" | b"RESET") {
+        reply::error(c.out, "NOAUTH Authentication required.");
+        return;
+    }
+    handler(c, args);
+}
+
+type Handler = fn(&mut Ctx, &Args);
+type CommandSpec = (Handler, i32, &'static str);
+
+fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
+    Some(match cmd {
         b"GET" => (strings::get, 2, "get"),
         b"SET" => (strings::set, -3, "set"),
         b"SETNX" => (strings::setnx, 3, "setnx"),
@@ -207,21 +271,33 @@ pub fn execute(
         b"LASTSAVE" => (server::lastsave, 1, "lastsave"),
         b"BGREWRITEAOF" => (server::bgrewriteaof, 1, "bgrewriteaof"),
         b"SHUTDOWN" => (server::shutdown, -1, "shutdown"),
-        _ => {
-            unknown_command(c.out, args);
-            return;
-        }
-    };
-    if !arity_ok(args.len(), arity) {
-        reply::wrong_arity(c.out, lname);
-        return;
-    }
-    // Same order as Redis: unknown command and arity errors come before NOAUTH.
-    if !c.session.authenticated && !matches!(cmd, b"AUTH" | b"HELLO" | b"QUIT" | b"RESET") {
-        reply::error(c.out, "NOAUTH Authentication required.");
-        return;
-    }
-    handler(c, args);
+        b"HSET" => (hashes::hset, -4, "hset"),
+        b"HMSET" => (hashes::hmset, -4, "hmset"),
+        b"HGET" => (hashes::hget, 3, "hget"),
+        b"HMGET" => (hashes::hmget, -3, "hmget"),
+        b"HDEL" => (hashes::hdel, -3, "hdel"),
+        b"HEXISTS" => (hashes::hexists, 3, "hexists"),
+        b"HLEN" => (hashes::hlen, 2, "hlen"),
+        b"HGETALL" => (hashes::hgetall, 2, "hgetall"),
+        b"HKEYS" => (hashes::hkeys, 2, "hkeys"),
+        b"HVALS" => (hashes::hvals, 2, "hvals"),
+        b"HINCRBY" => (hashes::hincrby, 4, "hincrby"),
+        b"HSCAN" => (hashes::hscan, -3, "hscan"),
+        b"HEXPIRE" => (hashes::hexpire, -6, "hexpire"),
+        b"HPTTL" => (hashes::hpttl, -5, "hpttl"),
+        b"ZADD" => (zsets::zadd, -4, "zadd"),
+        b"ZREM" => (zsets::zrem, -3, "zrem"),
+        b"ZSCORE" => (zsets::zscore, 3, "zscore"),
+        b"ZRANK" => (zsets::zrank, 3, "zrank"),
+        b"ZREVRANK" => (zsets::zrevrank, 3, "zrevrank"),
+        b"ZCARD" => (zsets::zcard, 2, "zcard"),
+        b"ZRANGE" => (zsets::zrange, -4, "zrange"),
+        b"ZREVRANGE" => (zsets::zrevrange, -4, "zrevrange"),
+        b"ZRANGEBYSCORE" => (zsets::zrangebyscore, -4, "zrangebyscore"),
+        b"ZREMRANGEBYSCORE" => (zsets::zremrangebyscore, 4, "zremrangebyscore"),
+        b"ZINCRBY" => (zsets::zincrby, 4, "zincrby"),
+        _ => return None,
+    })
 }
 
 /// `ERR unknown command 'x', with args beginning with: 'a' 'b' `, built like Redis does.
@@ -247,4 +323,88 @@ fn unknown_command(out: &mut Vec<u8>, args: &Args) {
             rest
         ),
     );
+}
+
+fn multi(c: &mut Ctx) {
+    if c.session.txn.is_some() {
+        return reply::error(c.out, "ERR MULTI calls can not be nested");
+    }
+    c.session.txn = Some(Txn {
+        queue: Vec::new(),
+        dirty: false,
+    });
+    reply::ok(c.out);
+}
+
+fn discard(c: &mut Ctx) {
+    if c.session.txn.is_none() {
+        return reply::error(c.out, "ERR DISCARD without MULTI");
+    }
+    c.session.txn = None;
+    reply::ok(c.out);
+}
+
+fn queue_command(c: &mut Ctx, args: &Args, cmd: &[u8]) {
+    if !c.session.authenticated && !matches!(cmd, b"AUTH" | b"HELLO" | b"QUIT" | b"RESET") {
+        return reply::error(c.out, "NOAUTH Authentication required.");
+    }
+    let Some((_, arity, lname)) = command_spec(cmd) else {
+        if let Some(txn) = c.session.txn.as_mut() {
+            txn.dirty = true;
+        }
+        return unknown_command(c.out, args);
+    };
+    if !arity_ok(args.len(), arity) {
+        if let Some(txn) = c.session.txn.as_mut() {
+            txn.dirty = true;
+        }
+        return reply::wrong_arity(c.out, lname);
+    }
+    if let Some(txn) = c.session.txn.as_mut() {
+        txn.queue.push(args.iter().map(|a| a.to_vec()).collect());
+    }
+    reply::simple(c.out, b"QUEUED");
+}
+
+fn exec_txn(c: &mut Ctx, clock: Clock) {
+    let Some(txn) = c.session.txn.take() else {
+        return reply::error(c.out, "ERR EXEC without MULTI");
+    };
+    if txn.dirty {
+        return reply::error(
+            c.out,
+            "EXECABORT Transaction discarded because of previous errors.",
+        );
+    }
+    let shared = c.shared;
+    let mut parts = Vec::with_capacity(txn.queue.len());
+    for argv in txn.queue {
+        let mut one = Vec::new();
+        run_queued(shared, c.session, &argv, clock, &mut one);
+        parts.push(one);
+    }
+    reply::array(c.out, parts.len());
+    for part in parts {
+        c.out.extend_from_slice(&part);
+    }
+}
+
+fn run_queued(
+    shared: &Shared,
+    session: &mut Session,
+    argv: &[Vec<u8>],
+    clock: Clock,
+    out: &mut Vec<u8>,
+) {
+    let mut buf = Vec::new();
+    let mut ranges = Vec::new();
+    for arg in argv {
+        let start = buf.len();
+        buf.extend_from_slice(arg);
+        ranges.push((start, buf.len()));
+    }
+    let args = Args::new(&buf, &ranges);
+    session.in_exec = true;
+    execute(shared, session, &args, clock, out);
+    session.in_exec = false;
 }

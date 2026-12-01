@@ -3,7 +3,7 @@
 use super::Ctx;
 use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
-use crate::store::{Clock, Shard};
+use crate::store::{Clock, ObjKind, Shard};
 use crate::util::{eq_ic, glob_match, parse_i64};
 
 pub fn del(c: &mut Ctx, args: &Args) {
@@ -12,6 +12,11 @@ pub fn del(c: &mut Ctx, args: &Args) {
         let (mut g, h) = c.db.lock_key(key);
         if let Some(i) = g.lookup(h, key, c.clock.ms) {
             g.remove_at(i, h);
+            drop(g);
+            c.shared.persist.note(WalOp::Del { key: key.to_vec() });
+            n += 1;
+        } else if g.lookup_object(h, key, c.clock.ms).is_some() {
+            g.discard_object(h, key);
             drop(g);
             c.shared.persist.note(WalOp::Del { key: key.to_vec() });
             n += 1;
@@ -28,6 +33,12 @@ fn count_existing(c: &mut Ctx, args: &Args, touch: bool) {
             if touch {
                 let p = g.policy();
                 g.touch(i, p, c.clock);
+            }
+            n += 1;
+        } else if let Some(i) = g.lookup_object(h, key, c.clock.ms) {
+            if touch {
+                let p = g.policy();
+                g.touch_object(i, p, c.clock);
             }
             n += 1;
         }
@@ -89,10 +100,19 @@ fn expire_generic(c: &mut Ctx, args: &Args, millis: bool, absolute: bool, cmd: &
 
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
-    let Some(i) = g.lookup(h, key, c.clock.ms) else {
+    let live = if let Some(i) = g.lookup(h, key, c.clock.ms) {
+        Some((true, i))
+    } else {
+        g.lookup_object(h, key, c.clock.ms).map(|i| (false, i))
+    };
+    let Some((is_string, i)) = live else {
         return reply::int(c.out, 0);
     };
-    let current = g.entry(i).expire_at();
+    let current = if is_string {
+        g.entry(i).expire_at()
+    } else {
+        g.object_expire_at(i)
+    };
     let has_ttl = current != 0;
     let blocked = (nx && has_ttl)
         || (xx && !has_ttl)
@@ -102,11 +122,19 @@ fn expire_generic(c: &mut Ctx, args: &Args, millis: bool, absolute: bool, cmd: &
         return reply::int(c.out, 0);
     }
     if when <= now {
-        g.remove_at(i, h);
+        if is_string {
+            g.remove_at(i, h);
+        } else {
+            g.discard_object(h, key);
+        }
         drop(g);
         c.shared.persist.note(WalOp::Del { key: key.to_vec() });
     } else {
-        g.set_expire(i, h, when as u64);
+        if is_string {
+            g.set_expire(i, h, when as u64);
+        } else {
+            g.set_object_expire(i, h, when as u64);
+        }
         drop(g);
         c.shared.persist.note(WalOp::Expire {
             key: key.to_vec(),
@@ -135,10 +163,14 @@ pub fn pexpireat(c: &mut Ctx, args: &Args) {
 /// Returns -2 for a missing key, -1 for no expiry, otherwise the absolute deadline in ms.
 fn expire_of(c: &mut Ctx, key: &[u8]) -> i64 {
     let (mut g, h) = c.db.lock_key(key);
-    match g.lookup(h, key, c.clock.ms) {
+    if let Some(i) = g.lookup(h, key, c.clock.ms) {
+        let at = g.entry(i).expire_at();
+        return if at == 0 { -1 } else { at as i64 };
+    }
+    match g.lookup_object(h, key, c.clock.ms) {
         None => -2,
-        Some(i) if g.entry(i).expire_at() == 0 => -1,
-        Some(i) => g.entry(i).expire_at() as i64,
+        Some(i) if g.object_expire_at(i) == 0 => -1,
+        Some(i) => g.object_expire_at(i) as i64,
     }
 }
 
@@ -172,27 +204,40 @@ pub fn pexpiretime(c: &mut Ctx, args: &Args) {
 pub fn persist(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
-    match g.lookup(h, key, c.clock.ms) {
-        Some(i) if g.entry(i).expire_at() != 0 => {
+    if let Some(i) = g.lookup(h, key, c.clock.ms) {
+        if g.entry(i).expire_at() != 0 {
             g.set_expire(i, h, 0);
             drop(g);
             c.shared.persist.note(WalOp::Expire {
                 key: key.to_vec(),
                 expire_at: 0,
             });
-            reply::int(c.out, 1);
+            return reply::int(c.out, 1);
         }
-        _ => reply::int(c.out, 0),
+        return reply::int(c.out, 0);
     }
+    if let Some(i) = g.lookup_object(h, key, c.clock.ms)
+        && g.object_expire_at(i) != 0
+    {
+        g.set_object_expire(i, h, 0);
+        drop(g);
+        c.shared.persist.note(WalOp::Expire {
+            key: key.to_vec(),
+            expire_at: 0,
+        });
+        return reply::int(c.out, 1);
+    }
+    reply::int(c.out, 0);
 }
 
 pub fn type_(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
-    let t: &[u8] = if g.lookup(h, key, c.clock.ms).is_some() {
-        b"string"
-    } else {
-        b"none"
+    let t: &[u8] = match g.value_kind(h, key, c.clock.ms) {
+        Some("hash") => b"hash",
+        Some("zset") => b"zset",
+        Some(_) => b"string",
+        None => b"none",
     };
     reply::simple(c.out, t);
 }
@@ -210,6 +255,13 @@ pub fn keys(c: &mut Ctx, args: &Args) {
                 n += 1;
             }
         }
+        let now = c.clock.ms;
+        g.for_objects(|key, _kind, expire| {
+            if (expire == 0 || expire > now) && (match_all || glob_match(pattern, key, false)) {
+                reply::bulk(&mut body, key);
+                n += 1;
+            }
+        });
     }
     reply::array(c.out, n);
     c.out.extend_from_slice(&body);
@@ -229,7 +281,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
     };
     let mut pattern: Option<&[u8]> = None;
     let mut count: usize = 10;
-    let mut type_ok = true;
+    let mut type_filter: Option<Vec<u8>> = None;
     let mut j = 2;
     while j < args.len() {
         let a = args.get(j);
@@ -246,7 +298,11 @@ pub fn scan(c: &mut Ctx, args: &Args) {
                 None => return reply::not_integer(c.out),
             }
         } else if eq_ic(a, "TYPE") {
-            type_ok = eq_ic(v, "string");
+            let name = v.to_ascii_lowercase();
+            if name != b"string" && name != b"hash" && name != b"zset" {
+                return reply::error(c.out, "ERR unknown type name");
+            }
+            type_filter = Some(name);
         } else {
             return reply::syntax_error(c.out);
         }
@@ -254,34 +310,68 @@ pub fn scan(c: &mut Ctx, args: &Args) {
     }
 
     let shards = c.db.shard_count();
-    let (mut s, mut pos) = ((cursor >> 32) as usize, (cursor & 0xFFFF_FFFF) as usize);
+    let mut s = (cursor >> 32) as usize;
+    let mut object_phase = (cursor & 0x8000_0000) != 0;
+    let mut pos = (cursor & 0x7FFF_FFFF) as usize;
     let mut body = Vec::new();
     let mut found = 0;
     let mut visited = 0;
+    let want = |filter: &Option<Vec<u8>>, kind: &[u8]| {
+        filter.as_ref().is_none_or(|t| t.as_slice() == kind)
+    };
     while s < shards && visited < count {
         let g = c.db.lock(s);
-        let entries = g.entries();
-        while pos < entries.len() && visited < count {
-            let e = &entries[pos];
-            pos += 1;
-            visited += 1;
-            if type_ok
-                && !e.is_expired(c.clock.ms)
-                && pattern.is_none_or(|p| glob_match(p, e.key(), false))
-            {
-                reply::bulk(&mut body, e.key());
-                found += 1;
+        if !object_phase {
+            let n = g.entries().len();
+            while pos < n && visited < count {
+                let e = &g.entries()[pos];
+                pos += 1;
+                visited += 1;
+                if want(&type_filter, b"string")
+                    && !e.is_expired(c.clock.ms)
+                    && pattern.is_none_or(|p| glob_match(p, e.key(), false))
+                {
+                    reply::bulk(&mut body, e.key());
+                    found += 1;
+                }
+            }
+            if pos >= n {
+                object_phase = true;
+                pos = 0;
             }
         }
-        if pos >= entries.len() {
-            s += 1;
-            pos = 0;
+        if object_phase && visited < count {
+            let now = c.clock.ms;
+            let mut objs = Vec::new();
+            g.for_objects(|key, kind, expire| objs.push((key.to_vec(), kind, expire)));
+            while pos < objs.len() && visited < count {
+                let (key, kind, expire) = &objs[pos];
+                pos += 1;
+                visited += 1;
+                let name: &[u8] = match kind {
+                    ObjKind::Hash => b"hash",
+                    ObjKind::ZSet => b"zset",
+                };
+                if want(&type_filter, name)
+                    && (*expire == 0 || *expire > now)
+                    && pattern.is_none_or(|p| glob_match(p, key, false))
+                {
+                    reply::bulk(&mut body, key);
+                    found += 1;
+                }
+            }
+            if pos >= objs.len() {
+                s += 1;
+                pos = 0;
+                object_phase = false;
+            }
         }
     }
     let next = if s >= shards {
         0
     } else {
-        ((s as u64) << 32) | pos as u64
+        let flag = if object_phase { 0x8000_0000 } else { 0 };
+        ((s as u64) << 32) | (pos as u64 | flag)
     };
     reply::array(c.out, 2);
     reply::bulk_int(c.out, next as i64);
@@ -295,9 +385,20 @@ pub fn randomkey(c: &mut Ctx, _args: &Args) {
     for k in 0..shards {
         let mut g = c.db.lock((start + k) % shards);
         for _ in 0..8 {
-            let Some(i) = g.random_index() else { break };
-            if !g.entry(i).is_expired(c.clock.ms) {
+            if let Some(i) = g.random_index()
+                && !g.entry(i).is_expired(c.clock.ms)
+            {
                 return reply::bulk(c.out, g.entry(i).key());
+            }
+            if let Some(i) = g.random_object_index() {
+                let expire = g.object_expire_at(i);
+                if expire == 0 || expire > c.clock.ms {
+                    let key = g.object_key(i).to_vec();
+                    return reply::bulk(c.out, &key);
+                }
+            }
+            if g.random_index().is_none() && g.random_object_index().is_none() {
+                break;
             }
         }
     }
@@ -345,22 +446,22 @@ fn rename_same_shard(
     clock: Clock,
     nx: bool,
 ) -> Result<bool, &'static str> {
-    let Some(_) = g.lookup(hs, src, clock.ms) else {
+    if g.value_kind(hs, src, clock.ms).is_none() {
         return Err("ERR no such key");
-    };
+    }
     if src == dst {
         return Ok(!nx);
     }
-    if let Some(j) = g.lookup(hd, dst, clock.ms) {
+    if g.value_kind(hd, dst, clock.ms).is_some() {
         if nx {
             return Ok(false);
         }
-        g.remove_at(j, hd);
+        let _ = g.take_key(hd, dst, clock.ms);
     }
-    // Look the source up again: removing dst may have moved it.
-    let i = g.lookup(hs, src, clock.ms).expect("source present");
-    let e = g.remove_at(i, hs);
-    g.insert(hd, e.with_key(dst), clock.secs);
+    let Some(held) = g.take_key(hs, src, clock.ms) else {
+        return Err("ERR no such key");
+    };
+    g.put_held(hd, held.with_key(dst), clock.secs);
     Ok(true)
 }
 
@@ -372,17 +473,19 @@ fn rename_across(
     clock: Clock,
     nx: bool,
 ) -> Result<bool, &'static str> {
-    let Some(i) = gs.lookup(hs, src, clock.ms) else {
+    if gs.value_kind(hs, src, clock.ms).is_none() {
         return Err("ERR no such key");
-    };
-    if let Some(j) = gd.lookup(hd, dst, clock.ms) {
+    }
+    if gd.value_kind(hd, dst, clock.ms).is_some() {
         if nx {
             return Ok(false);
         }
-        gd.remove_at(j, hd);
+        let _ = gd.take_key(hd, dst, clock.ms);
     }
-    let e = gs.remove_at(i, hs);
-    gd.insert(hd, e.with_key(dst), clock.secs);
+    let Some(held) = gs.take_key(hs, src, clock.ms) else {
+        return Err("ERR no such key");
+    };
+    gd.put_held(hd, held.with_key(dst), clock.secs);
     Ok(true)
 }
 

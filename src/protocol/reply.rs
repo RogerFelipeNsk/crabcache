@@ -76,6 +76,24 @@ pub fn array(out: &mut Vec<u8>, len: usize) {
     out.extend_from_slice(b"\r\n");
 }
 
+pub fn wrong_type(out: &mut Vec<u8>) {
+    error(
+        out,
+        "WRONGTYPE Operation against a key holding the wrong kind of value",
+    );
+}
+
+/// RESP3 double (`,1.5`) or a RESP2 bulk string of the same text.
+pub fn double(out: &mut Vec<u8>, text: &str, resp3: bool) {
+    if resp3 {
+        out.push(b',');
+        out.extend_from_slice(text.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    } else {
+        bulk(out, text.as_bytes());
+    }
+}
+
 pub fn wrong_arity(out: &mut Vec<u8>, cmd: &str) {
     error(
         out,

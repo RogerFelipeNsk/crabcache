@@ -104,6 +104,7 @@ fn store(g: &mut ShardGuard, h: u64, mut e: Entry, keep_ttl: bool, clock: Clock)
             g.touch(i, p, clock);
         }
         None => {
+            g.discard_object(h, e.key());
             e.meta = g.policy().initial_meta(clock);
             g.insert(h, e, clock.secs);
         }
@@ -189,6 +190,7 @@ fn put(
         if let Some(i) = g.lookup(h, e.key(), clock.ms) {
             g.remove_at(i, h);
         }
+        g.discard_object(h, e.key());
     } else {
         store(g, h, e, keep_ttl, clock);
     }
@@ -213,7 +215,11 @@ pub fn get(c: &mut Ctx, args: &Args) {
         }
         None => {
             g.stats.misses += 1;
-            reply::null(c.out, c.session.resp3);
+            if g.lookup_object(h, key, c.clock.ms).is_some() {
+                reply::wrong_type(c.out);
+            } else {
+                reply::null(c.out, c.session.resp3);
+            }
         }
     }
 }
@@ -260,13 +266,17 @@ pub fn set(c: &mut Ctx, args: &Args) {
     }
     if nx || xx || get {
         let existing = g.lookup(h, key, c.clock.ms);
+        let other = existing.is_none() && g.lookup_object(h, key, c.clock.ms).is_some();
+        if get && other {
+            return reply::wrong_type(c.out);
+        }
         if get {
             match existing {
                 Some(i) => reply_value(c.db, c.out, g.entry(i)),
                 None => reply::null(c.out, c.session.resp3),
             }
         }
-        if (nx && existing.is_some()) || (xx && existing.is_none()) {
+        if (nx && (existing.is_some() || other)) || (xx && existing.is_none() && !other) {
             if !get {
                 reply::null(c.out, c.session.resp3);
             }
@@ -289,7 +299,7 @@ pub fn setnx(c: &mut Ctx, args: &Args) {
     if g.admit(e.mem_usage(), c.clock).is_err() {
         return oom(c.out);
     }
-    if g.lookup(h, key, c.clock.ms).is_some() {
+    if g.lookup(h, key, c.clock.ms).is_some() || g.lookup_object(h, key, c.clock.ms).is_some() {
         reply::int(c.out, 0);
     } else {
         store(&mut g, h, e, false, c.clock);
@@ -334,7 +344,12 @@ pub fn getset(c: &mut Ctx, args: &Args) {
     }
     match g.lookup(h, key, c.clock.ms) {
         Some(i) => reply_value(c.db, c.out, g.entry(i)),
-        None => reply::null(c.out, c.session.resp3),
+        None => {
+            if g.lookup_object(h, key, c.clock.ms).is_some() {
+                return reply::wrong_type(c.out);
+            }
+            reply::null(c.out, c.session.resp3);
+        }
     }
     store(&mut g, h, e, false, c.clock);
     let op = capture(c, &mut g, h, key);
@@ -355,7 +370,11 @@ pub fn getdel(c: &mut Ctx, args: &Args) {
         }
         None => {
             g.stats.misses += 1;
-            reply::null(c.out, c.session.resp3);
+            if g.lookup_object(h, key, c.clock.ms).is_some() {
+                reply::wrong_type(c.out);
+            } else {
+                reply::null(c.out, c.session.resp3);
+            }
         }
     }
 }
@@ -384,6 +403,9 @@ pub fn getex(c: &mut Ctx, args: &Args) {
     let (mut g, h) = c.db.lock_key(key);
     let Some(i) = g.lookup(h, key, c.clock.ms) else {
         g.stats.misses += 1;
+        if g.lookup_object(h, key, c.clock.ms).is_some() {
+            return reply::wrong_type(c.out);
+        }
         return reply::null(c.out, c.session.resp3);
     };
     let at = match expire {
@@ -498,9 +520,9 @@ pub fn msetnx(c: &mut Ctx, args: &Args) {
             return oom(c.out);
         }
         let any_exists = located.iter().enumerate().any(|(n, &(gi, h))| {
-            guards[gi]
-                .lookup(h, args.get(1 + 2 * n), c.clock.ms)
-                .is_some()
+            let key = args.get(1 + 2 * n);
+            guards[gi].lookup(h, key, c.clock.ms).is_some()
+                || guards[gi].lookup_object(h, key, c.clock.ms).is_some()
         });
         if any_exists {
             return reply::int(c.out, 0);
@@ -540,6 +562,9 @@ fn incr_by(c: &mut Ctx, key: &[u8], delta: i64) {
             reply::int(c.out, new);
         }
         None => {
+            if g.lookup_object(h, key, c.clock.ms).is_some() {
+                return reply::wrong_type(c.out);
+            }
             let meta = g.policy().initial_meta(c.clock);
             g.insert(
                 h,
@@ -610,6 +635,9 @@ pub fn append(c: &mut Ctx, args: &Args) {
             reply::int(c.out, v.len() as i64);
         }
         None => {
+            if g.lookup_object(h, key, c.clock.ms).is_some() {
+                return reply::wrong_type(c.out);
+            }
             let meta = g.policy().initial_meta(c.clock);
             g.insert(h, Entry::new(key, add, 0, meta), c.clock.secs);
             let op = capture(c, &mut g, h, key);
@@ -623,6 +651,12 @@ pub fn append(c: &mut Ctx, args: &Args) {
 pub fn strlen(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
+    if g.lookup(h, key, c.clock.ms).is_none() {
+        if g.lookup_object(h, key, c.clock.ms).is_some() {
+            return reply::wrong_type(c.out);
+        }
+        return reply::int(c.out, 0);
+    }
     let n = g
         .lookup(h, key, c.clock.ms)
         .map_or(0, |i| g.entry(i).value_len());
@@ -636,6 +670,9 @@ pub fn getrange(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
     let Some(i) = g.lookup(h, key, c.clock.ms) else {
+        if g.lookup_object(h, key, c.clock.ms).is_some() {
+            return reply::wrong_type(c.out);
+        }
         return reply::bulk(c.out, b"");
     };
     let len = g.entry(i).value_len() as i64;

@@ -1,4 +1,4 @@
-//! Forkless point-in-time snapshot (`.crab` v1).
+//! Forkless point-in-time snapshot (`.crab` v2, still reads v1).
 //!
 //! There is no `fork()`. While a save is active each shard remembers keys it has already
 //! published. A mutation of a key that is not yet published sends the previous image through the
@@ -9,7 +9,7 @@
 use super::crc::Crc32c;
 use crate::store::compress::StoredDict;
 use crate::store::entry::Packed;
-use crate::store::{Db, Entry, SnapEntry};
+use crate::store::{Db, Entry, ObjAccess, SnapEntry, SnapKind};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 8] = b"CRABSNAP";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
+const VERSION_V1: u16 = 1;
 
 pub struct SaveReport {
     pub keys: u64,
@@ -97,7 +98,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
     }
     buf = &buf[8..];
     let version = take_u16(&mut buf)?;
-    if version != VERSION {
+    if version != VERSION && version != VERSION_V1 {
         return Err(format!("unsupported snapshot version {version}"));
     }
     let _flags = take_u16(&mut buf)?;
@@ -131,6 +132,68 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
         let tag = take_u8(&mut buf)?;
         if tag == 0 {
             break;
+        }
+        if tag == 2 || tag == 3 {
+            let key = take_bytes(&mut buf)?;
+            let expire_at = take_u64(&mut buf)?;
+            let meta = take_u32(&mut buf)?;
+            let n = take_u32(&mut buf)? as usize;
+            seen_entries += 1;
+            if expire_at != 0 && expire_at <= now {
+                for _ in 0..n {
+                    if tag == 2 {
+                        let _ = take_bytes(&mut buf)?;
+                        let _ = take_bytes(&mut buf)?;
+                        let _ = take_u64(&mut buf)?;
+                    } else {
+                        let _ = take_bytes(&mut buf)?;
+                        let _ = take_u64(&mut buf)?;
+                    }
+                }
+                continue;
+            }
+            let hash = db.hash(&key);
+            let clock = db.clock();
+            let mut guard = db.lock(db.shard_index(hash));
+            let access = ObjAccess {
+                now_ms: 0,
+                meta,
+                policy: guard.policy(),
+                clock,
+                create: true,
+            };
+            if tag == 2 {
+                let mut fields = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let name = take_bytes(&mut buf)?;
+                    let value = take_bytes(&mut buf)?;
+                    let field_expire = take_u64(&mut buf)?;
+                    if field_expire == 0 || field_expire > now {
+                        fields.push((name, value, field_expire));
+                    }
+                }
+                let _ = guard.with_hash(hash, &key, access, |obj| {
+                    for (name, value, field_expire) in &fields {
+                        obj.restore_field(name, value, *field_expire);
+                    }
+                    obj.expire_at = expire_at;
+                });
+            } else {
+                let mut members = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let member = take_bytes(&mut buf)?;
+                    let bits = take_u64(&mut buf)?;
+                    members.push((member, bits));
+                }
+                let _ = guard.with_zset(hash, &key, access, |obj| {
+                    for (member, bits) in &members {
+                        obj.restore_member(member, *bits);
+                    }
+                    obj.expire_at = expire_at;
+                });
+            }
+            keys += 1;
+            continue;
         }
         if tag != 1 {
             return Err(format!("snapshot unknown entry tag {tag}"));
@@ -217,6 +280,43 @@ fn write_file(
     for entry in rx {
         if entry.expire_at != 0 && entry.expire_at <= at_ms {
             continue;
+        }
+        match &entry.kind {
+            SnapKind::Hash(fields) => {
+                let live: Vec<_> = fields
+                    .iter()
+                    .filter(|(_, _, expire)| *expire == 0 || *expire > at_ms)
+                    .collect();
+                if live.is_empty() {
+                    continue;
+                }
+                write(&mut file, &mut crc, &[2])?;
+                put_bytes(&mut file, &mut crc, &entry.key)?;
+                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
+                write(&mut file, &mut crc, &(live.len() as u32).to_le_bytes())?;
+                for (name, value, expire) in live {
+                    put_bytes(&mut file, &mut crc, name)?;
+                    put_bytes(&mut file, &mut crc, value)?;
+                    write(&mut file, &mut crc, &expire.to_le_bytes())?;
+                }
+                keys += 1;
+                continue;
+            }
+            SnapKind::ZSet(members) => {
+                write(&mut file, &mut crc, &[3])?;
+                put_bytes(&mut file, &mut crc, &entry.key)?;
+                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
+                write(&mut file, &mut crc, &(members.len() as u32).to_le_bytes())?;
+                for (member, bits) in members {
+                    put_bytes(&mut file, &mut crc, member)?;
+                    write(&mut file, &mut crc, &bits.to_le_bytes())?;
+                }
+                keys += 1;
+                continue;
+            }
+            SnapKind::String => {}
         }
         write(&mut file, &mut crc, &[1])?;
         put_bytes(&mut file, &mut crc, &entry.key)?;

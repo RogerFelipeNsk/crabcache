@@ -35,6 +35,7 @@ pub fn quit(c: &mut Ctx, _args: &Args) {
 }
 
 pub fn reset(c: &mut Ctx, _args: &Args) {
+    c.session.clear_txn();
     c.session.name = None;
     c.session.resp3 = false;
     c.session.authenticated = c.shared.config.requirepass.is_none();
@@ -781,12 +782,15 @@ pub fn memory(c: &mut Ctx, args: &Args) {
     if eq_ic(args.get(1), "USAGE") && (args.len() == 3 || args.len() == 5) {
         let key = args.get(2);
         let (mut g, h) = c.db.lock_key(key);
-        match g.lookup(h, key, c.clock.ms) {
-            Some(i) => reply::int(
+        if let Some(i) = g.lookup(h, key, c.clock.ms) {
+            reply::int(
                 c.out,
                 (g.entry(i).mem_usage() + if g.tracks_access() { 4 } else { 0 }) as i64,
-            ),
-            None => reply::null(c.out, c.session.resp3),
+            );
+        } else if let Some(i) = g.lookup_object(h, key, c.clock.ms) {
+            reply::int(c.out, g.object_mem(i) as i64);
+        } else {
+            reply::null(c.out, c.session.resp3);
         }
     } else {
         reply::error(

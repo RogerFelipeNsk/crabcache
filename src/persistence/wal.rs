@@ -21,6 +21,10 @@ const OP_DEL: u8 = 2;
 const OP_EXPIRE: u8 = 3;
 const OP_RENAME: u8 = 4;
 const OP_FLUSH: u8 = 5;
+const OP_HSET: u8 = 6;
+const OP_HDEL: u8 = 7;
+const OP_ZADD: u8 = 8;
+const OP_ZREM: u8 = 9;
 
 #[derive(Clone, Debug)]
 pub enum WalOp {
@@ -41,6 +45,24 @@ pub enum WalOp {
         to: Vec<u8>,
     },
     Flush,
+    /// Absolute field values. `expire_at` is the field deadline, `0` when it has none.
+    HashSet {
+        key: Vec<u8>,
+        fields: Vec<(Vec<u8>, Vec<u8>, u64)>,
+    },
+    HashDel {
+        key: Vec<u8>,
+        fields: Vec<Vec<u8>>,
+    },
+    /// Absolute member scores (`f64::to_bits`).
+    ZAdd {
+        key: Vec<u8>,
+        members: Vec<(Vec<u8>, u64)>,
+    },
+    ZRem {
+        key: Vec<u8>,
+        members: Vec<Vec<u8>>,
+    },
 }
 
 enum Req {
@@ -361,6 +383,7 @@ fn apply_op(db: &Db, op: WalOp) {
                     g.set_expire(i, hash, expire_at);
                 }
                 None => {
+                    g.discard_object(hash, &key);
                     let meta = g.policy().initial_meta(clock);
                     g.insert(
                         hash,
@@ -375,6 +398,8 @@ fn apply_op(db: &Db, op: WalOp) {
             let mut g = db.lock(db.shard_index(hash));
             if let Some(i) = g.lookup(hash, &key, 0) {
                 g.remove_at(i, hash);
+            } else {
+                g.discard_object(hash, &key);
             }
         }
         WalOp::Expire { key, expire_at } => {
@@ -386,7 +411,53 @@ fn apply_op(db: &Db, op: WalOp) {
                 } else {
                     g.set_expire(i, hash, expire_at);
                 }
+            } else if let Some(i) = g.lookup_object(hash, &key, 0) {
+                if expire_at == 0 || expire_at <= clock.ms {
+                    g.discard_object(hash, &key);
+                } else {
+                    g.set_object_expire(i, hash, expire_at);
+                }
             }
+        }
+        WalOp::HashSet { key, fields } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, true);
+            let _ = g.with_hash(hash, &key, access, |obj| {
+                for (name, value, expire_at) in &fields {
+                    obj.restore_field(name, value, *expire_at);
+                }
+            });
+        }
+        WalOp::HashDel { key, fields } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_hash(hash, &key, access, |obj| {
+                for field in &fields {
+                    obj.hdel(field, 0);
+                }
+            });
+        }
+        WalOp::ZAdd { key, members } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, true);
+            let _ = g.with_zset(hash, &key, access, |obj| {
+                for (member, bits) in &members {
+                    obj.restore_member(member, *bits);
+                }
+            });
+        }
+        WalOp::ZRem { key, members } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_zset(hash, &key, access, |obj| {
+                for member in &members {
+                    obj.zrem(member);
+                }
+            });
         }
         WalOp::Rename { from, to } => {
             let hs = db.hash(&from);
@@ -404,18 +475,42 @@ fn apply_op(db: &Db, op: WalOp) {
                 } else {
                     (&mut b[0], &mut a[0])
                 };
-                let Some(i) = gs.lookup(hs, &from, 0) else {
-                    return;
-                };
-                if let Some(j) = gd.lookup(hd, &to, 0) {
-                    gd.remove_at(j, hd);
-                }
-                let entry = gs.remove_at(i, hs);
-                gd.insert(hd, entry.with_key(&to), clock.secs);
+                let _ = move_key(gs, gd, &from, hs, &to, hd, clock);
             }
         }
         WalOp::Flush => db.flush(),
     }
+}
+
+fn replay_access(
+    policy: crate::store::Policy,
+    clock: crate::store::Clock,
+    create: bool,
+) -> crate::store::ObjAccess {
+    crate::store::ObjAccess {
+        now_ms: 0,
+        meta: policy.initial_meta(clock),
+        policy,
+        clock,
+        create,
+    }
+}
+
+fn move_key(
+    gs: &mut crate::store::Shard,
+    gd: &mut crate::store::Shard,
+    from: &[u8],
+    hs: u64,
+    to: &[u8],
+    hd: u64,
+    clock: crate::store::Clock,
+) -> bool {
+    let Some(held) = gs.take_key(hs, from, 0) else {
+        return false;
+    };
+    let _ = gd.take_key(hd, to, 0);
+    gd.put_held(hd, held.with_key(to), clock.secs);
+    true
 }
 
 fn rename_in(
@@ -426,20 +521,14 @@ fn rename_in(
     hd: u64,
     clock: crate::store::Clock,
 ) -> bool {
-    let Some(_) = g.lookup(hs, from, 0) else {
-        return false;
-    };
     if from == to {
-        return true;
+        return g.value_kind(hs, from, 0).is_some();
     }
-    if let Some(j) = g.lookup(hd, to, 0) {
-        g.remove_at(j, hd);
-    }
-    let Some(i) = g.lookup(hs, from, 0) else {
+    let _ = g.take_key(hd, to, 0);
+    let Some(held) = g.take_key(hs, from, 0) else {
         return false;
     };
-    let entry = g.remove_at(i, hs);
-    g.insert(hd, entry.with_key(to), clock.secs);
+    g.put_held(hd, held.with_key(to), clock.secs);
     true
 }
 
@@ -483,6 +572,41 @@ fn encode_op(out: &mut Vec<u8>, op: &WalOp) {
             put_bytes(out, to);
         }
         WalOp::Flush => out.push(OP_FLUSH),
+        WalOp::HashSet { key, fields } => {
+            out.push(OP_HSET);
+            put_bytes(out, key);
+            out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+            for (name, value, expire_at) in fields {
+                put_bytes(out, name);
+                put_bytes(out, value);
+                out.extend_from_slice(&expire_at.to_le_bytes());
+            }
+        }
+        WalOp::HashDel { key, fields } => {
+            out.push(OP_HDEL);
+            put_bytes(out, key);
+            out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+            for field in fields {
+                put_bytes(out, field);
+            }
+        }
+        WalOp::ZAdd { key, members } => {
+            out.push(OP_ZADD);
+            put_bytes(out, key);
+            out.extend_from_slice(&(members.len() as u32).to_le_bytes());
+            for (member, bits) in members {
+                put_bytes(out, member);
+                out.extend_from_slice(&bits.to_le_bytes());
+            }
+        }
+        WalOp::ZRem { key, members } => {
+            out.push(OP_ZREM);
+            put_bytes(out, key);
+            out.extend_from_slice(&(members.len() as u32).to_le_bytes());
+            for member in members {
+                put_bytes(out, member);
+            }
+        }
     }
 }
 
@@ -514,6 +638,47 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             Ok(WalOp::Rename { from, to })
         }
         OP_FLUSH => Ok(WalOp::Flush),
+        OP_HSET => {
+            let key = take_bytes(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut fields = Vec::with_capacity(n);
+            for _ in 0..n {
+                let name = take_bytes(&mut body)?;
+                let value = take_bytes(&mut body)?;
+                let expire_at = take_u64(&mut body)?;
+                fields.push((name, value, expire_at));
+            }
+            Ok(WalOp::HashSet { key, fields })
+        }
+        OP_HDEL => {
+            let key = take_bytes(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut fields = Vec::with_capacity(n);
+            for _ in 0..n {
+                fields.push(take_bytes(&mut body)?);
+            }
+            Ok(WalOp::HashDel { key, fields })
+        }
+        OP_ZADD => {
+            let key = take_bytes(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut members = Vec::with_capacity(n);
+            for _ in 0..n {
+                let member = take_bytes(&mut body)?;
+                let bits = take_u64(&mut body)?;
+                members.push((member, bits));
+            }
+            Ok(WalOp::ZAdd { key, members })
+        }
+        OP_ZREM => {
+            let key = take_bytes(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut members = Vec::with_capacity(n);
+            for _ in 0..n {
+                members.push(take_bytes(&mut body)?);
+            }
+            Ok(WalOp::ZRem { key, members })
+        }
         other => Err(format!("wal unknown op {other}")),
     }
 }

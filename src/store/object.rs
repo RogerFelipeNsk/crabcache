@@ -1,0 +1,686 @@
+//! Hash and sorted-set values. They live beside the 16-byte string `Entry` array so the string fast
+//! path keeps its layout. Each object owns its key, key-level deadline, eviction metadata, and a
+//! logical byte count that the shard adds to `used`.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
+
+const OBJ_BASE: usize = 64;
+const FIELD_OVERHEAD: usize = 48;
+const MEMBER_OVERHEAD: usize = 48;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ObjKind {
+    Hash,
+    ZSet,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NumErr {
+    NotInteger,
+    Overflow,
+    Nan,
+}
+
+#[derive(Clone, Copy)]
+pub struct FieldExpire {
+    /// Absolute unix-ms deadline. `0` deletes the field.
+    pub deadline: u64,
+    pub nx: bool,
+    pub xx: bool,
+    pub gt: bool,
+    pub lt: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct ZAddOpts {
+    pub nx: bool,
+    pub xx: bool,
+    pub gt: bool,
+    pub lt: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ZAddEffect {
+    Added,
+    Updated,
+    Ignored,
+}
+
+#[derive(Clone, Copy)]
+pub struct ScoreBound {
+    pub score: f64,
+    pub exclusive: bool,
+}
+
+pub type FieldPair = (Vec<u8>, Vec<u8>);
+
+struct Field {
+    value: Box<[u8]>,
+    expire_at: u64,
+}
+
+struct HashObj {
+    /// Insertion order, matching Redis listpack for the small hashes the tests use.
+    order: Vec<Box<[u8]>>,
+    fields: HashMap<Box<[u8]>, Field>,
+}
+
+#[derive(Clone, Copy)]
+struct OrderedF64(f64);
+
+impl PartialEq for OrderedF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for OrderedF64 {}
+impl PartialOrd for OrderedF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for OrderedF64 {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+struct ZSetObj {
+    scores: HashMap<Box<[u8]>, f64>,
+    order: BTreeSet<(OrderedF64, Box<[u8]>)>,
+}
+
+enum Body {
+    Hash(HashObj),
+    ZSet(ZSetObj),
+}
+
+pub struct Object {
+    key: Box<[u8]>,
+    pub expire_at: u64,
+    pub meta: u32,
+    mem: usize,
+    body: Body,
+}
+
+fn field_mem(name: &[u8], value: &[u8]) -> usize {
+    FIELD_OVERHEAD + name.len() + value.len()
+}
+
+fn value_delta(old: usize, new: usize) -> isize {
+    new as isize - old as isize
+}
+
+fn member_mem(member: &[u8]) -> usize {
+    MEMBER_OVERHEAD + member.len()
+}
+
+impl Object {
+    pub fn new_hash(key: &[u8], meta: u32) -> Self {
+        Self {
+            mem: OBJ_BASE + key.len(),
+            key: key.into(),
+            expire_at: 0,
+            meta,
+            body: Body::Hash(HashObj {
+                order: Vec::new(),
+                fields: HashMap::new(),
+            }),
+        }
+    }
+
+    pub fn new_zset(key: &[u8], meta: u32) -> Self {
+        Self {
+            mem: OBJ_BASE + key.len(),
+            key: key.into(),
+            expire_at: 0,
+            meta,
+            body: Body::ZSet(ZSetObj {
+                scores: HashMap::new(),
+                order: BTreeSet::new(),
+            }),
+        }
+    }
+
+    pub fn kind(&self) -> ObjKind {
+        match self.body {
+            Body::Hash(_) => ObjKind::Hash,
+            Body::ZSet(_) => ObjKind::ZSet,
+        }
+    }
+
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    pub fn mem(&self) -> usize {
+        self.mem
+    }
+
+    pub fn with_key(mut self, key: &[u8]) -> Self {
+        self.mem = self.mem - self.key.len() + key.len();
+        self.key = key.into();
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        match &self.body {
+            Body::Hash(h) => h.fields.is_empty(),
+            Body::ZSet(z) => z.scores.is_empty(),
+        }
+    }
+
+    fn add_mem(&mut self, delta: isize) {
+        if delta >= 0 {
+            self.mem += delta as usize;
+        } else {
+            self.mem -= (-delta) as usize;
+        }
+    }
+
+    fn hash_mut(&mut self) -> &mut HashObj {
+        match &mut self.body {
+            Body::Hash(h) => h,
+            Body::ZSet(_) => unreachable!("hash operation on a sorted set"),
+        }
+    }
+
+    fn zset_mut(&mut self) -> &mut ZSetObj {
+        match &mut self.body {
+            Body::ZSet(z) => z,
+            Body::Hash(_) => unreachable!("sorted-set operation on a hash"),
+        }
+    }
+
+    fn zset(&self) -> &ZSetObj {
+        match &self.body {
+            Body::ZSet(z) => z,
+            Body::Hash(_) => unreachable!("sorted-set operation on a hash"),
+        }
+    }
+
+    /// Drops fields whose deadline has passed. Returns true when the hash is now empty.
+    pub fn purge_fields(&mut self, now_ms: u64) -> bool {
+        let dead: Vec<Box<[u8]>> = match &self.body {
+            Body::Hash(h) => h
+                .fields
+                .iter()
+                .filter(|(_, f)| f.expire_at != 0 && f.expire_at <= now_ms)
+                .map(|(k, _)| k.clone())
+                .collect(),
+            Body::ZSet(_) => return false,
+        };
+        for name in dead {
+            let removed = match &mut self.body {
+                Body::Hash(h) => {
+                    let field = h.fields.remove(&name);
+                    h.order.retain(|n| n.as_ref() != name.as_ref());
+                    field
+                }
+                Body::ZSet(_) => None,
+            };
+            if let Some(field) = removed {
+                self.mem -= field_mem(&name, &field.value);
+            }
+        }
+        matches!(&self.body, Body::Hash(h) if h.fields.is_empty())
+    }
+
+    pub fn hget(&mut self, field: &[u8], now_ms: u64) -> Option<Vec<u8>> {
+        self.purge_fields(now_ms);
+        self.hash_mut().fields.get(field).map(|f| f.value.to_vec())
+    }
+
+    pub fn hset(&mut self, field: &[u8], value: &[u8], now_ms: u64) -> bool {
+        self.purge_fields(now_ms);
+        let old_len = match &self.body {
+            Body::Hash(h) => h.fields.get(field).map(|existing| existing.value.len()),
+            Body::ZSet(_) => unreachable!("hash operation on a sorted set"),
+        };
+        if let Some(old) = old_len {
+            let new_len = value.len();
+            if let Body::Hash(h) = &mut self.body
+                && let Some(existing) = h.fields.get_mut(field)
+            {
+                existing.value = value.into();
+            }
+            self.add_mem(value_delta(old, new_len));
+            return false;
+        }
+        let cost = field_mem(field, value) as isize;
+        let owned: Box<[u8]> = field.into();
+        if let Body::Hash(h) = &mut self.body {
+            h.order.push(owned.clone());
+            h.fields.insert(
+                owned,
+                Field {
+                    value: value.into(),
+                    expire_at: 0,
+                },
+            );
+        }
+        self.add_mem(cost);
+        true
+    }
+
+    pub fn hdel(&mut self, field: &[u8], now_ms: u64) -> bool {
+        self.purge_fields(now_ms);
+        let removed = match &mut self.body {
+            Body::Hash(h) => {
+                let field_val = h.fields.remove(field);
+                if field_val.is_some() {
+                    h.order.retain(|n| n.as_ref() != field);
+                }
+                field_val
+            }
+            Body::ZSet(_) => None,
+        };
+        let Some(existing) = removed else {
+            return false;
+        };
+        self.mem -= field_mem(field, &existing.value);
+        true
+    }
+
+    pub fn hexists(&mut self, field: &[u8], now_ms: u64) -> bool {
+        self.purge_fields(now_ms);
+        self.hash_mut().fields.contains_key(field)
+    }
+
+    pub fn hlen(&mut self, now_ms: u64) -> usize {
+        self.purge_fields(now_ms);
+        self.hash_mut().fields.len()
+    }
+
+    pub fn hpairs(&mut self, now_ms: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.purge_fields(now_ms);
+        let h = self.hash_mut();
+        h.order
+            .iter()
+            .filter_map(|name| {
+                h.fields
+                    .get(name)
+                    .map(|f| (name.to_vec(), f.value.to_vec()))
+            })
+            .collect()
+    }
+
+    pub fn hkeys(&mut self, now_ms: u64) -> Vec<Vec<u8>> {
+        self.purge_fields(now_ms);
+        self.hash_mut().order.iter().map(|n| n.to_vec()).collect()
+    }
+
+    pub fn hvals(&mut self, now_ms: u64) -> Vec<Vec<u8>> {
+        self.purge_fields(now_ms);
+        let h = self.hash_mut();
+        h.order
+            .iter()
+            .filter_map(|name| h.fields.get(name).map(|f| f.value.to_vec()))
+            .collect()
+    }
+
+    pub fn hincrby(&mut self, field: &[u8], delta: i64, now_ms: u64) -> Result<i64, NumErr> {
+        self.purge_fields(now_ms);
+        let current = match self.hash_mut().fields.get(field) {
+            Some(f) => crate::util::parse_i64(&f.value).ok_or(NumErr::NotInteger)?,
+            None => 0,
+        };
+        let new = current.checked_add(delta).ok_or(NumErr::Overflow)?;
+        let text = itoa::Buffer::new().format(new).to_owned();
+        self.hset(field, text.as_bytes(), now_ms);
+        Ok(new)
+    }
+
+    pub fn hscan(
+        &mut self,
+        cursor: u64,
+        pattern: Option<&[u8]>,
+        count: usize,
+        now_ms: u64,
+    ) -> (u64, Vec<FieldPair>) {
+        self.purge_fields(now_ms);
+        let h = self.hash_mut();
+        let start = cursor as usize;
+        if start >= h.order.len() {
+            return (0, Vec::new());
+        }
+        let mut pairs = Vec::new();
+        let mut i = start;
+        let mut seen = 0;
+        while i < h.order.len() && seen < count {
+            let name = &h.order[i];
+            i += 1;
+            seen += 1;
+            if pattern.is_some_and(|p| !crate::util::glob_match(p, name, false)) {
+                continue;
+            }
+            if let Some(field) = h.fields.get(name) {
+                pairs.push((name.to_vec(), field.value.to_vec()));
+            }
+        }
+        let next = if i >= h.order.len() { 0 } else { i as u64 };
+        (next, pairs)
+    }
+
+    /// Per-field codes: `1` set, `0` condition failed, `2` deleted, `-2` missing.
+    pub fn hexpire(&mut self, fields: &[&[u8]], spec: FieldExpire, now_ms: u64) -> Vec<i64> {
+        self.purge_fields(now_ms);
+        let mut codes = Vec::with_capacity(fields.len());
+        for field in fields {
+            let current = match &self.body {
+                Body::Hash(h) => h.fields.get(*field).map(|f| f.expire_at),
+                Body::ZSet(_) => None,
+            };
+            let Some(current) = current else {
+                codes.push(-2);
+                continue;
+            };
+            let has = current != 0;
+            let blocked = (spec.nx && has)
+                || (spec.xx && !has)
+                || (spec.gt && (!has || spec.deadline <= current))
+                || (spec.lt && has && spec.deadline >= current);
+            if blocked {
+                codes.push(0);
+                continue;
+            }
+            if spec.deadline == 0 || spec.deadline <= now_ms {
+                let removed = match &mut self.body {
+                    Body::Hash(h) => {
+                        let field_val = h.fields.remove(*field);
+                        h.order.retain(|n| n.as_ref() != *field);
+                        field_val
+                    }
+                    Body::ZSet(_) => None,
+                };
+                if let Some(existing) = removed {
+                    self.mem -= field_mem(field, &existing.value);
+                }
+                codes.push(2);
+            } else if let Body::Hash(h) = &mut self.body
+                && let Some(slot) = h.fields.get_mut(*field)
+            {
+                slot.expire_at = spec.deadline;
+                codes.push(1);
+            }
+        }
+        codes
+    }
+
+    /// Per-field milliseconds: `-2` missing, `-1` no expiry, otherwise time left.
+    pub fn hpttl(&mut self, fields: &[&[u8]], now_ms: u64) -> Vec<i64> {
+        self.purge_fields(now_ms);
+        let h = self.hash_mut();
+        fields
+            .iter()
+            .map(|field| match h.fields.get(*field) {
+                None => -2,
+                Some(f) if f.expire_at == 0 => -1,
+                Some(f) => (f.expire_at as i64 - now_ms as i64).max(0),
+            })
+            .collect()
+    }
+
+    pub fn zadd_one(&mut self, opts: ZAddOpts, score: f64, member: &[u8]) -> ZAddEffect {
+        let score = canon(score);
+        let old = self.zset().scores.get(member).copied();
+        if let Some(old) = old {
+            if opts.nx || (opts.gt && score <= old) || (opts.lt && score >= old) || score == old {
+                return ZAddEffect::Ignored;
+            }
+            let owned: Box<[u8]> = member.into();
+            let z = self.zset_mut();
+            z.order.remove(&(OrderedF64(old), owned.clone()));
+            z.scores.insert(owned.clone(), score);
+            z.order.insert((OrderedF64(score), owned));
+            ZAddEffect::Updated
+        } else {
+            if opts.xx {
+                return ZAddEffect::Ignored;
+            }
+            let owned: Box<[u8]> = member.into();
+            let z = self.zset_mut();
+            z.scores.insert(owned.clone(), score);
+            z.order.insert((OrderedF64(score), owned));
+            self.mem += member_mem(member);
+            ZAddEffect::Added
+        }
+    }
+
+    pub fn zrem(&mut self, member: &[u8]) -> bool {
+        let Some(old) = self.zset().scores.get(member).copied() else {
+            return false;
+        };
+        let z = self.zset_mut();
+        z.scores.remove(member);
+        z.order
+            .remove(&(OrderedF64(old), member.to_vec().into_boxed_slice()));
+        self.mem -= member_mem(member);
+        true
+    }
+
+    pub fn zscore(&self, member: &[u8]) -> Option<f64> {
+        self.zset().scores.get(member).copied()
+    }
+
+    pub fn zrank(&self, member: &[u8], rev: bool) -> Option<usize> {
+        let z = self.zset();
+        if !z.scores.contains_key(member) {
+            return None;
+        }
+        let rank = z.order.iter().position(|(_, m)| m.as_ref() == member)?;
+        Some(if rev { z.scores.len() - 1 - rank } else { rank })
+    }
+
+    pub fn zcard(&self) -> usize {
+        self.zset().scores.len()
+    }
+
+    pub fn zrange(&self, start: i64, stop: i64, rev: bool) -> Vec<(Vec<u8>, f64)> {
+        let z = self.zset();
+        let len = z.scores.len();
+        let Some((from, to)) = index_range(start, stop, len) else {
+            return Vec::new();
+        };
+        let ranked: Vec<(Vec<u8>, f64)> = if rev {
+            z.order
+                .iter()
+                .rev()
+                .map(|(s, m)| (m.to_vec(), s.0))
+                .collect()
+        } else {
+            z.order.iter().map(|(s, m)| (m.to_vec(), s.0)).collect()
+        };
+        ranked[from..=to].to_vec()
+    }
+
+    pub fn zrangebyscore(
+        &self,
+        min: ScoreBound,
+        max: ScoreBound,
+        offset: usize,
+        count: Option<usize>,
+    ) -> Vec<(Vec<u8>, f64)> {
+        let matched = self
+            .zset()
+            .order
+            .iter()
+            .filter(|(s, _)| in_bound(s.0, min) && in_bound_max(s.0, max))
+            .skip(offset);
+        let mut out = Vec::new();
+        let limit = count.unwrap_or(usize::MAX);
+        for (s, m) in matched {
+            if out.len() == limit {
+                break;
+            }
+            out.push((m.to_vec(), s.0));
+        }
+        out
+    }
+
+    pub fn zremrangebyscore(&mut self, min: ScoreBound, max: ScoreBound) -> Vec<Vec<u8>> {
+        let doomed: Vec<Box<[u8]>> = self
+            .zset()
+            .order
+            .iter()
+            .filter(|(s, _)| in_bound(s.0, min) && in_bound_max(s.0, max))
+            .map(|(_, m)| m.clone())
+            .collect();
+        let mut names = Vec::with_capacity(doomed.len());
+        for member in doomed {
+            if self.zrem(&member) {
+                names.push(member.to_vec());
+            }
+        }
+        names
+    }
+
+    pub fn field_record(&self, field: &[u8]) -> Option<(Vec<u8>, u64)> {
+        let Body::Hash(h) = &self.body else {
+            return None;
+        };
+        h.fields.get(field).map(|f| (f.value.to_vec(), f.expire_at))
+    }
+
+    pub fn zincrby(&mut self, member: &[u8], delta: f64) -> Result<f64, NumErr> {
+        let old = self.zset().scores.get(member).copied().unwrap_or(0.0);
+        let new = canon(old + delta);
+        if new.is_nan() {
+            return Err(NumErr::Nan);
+        }
+        self.zadd_one(ZAddOpts::none(), new, member);
+        Ok(new)
+    }
+
+    pub fn hash_fields(&self) -> Vec<(Vec<u8>, Vec<u8>, u64)> {
+        let Body::Hash(h) = &self.body else {
+            return Vec::new();
+        };
+        h.order
+            .iter()
+            .filter_map(|name| {
+                h.fields
+                    .get(name)
+                    .map(|f| (name.to_vec(), f.value.to_vec(), f.expire_at))
+            })
+            .collect()
+    }
+
+    pub fn zset_members(&self) -> Vec<(Vec<u8>, u64)> {
+        let Body::ZSet(z) = &self.body else {
+            return Vec::new();
+        };
+        z.order
+            .iter()
+            .map(|(s, m)| (m.to_vec(), s.0.to_bits()))
+            .collect()
+    }
+
+    /// Restores fields without going through command flags. Used by snapshot load and WAL replay.
+    pub fn restore_field(&mut self, name: &[u8], value: &[u8], expire_at: u64) {
+        self.hset(name, value, 0);
+        if expire_at != 0 {
+            self.hash_mut().fields.get_mut(name).unwrap().expire_at = expire_at;
+        }
+    }
+
+    pub fn restore_member(&mut self, member: &[u8], score_bits: u64) {
+        let score = f64::from_bits(score_bits);
+        if self.zset().scores.contains_key(member) {
+            self.zrem(member);
+        }
+        self.zadd_one(ZAddOpts::none(), score, member);
+    }
+}
+
+impl ZAddOpts {
+    pub fn none() -> Self {
+        Self {
+            nx: false,
+            xx: false,
+            gt: false,
+            lt: false,
+        }
+    }
+}
+
+fn canon(score: f64) -> f64 {
+    if score == 0.0 { 0.0 } else { score }
+}
+
+fn index_range(start: i64, stop: i64, len: usize) -> Option<(usize, usize)> {
+    if len == 0 {
+        return None;
+    }
+    let n = len as i64;
+    let mut start = if start < 0 { n + start } else { start };
+    let mut stop = if stop < 0 { n + stop } else { stop };
+    if start < 0 {
+        start = 0;
+    }
+    if stop < 0 || start >= n || start > stop {
+        return None;
+    }
+    if stop >= n {
+        stop = n - 1;
+    }
+    Some((start as usize, stop as usize))
+}
+
+fn in_bound(score: f64, min: ScoreBound) -> bool {
+    if min.exclusive {
+        score > min.score
+    } else {
+        score >= min.score
+    }
+}
+
+fn in_bound_max(score: f64, max: ScoreBound) -> bool {
+    if max.exclusive {
+        score < max.score
+    } else {
+        score <= max.score
+    }
+}
+
+/// Redis' human score text: integers without a decimal, infinities as `inf` / `-inf`.
+pub fn format_score(score: f64) -> String {
+    if score.is_infinite() {
+        return if score.is_sign_negative() {
+            "-inf".to_string()
+        } else {
+            "inf".to_string()
+        };
+    }
+    let rounded = score.round();
+    if score == rounded && rounded.abs() < 1e15 {
+        return format!("{}", rounded as i64);
+    }
+    format!("{score}")
+}
+
+pub fn parse_score(raw: &[u8]) -> Option<f64> {
+    let text = std::str::from_utf8(raw).ok()?;
+    if text.is_empty() {
+        return None;
+    }
+    let score: f64 = text.parse().ok()?;
+    if score.is_nan() {
+        None
+    } else {
+        Some(canon(score))
+    }
+}
+
+pub fn parse_bound(raw: &[u8]) -> Option<ScoreBound> {
+    let (exclusive, rest) = if raw.first() == Some(&b'(') {
+        (true, &raw[1..])
+    } else {
+        (false, raw)
+    };
+    Some(ScoreBound {
+        score: parse_score(rest)?,
+        exclusive,
+    })
+}
