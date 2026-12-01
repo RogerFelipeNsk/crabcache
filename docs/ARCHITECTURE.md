@@ -48,8 +48,7 @@ threads de I/O (1 por núcleo), cada uma com seu runtime tokio e seu kqueue/epol
 * **`Entry` tem 16 bytes**: um ponteiro para uma única alocação, o tamanho da chave (os dois bits mais
   altos indicam TTL e compressão) e 32 bits de metadados de eviction. A alocação contém
   `[tamanho armazenado: u32][expiração: u64, só com TTL][dicionário: u32, tamanho original: u32, só se
-  comprimido][chave][valor]`. Campos opcionais não custam nada quando ausentes. Fora as duas chamadas de configuração do mimalloc em `src/main.rs`, este é o único
-  código `unsafe` do projeto, isolado em `src/store/entry.rs`.
+  comprimido][chave][valor]`. Campos opcionais não custam nada quando ausentes. Fora as duas chamadas de configuração do mimalloc em `src/main.rs` e a leitura de RSS em `src/memory_os.rs`, o `unsafe` do armazenamento fica isolado em `src/store/entry.rs`.
 * **Entradas em blocos fixos de 256** (`src/store/chunked.rs`, 4 KB cada). Um `Vec` comum realoca e
   copia ao crescer, deixando folga e buffers antigos; blocos fixos nunca se movem. A posição continua
   O(1), então a amostragem aleatória da eviction funciona. A tabela hash guarda posições `u32`, e
@@ -65,33 +64,51 @@ As medições atuais de custo por chave, incluindo baseline e variação entre r
 ## Compressão (CrabPack)
 
 Valores de cache pequenos comprimem mal sozinhos, mas valores com o mesmo prefixo de chave
-compartilham estrutura. O CrabPack (`src/store/compress.rs`) treina um dicionário zstd por prefixo e
-comprime cada valor individualmente com ele. As taxas medidas em JSON sintético e seu impacto na
-memória física estão em [`BENCHMARKS.md`](BENCHMARKS.md).
+compartilham estrutura. Na v0.5 o CrabPack (`src/store/compress.rs`) escolhe, por valor, entre Zstd
+com dicionário do prefixo, LZ4 em bloco (sem dicionário) ou plain, e mantém um `DictRegistry`
+versionado. As taxas medidas e o impacto na memória física estão em [`BENCHMARKS.md`](BENCHMARKS.md);
+o controlador está em [`CRABPACK_V2.md`](CRABPACK_V2.md).
 
 * **Prefixo:** tudo até o primeiro `:` (nos primeiros 32 bytes); chaves sem `:` formam um grupo próprio.
+* **Seleção adaptativa:** com `compression-algorithm auto`, a escolha olha o tamanho, a frequência LFU,
+  se já existe dicionário, a pressão de `maxmemory` e se a latência observada (P95/P99) passou de
+  `compression-latency-target-us`. `zstd` e `lz4` fixam o algoritmo. O modo `auto` pode deixar um valor
+  plain quando comprimir não compensa.
 * **Amostragem:** a task de background lê entradas aleatórias e guarda até 1.000 amostras (ou 256 KB)
   por prefixo.
 * **Treino:** roda numa thread de bloqueio, fora das threads de I/O. Quatro quintos das amostras
   treinam o dicionário e o quinto restante mede o ganho; abaixo de 1.25x o dicionário é descartado e o
-  prefixo só é amostrado de novo após 10 minutos. No máximo 64 dicionários, que nunca são liberados;
-  por isso as leituras os acessam sem lock e sem contagem de referência.
+  prefixo só é amostrado de novo após 10 minutos.
+* **Dicionários versionados:** o `DictRegistry` guarda a versão ativa de cada prefixo. Se a taxa de
+  compressão cai em relação à medida no treino (drift de schema ou de distribuição), o prefixo volta
+  a ser amostrado e um dicionário novo é treinado. A versão anterior fica `retired` e continua
+  disponível para descomprimir as chaves que ainda a referenciam. Quando `active_keys` chega a 0
+  (as entradas foram reescritas, expiraram, foram removidas ou migradas), o slot aposentado é
+  reclamado.
+* **Promoção LFU:** com `compression-hot-maxmemory` acima de zero, valores packed muito quentes podem
+  voltar a plain dentro desse orçamento, para não pagar descompressão no caminho quente.
+* **Custo-benefício:** a compactação só troca a entrada quando a economia líquida compensa o cabeçalho
+  packed, as tabelas do dicionário e o custo de CPU. Valores com TTL restante abaixo de
+  `compression-min-ttl` são ignorados. `INFO compression` publica P95/P99, os skips e a economia líquida.
 * **Compactação:** um cursor percorre os shards. Entradas sem compressão, com pelo menos
   `compression-min-size` bytes, ociosas há `compression-min-idle` segundos (pelo relógio LRU ou LFU da
-  eviction) e com dicionário para o prefixo são copiadas sob o lock, comprimidas fora dele e trocadas
-  só se a entrada não mudou nesse meio-tempo. Só se troca se a compressão economizar pelo menos 1/8.
+  eviction) e aceitas pelo seletor são copiadas sob o lock, comprimidas fora dele e trocadas só se a
+  entrada não mudou nesse meio-tempo.
 * **Frame enxuto:** a entrada já guarda o dicionário e o tamanho original, então o frame zstd omite o
-  magic number, o id do dicionário e o tamanho (~7 bytes por valor).
+  magic number, o id do dicionário e o tamanho (~7 bytes por valor). LZ4 usa o id sentinela `u32::MAX`
+  e não carrega dicionário.
 * **Leitura:** os comandos acessam valores por `Codec::with_value`, que descomprime num buffer da thread
   quando necessário. `STRLEN` e `GETRANGE` usam o tamanho original do cabeçalho; `APPEND`, `SET` e
   `INCR` gravam o valor sem compressão; `RENAME` e `EXPIRE` mantêm a compressão.
 * **Contabilidade:** `used_memory` e `maxmemory` usam o tamanho comprimido. Cada shard mantém o total
   de chaves comprimidas, bytes originais e bytes armazenados, que aparecem em `INFO compression`.
+  `INFO memory` também publica `used_memory_rss` (memória residente do processo) e
+  `mem_fragmentation_ratio` (`used_memory_rss / used_memory`).
 
-Limitações desta versão: um dicionário não é retreinado se os dados mudarem; uma chave comprimida
-que volta a ser lida com frequência continua comprimida até ser reescrita; e, durante a compactação
-inicial, a memória física sobe temporariamente antes de cair, porque os blocos liberados só voltam ao
-sistema quando a página inteira fica livre.
+Limitações desta versão: durante a compactação inicial, a memória física sobe temporariamente antes
+de cair, porque os blocos liberados só voltam ao sistema quando a página inteira fica livre. Valores
+muito quentes podem permanecer plain de propósito, e um dicionário aposentado ocupa memória até a
+última chave que o referencia desaparecer.
 
 ## Expiração
 

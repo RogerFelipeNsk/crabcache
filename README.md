@@ -17,7 +17,7 @@
 O CrabCache fala RESP2 e RESP3 e pode ser usado com `redis-cli`, `redis-benchmark`,
 `memtier_benchmark` e bibliotecas cliente do Redis, usando os [comandos suportados](#comandos-suportados).
 
-> **Status:** v0.3. Projeto educacional. Só strings e sem persistência; ainda não é para produção.
+> **Status:** v0.5.x. Projeto educacional. CrabPack v2 adaptativo (Zstd, LZ4 ou plain). Só strings e sem persistência; ainda não é para produção.
 > A versão 0.1 está na tag [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1);
 > veja a errata no [CHANGELOG](CHANGELOG.md) e o guia de [migração](#migrando-da-01).
 
@@ -266,11 +266,20 @@ Toda opção pode vir da linha de comando ou de variável de ambiente (`crabcach
 | `--proto-max-bulk-len` | `CRABCACHE_PROTO_MAX_BULK_LEN` | `512mb` | |
 | `--client-query-buffer-limit` | `CRABCACHE_CLIENT_QUERY_BUFFER_LIMIT` | `1gb` | |
 | `--compression` | `CRABCACHE_COMPRESSION` | desligado | Ativa o CrabPack |
+| `--compression-algorithm` | `CRABCACHE_COMPRESSION_ALGORITHM` | `auto` | `auto` (Zstd, LZ4 ou plain), `zstd` ou `lz4` |
 | `--compression-min-idle` | `CRABCACHE_COMPRESSION_MIN_IDLE` | `60` | Segundos sem acesso antes de comprimir |
 | `--compression-min-size` | `CRABCACHE_COMPRESSION_MIN_SIZE` | `64` | Valores menores nunca são comprimidos |
+| `--compression-max-bytes-per-tick` | `CRABCACHE_COMPRESSION_MAX_BYTES_PER_TICK` | `512kb` | Teto de bytes copiados ou comprimidos por tick de 200 ms |
+| `--compression-time-budget-ms` | `CRABCACHE_COMPRESSION_TIME_BUDGET_MS` | `2` | Prazo cooperativo de cada tick de compactação |
+| `--compression-adaptive-dicts` | `CRABCACHE_COMPRESSION_ADAPTIVE_DICTS` | `true` | Escolhe tamanho e nível do dicionário pelo payload e pela tabela preparada |
+| `--compression-adaptive-maintenance` | `CRABCACHE_COMPRESSION_ADAPTIVE_MAINTENANCE` | `true` | Recua a manutenção quando comandos amostrados ficam lentos |
+| `--compression-min-ttl` | `CRABCACHE_COMPRESSION_MIN_TTL` | `2` | Não comprime valores com menos de N segundos de TTL; `0` desliga |
+| `--compression-hot-maxmemory` | `CRABCACHE_COMPRESSION_HOT_MAXMEMORY` | `0` | Orçamento para promover valores packed quentes (LFU) de volta a plain |
+| `--compression-latency-target-us` | `CRABCACHE_COMPRESSION_LATENCY_TARGET_US` | `500` | Latência-alvo (µs) antes de preferir LZ4/plain e recuar a compactação |
 
-`maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `compression`, `compression-min-idle` e
-`compression-min-size` também podem mudar em tempo de execução com `CONFIG SET`. Para usar como cache com limite de memória:
+`maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `compression`, `compression-algorithm`,
+`compression-min-idle`, `compression-min-size`, `compression-min-ttl`, `compression-hot-maxmemory`
+e `compression-latency-target-us` também podem mudar em tempo de execução com `CONFIG SET`. Para usar como cache com limite de memória:
 
 ```bash
 crabcache --maxmemory 2gb --maxmemory-policy allkeys-lfu
@@ -365,8 +374,8 @@ A 0.2 é incompatível com a 0.1:
 
 1. Tipos de dados: hashes, listas, sets e sorted sets.
 2. Persistência (snapshot + log) e `MULTI`/`EXEC`.
-3. CrabPack fase 2: retreino de dicionários quando os dados mudam, descompressão mais rápida e um
-   formato estruturado para JSON (consultas como `JSON.GET user:1 $.email` sem descomprimir tudo).
+3. Formato estruturado para JSON (consultas como `JSON.GET user:1 $.email` sem descomprimir tudo).
+   O retreino de dicionários quando os dados mudam já faz parte do CrabPack v2.
 4. Armazenamento ainda mais compacto: alocação em slabs por shard e valores pequenos inline.
 5. Benchmarks em Linux com cliente e servidor em máquinas separadas, e migração de conexões entre
    threads.
