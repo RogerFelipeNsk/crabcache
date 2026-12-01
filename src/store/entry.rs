@@ -379,4 +379,110 @@ mod tests {
         assert_eq!(ttl.mem_usage(), plain.mem_usage() + 8);
         assert_eq!(packed.mem_usage(), 4 + 8 + 1 + 40 + ENTRY_OVERHEAD);
     }
+
+    #[test]
+    fn empty_and_large_keys_round_trip_binary_values() {
+        let binary: Vec<u8> = (0u16..512).map(|i| (i * 17) as u8).collect();
+        let empty_key = Entry::new(b"", &binary, 0, 1);
+        assert_eq!(empty_key.key(), b"");
+        assert_eq!(empty_key.plain(), Some(binary.as_slice()));
+        assert_eq!(std::mem::size_of_val(&empty_key), 16);
+
+        let big_key = vec![b'k'; 4096];
+        let big_val: Vec<u8> = [0u8, 255, 10, 13].repeat(8192);
+        let mut e = Entry::new(&big_key, &big_val, 0, 99);
+        assert_eq!(e.key(), big_key.as_slice());
+        assert_eq!(e.plain(), Some(big_val.as_slice()));
+        // Same length stays in place; a shorter write reallocates and keeps the key.
+        e.set_value(&big_val);
+        assert_eq!(e.stored(), big_val.as_slice());
+        e.set_value(&binary);
+        assert_eq!(
+            (e.key(), e.plain()),
+            (big_key.as_slice(), Some(binary.as_slice()))
+        );
+        let renamed = e.with_key(b"");
+        assert_eq!(renamed.key(), b"");
+        assert_eq!(renamed.plain(), Some(binary.as_slice()));
+    }
+
+    #[test]
+    fn plain_packed_and_ttl_transitions_survive_overwrite_and_drop() {
+        let binary = [0xff, 0x00, 0xfe, b'\r', b'\n', 0x01];
+        let packed = Packed {
+            dict: 9,
+            original_len: 4000,
+        };
+        let compressed = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xff];
+
+        for _ in 0..64 {
+            let mut e = Entry::new(b"session:1", &binary, 0, 3);
+            e.set_expire_at(1_700_000_000_000);
+            assert_eq!(e.expire_at(), 1_700_000_000_000);
+            e.set_value(&binary);
+            assert_eq!(
+                (e.plain(), e.expire_at()),
+                (Some(&binary[..]), 1_700_000_000_000)
+            );
+            e.set_expire_at(0);
+            assert_eq!(e.expire_at(), 0);
+            assert!(!e.is_packed());
+
+            let mut p = Entry::new_packed(b"session:1", &compressed, 0, 3, packed);
+            assert_eq!(p.packed(), Some(packed));
+            assert!(p.plain().is_none());
+            p.set_expire_at(42);
+            assert_eq!(
+                (p.expire_at(), p.packed(), p.stored()),
+                (42, Some(packed), &compressed[..])
+            );
+            p.set_value(b"now-plain");
+            assert_eq!(
+                (p.packed(), p.plain(), p.expire_at()),
+                (None, Some(&b"now-plain"[..]), 42)
+            );
+            p.set_value(b"");
+            assert_eq!(p.plain(), Some(&b""[..]));
+            let moved = p.with_key(b"order:9");
+            assert_eq!(
+                (moved.key(), moved.plain()),
+                (&b"order:9"[..], Some(&b""[..]))
+            );
+        }
+    }
+
+    #[test]
+    fn dropping_mixed_entries_after_overwrite_frees_every_layout() {
+        let mut keep = Vec::new();
+        for i in 0..500u32 {
+            let key = format!("k{i}");
+            let val = vec![(i % 256) as u8; (i % 300) as usize];
+            if i % 2 == 0 {
+                keep.push(Entry::new(
+                    key.as_bytes(),
+                    &val,
+                    if i % 4 == 0 { 0 } else { u64::from(i) },
+                    i,
+                ));
+            } else {
+                keep.push(Entry::new_packed(
+                    key.as_bytes(),
+                    &val,
+                    if i % 4 == 1 { 0 } else { u64::from(i) },
+                    i,
+                    Packed {
+                        dict: i,
+                        original_len: i.saturating_mul(3),
+                    },
+                ));
+            }
+        }
+        while let Some(mut e) = keep.pop() {
+            let had_ttl = e.expire_at() != 0;
+            e.set_value(b"x");
+            e.set_expire_at(if had_ttl { 0 } else { 5 });
+            assert_eq!(e.plain(), Some(&b"x"[..]));
+            assert_eq!(e.expire_at() == 0, had_ttl);
+        }
+    }
 }
