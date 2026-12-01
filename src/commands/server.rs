@@ -479,6 +479,16 @@ fn human(bytes: u64) -> String {
     }
 }
 
+/// `used_memory_rss / used_memory`, rounded half up to two decimal places.
+/// `0.00` when nothing is accounted yet, so an empty server does not divide by zero.
+fn fragmentation_ratio(rss: u64, used: u64) -> String {
+    if used == 0 {
+        return "0.00".to_string();
+    }
+    let hundredths = (u128::from(rss) * 100 + u128::from(used) / 2) / u128::from(used);
+    format!("{}.{:02}", hundredths / 100, hundredths % 100)
+}
+
 pub fn info(c: &mut Ctx, args: &Args) {
     let wanted: Vec<String> = args
         .iter()
@@ -520,10 +530,13 @@ pub fn info(c: &mut Ctx, args: &Args) {
     if show("memory") {
         let used = c.db.used_memory();
         let max = c.db.maxmemory();
+        let rss = crate::memory_os::resident_size();
+        let ratio = fragmentation_ratio(rss, used);
         let _ = write!(
             s,
-            "# Memory\r\nused_memory:{used}\r\nused_memory_human:{}\r\nmaxmemory:{max}\r\nmaxmemory_human:{}\r\nmaxmemory_policy:{}\r\n\r\n",
+            "# Memory\r\nused_memory:{used}\r\nused_memory_human:{}\r\nused_memory_rss:{rss}\r\nused_memory_rss_human:{}\r\nmem_fragmentation_ratio:{ratio}\r\nmaxmemory:{max}\r\nmaxmemory_human:{}\r\nmaxmemory_policy:{}\r\n\r\n",
             human(used),
+            human(rss),
             human(max),
             c.db.policy().name()
         );
@@ -667,5 +680,19 @@ pub fn memory(c: &mut Ctx, args: &Args) {
                 String::from_utf8_lossy(args.get(1))
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fragmentation_ratio;
+
+    #[test]
+    fn fragmentation_ratio_is_two_decimals_and_zero_when_unused() {
+        assert_eq!(fragmentation_ratio(0, 0), "0.00");
+        assert_eq!(fragmentation_ratio(4096, 0), "0.00");
+        assert_eq!(fragmentation_ratio(1500, 1000), "1.50");
+        assert_eq!(fragmentation_ratio(1, 3), "0.33");
+        assert_eq!(fragmentation_ratio(2, 3), "0.67");
     }
 }

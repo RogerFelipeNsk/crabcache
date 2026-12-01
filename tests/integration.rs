@@ -7,13 +7,16 @@ use redis::{Commands, RedisResult, Value};
 use std::time::{Duration, Instant};
 
 fn info_field(con: &mut redis::Connection, field: &str) -> u64 {
+    info_text(con, field).parse().unwrap()
+}
+
+fn info_text(con: &mut redis::Connection, field: &str) -> String {
     let info: String = redis::cmd("INFO").query(con).unwrap();
     info.lines()
         .find_map(|l| l.strip_prefix(&format!("{field}:")))
         .unwrap_or_else(|| panic!("INFO has no {field}"))
         .trim()
-        .parse()
-        .unwrap()
+        .to_string()
 }
 
 #[test]
@@ -294,6 +297,46 @@ fn requirepass_gates_commands() {
         .get_connection()
         .unwrap();
     assert_eq!(con.get::<_, String>("k").unwrap(), "v");
+}
+
+#[test]
+fn info_memory_reports_process_rss() {
+    let srv = TestServer::start(&[]);
+    let mut con = srv.client();
+    let _: () = con.set("k", "value").unwrap();
+
+    let info: String = redis::cmd("INFO").arg("memory").query(&mut con).unwrap();
+    let value = |name: &str| {
+        info.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}:")))
+            .unwrap_or_else(|| panic!("INFO memory has no {name}\n{info}"))
+            .trim()
+    };
+    let rss: u64 = value("used_memory_rss").parse().unwrap();
+    assert!(rss > 0, "used_memory_rss {rss}");
+
+    let human = value("used_memory_rss_human");
+    assert!(
+        human.ends_with(['B', 'K', 'M', 'G', 'T']),
+        "used_memory_rss_human {human}"
+    );
+
+    let ratio = value("mem_fragmentation_ratio");
+    let (whole, frac) = ratio
+        .split_once('.')
+        .unwrap_or_else(|| panic!("mem_fragmentation_ratio {ratio}"));
+    assert!(
+        !whole.is_empty() && frac.len() == 2 && frac.chars().all(|c| c.is_ascii_digit()),
+        "mem_fragmentation_ratio {ratio}"
+    );
+    let used: u64 = value("used_memory").parse().unwrap();
+    let hundredths = if used == 0 {
+        0
+    } else {
+        (u128::from(rss) * 100 + u128::from(used) / 2) / u128::from(used)
+    };
+    let expect = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+    assert_eq!(ratio, expect, "rss {rss} used {used}");
 }
 
 #[test]
