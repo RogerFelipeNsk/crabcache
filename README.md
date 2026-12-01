@@ -17,7 +17,7 @@
 O CrabCache fala RESP2 e RESP3 e pode ser usado com `redis-cli`, `redis-benchmark`,
 `memtier_benchmark` e bibliotecas cliente do Redis, usando os [comandos suportados](#comandos-suportados).
 
-> **Status:** v0.5.x. Projeto educacional. CrabPack v2 adaptativo (Zstd, LZ4 ou plain). Só strings e sem persistência; ainda não é para produção.
+> **Status:** v0.6.0. Projeto educacional. CrabPack v2 adaptativo (Zstd, LZ4 ou plain) e persistência forkless opcional (`.crab` + WAL). Só strings; ainda não é para produção.
 > A versão 0.1 está na tag [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1);
 > veja a errata no [CHANGELOG](CHANGELOG.md) e o guia de [migração](#migrando-da-01).
 
@@ -276,10 +276,15 @@ Toda opção pode vir da linha de comando ou de variável de ambiente (`crabcach
 | `--compression-min-ttl` | `CRABCACHE_COMPRESSION_MIN_TTL` | `2` | Não comprime valores com menos de N segundos de TTL; `0` desliga |
 | `--compression-hot-maxmemory` | `CRABCACHE_COMPRESSION_HOT_MAXMEMORY` | `0` | Orçamento para promover valores packed quentes (LFU) de volta a plain |
 | `--compression-latency-target-us` | `CRABCACHE_COMPRESSION_LATENCY_TARGET_US` | `500` | Latência-alvo (µs) antes de preferir LZ4/plain e recuar a compactação |
+| `--dir` | `CRABCACHE_DIR` | `.` | Diretório do snapshot e do WAL |
+| `--dbfilename` | `CRABCACHE_DBFILENAME` | `dump.crab` | Nome do snapshot |
+| `--save` | `CRABCACHE_SAVE` | vazio | Regras `segundos mudanças` do auto-save; vazio desliga |
+| `--appendonly` | `CRABCACHE_APPENDONLY` | `false` | WAL de cada mutação; também carrega o snapshot no boot |
+| `--appendfsync` | `CRABCACHE_APPENDFSYNC` | `everysec` | `always`, `everysec` ou `no` |
 
 `maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `compression`, `compression-algorithm`,
 `compression-min-idle`, `compression-min-size`, `compression-min-ttl`, `compression-hot-maxmemory`
-e `compression-latency-target-us` também podem mudar em tempo de execução com `CONFIG SET`. Para usar como cache com limite de memória:
+`compression-latency-target-us`, `dir`, `dbfilename`, `save`, `appendonly` e `appendfsync` também podem mudar em tempo de execução com `CONFIG SET`. Para usar como cache com limite de memória:
 
 ```bash
 crabcache --maxmemory 2gb --maxmemory-policy allkeys-lfu

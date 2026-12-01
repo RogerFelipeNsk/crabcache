@@ -150,10 +150,16 @@ em pipeline e 10.000 sobre valores comprimidos, passaram contra Redis 8.10.2 no 
 comandos gerados, além de preparação e conferência de estado. A mesma suíte passou em debug com
 100 sementes. Linux continua coberto pelo CI, mas não foi reexecutado nesta auditoria local.
 
+## Persistência
+
+O snapshot `.crab` v1 não usa `fork()`. No início do `SAVE`/`BGSAVE` o epoch sobe e cada shard passa a publicar a imagem anterior de uma chave ainda não visitada antes de mutá-la. O arquivo grava os valores como já estão (`Plain`, `LZ4` ou `Zstd` com `dict_id`) e os bytes crus dos dicionários, para o boot recolocá-los no mesmo slot sem retreinar. A escrita é atômica (`*.tmp.<pid>`, `fsync`, `rename`, `fsync` do diretório).
+
+O WAL é um log append-only de mutações lógicas (estado depois do comando), com CRC-32C por frame e `fsync` em grupo. No boot, com `--save` ou `--appendonly`, carrega-se o `.crab` e só os frames com `epoch` maior ou igual ao do snapshot. Uma cauda truncada no fim do WAL é descartada; checksum inválido no meio do WAL ou do `.crab` impede o boot. `BGREWRITEAOF` grava um snapshot e apaga os frames anteriores àquele epoch.
+
 ## Lacunas conhecidas
 
 * Só strings: sem listas, hashes, sets, sorted sets e streams.
-* Sem MULTI/EXEC, WATCH, Lua, pub/sub, usuários ACL, persistência ou replicação.
+* Sem MULTI/EXEC, WATCH, Lua, pub/sub, usuários ACL ou replicação. Persistência (snapshot `.crab` e WAL) é opcional e desligada por padrão.
 * `SCAN` pode pular uma chave que uma remoção concorrente moveu para uma posição já visitada.
 * `APPEND` copia o valor (O(n) por chamada).
 * Conexões não migram entre threads; uma thread com poucas conexões muito ativas pode saturar

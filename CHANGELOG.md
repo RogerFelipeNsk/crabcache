@@ -5,6 +5,14 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-01
+
+### Adicionado
+- Persistência forkless opcional: snapshot `.crab` v1 (CrabPack já comprimido, dicionários com o mesmo `dict_id`) e WAL segmentado com `appendfsync` `always`/`everysec`/`no`.
+- Comandos `SAVE`, `BGSAVE`, `LASTSAVE`, `BGREWRITEAOF` e `SHUTDOWN [SAVE|NOSAVE]`.
+- Flags `--dir`, `--dbfilename`, `--save`, `--appendonly` e `--appendfsync`, também via ambiente e `CONFIG GET|SET`.
+- Seção `INFO persistence`. A persistência continua desligada por padrão.
+
 ## [0.5.0] - 2026-10-19
 
 ### Adicionado
