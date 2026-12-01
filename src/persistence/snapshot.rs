@@ -11,7 +11,7 @@ use crate::store::compress::StoredDict;
 use crate::store::entry::Packed;
 use crate::store::{Db, Entry, SnapEntry};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -26,6 +26,14 @@ pub struct SaveReport {
     pub duration: Duration,
 }
 
+struct DisarmGuard<'a>(&'a Db);
+
+impl Drop for DisarmGuard<'_> {
+    fn drop(&mut self) {
+        self.0.disarm_snapshot();
+    }
+}
+
 pub fn write_snapshot(db: &Db, final_path: &Path, epoch: u64) -> Result<SaveReport, String> {
     let started = Instant::now();
     let at_ms = db.clock().ms;
@@ -33,16 +41,19 @@ pub fn write_snapshot(db: &Db, final_path: &Path, epoch: u64) -> Result<SaveRepo
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let dicts = db.codec.dict_images();
     let tmp = tmp_path(final_path);
     let (tx, rx) = mpsc::channel::<SnapEntry>();
+    // Arm before copying dictionaries so a dict trained in this window cannot be referenced by an
+    // entry that the scan publishes. The guard disarms on every return, including panic.
+    db.arm_snapshot(tx);
+    let guard = DisarmGuard(db);
+    let dicts = db.codec.dict_images();
     let path = final_path.to_path_buf();
     let tmp_for_writer = tmp.clone();
     let writer = std::thread::Builder::new()
         .name("crabcache-snapshot".into())
         .spawn(move || write_file(tmp_for_writer, path, epoch, unix_ms, at_ms, dicts, rx))
         .map_err(|e| e.to_string())?;
-    db.arm_snapshot(tx);
     loop {
         let mut published = 0;
         for shard in 0..db.shard_count() {
@@ -52,7 +63,7 @@ pub fn write_snapshot(db: &Db, final_path: &Path, epoch: u64) -> Result<SaveRepo
             break;
         }
     }
-    db.disarm_snapshot();
+    drop(guard);
     let report = writer
         .join()
         .map_err(|_| "snapshot thread panicked".to_string())?;
@@ -115,6 +126,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
     db.codec.restore_dicts(images)?;
     let now = db.clock().ms;
     let mut keys = 0u64;
+    let mut seen_entries = 0u64;
     loop {
         let tag = take_u8(&mut buf)?;
         if tag == 0 {
@@ -138,6 +150,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
             return Err(format!("snapshot bad packed flag {packed_flag}"));
         };
         let stored = take_bytes(&mut buf)?;
+        seen_entries += 1;
         if expire_at != 0 && expire_at <= now {
             continue;
         }
@@ -150,7 +163,12 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
         guard.insert(hash, entry, db.clock().secs);
         keys += 1;
     }
-    let _footer_keys = take_u64(&mut buf)?;
+    let footer_keys = take_u64(&mut buf)?;
+    if seen_entries != footer_keys {
+        return Err(format!(
+            "snapshot key count {seen_entries} does not match footer {footer_keys}"
+        ));
+    }
     if !buf.is_empty() {
         return Err("snapshot has trailing bytes".into());
     }
@@ -167,13 +185,15 @@ fn write_file(
     dicts: Vec<StoredDict>,
     rx: mpsc::Receiver<SnapEntry>,
 ) -> Result<SaveReport, String> {
-    let mut file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    let file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    let mut file = BufWriter::with_capacity(256 * 1024, file);
     let mut crc = Crc32c::new();
-    let write = |file: &mut File, crc: &mut Crc32c, bytes: &[u8]| -> Result<(), String> {
-        file.write_all(bytes).map_err(|e| e.to_string())?;
-        crc.update(bytes);
-        Ok(())
-    };
+    let write =
+        |file: &mut BufWriter<File>, crc: &mut Crc32c, bytes: &[u8]| -> Result<(), String> {
+            file.write_all(bytes).map_err(|e| e.to_string())?;
+            crc.update(bytes);
+            Ok(())
+        };
     write(&mut file, &mut crc, MAGIC)?;
     write(&mut file, &mut crc, &VERSION.to_le_bytes())?;
     write(&mut file, &mut crc, &0u16.to_le_bytes())?;
@@ -217,6 +237,8 @@ fn write_file(
     let sum = crc.finish();
     file.write_all(&sum.to_le_bytes())
         .map_err(|e| e.to_string())?;
+    file.flush().map_err(|e| e.to_string())?;
+    let file = file.into_inner().map_err(|e| e.error().to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
     std::fs::rename(&tmp, &final_path).map_err(|e| format!("rename snapshot: {e}"))?;
@@ -234,7 +256,7 @@ fn write_file(
     })
 }
 
-fn put_bytes(file: &mut File, crc: &mut Crc32c, bytes: &[u8]) -> Result<(), String> {
+fn put_bytes(file: &mut impl Write, crc: &mut Crc32c, bytes: &[u8]) -> Result<(), String> {
     file.write_all(&(bytes.len() as u32).to_le_bytes())
         .map_err(|e| e.to_string())?;
     crc.update(&(bytes.len() as u32).to_le_bytes());

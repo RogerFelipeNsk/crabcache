@@ -214,6 +214,16 @@ fn writer(
             let result = compact_file(&mut file, &path, min_epoch, &size);
             let _ = ack.send(result);
         }
+        let mode_now = AppendFsync::from_u8(mode.load(Relaxed));
+        if mode_now == AppendFsync::EverySec
+            && unsynced > 0
+            && last_sync.elapsed() >= Duration::from_secs(1)
+        {
+            let _ = file.sync_all();
+            unsynced = 0;
+            pending.store(0, Relaxed);
+            last_sync = Instant::now();
+        }
         if shutdown {
             let _ = file.sync_all();
             break;
@@ -246,6 +256,11 @@ fn compact_file(
         out.sync_all().map_err(|e| e.to_string())?;
     }
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent() {
+        File::open(dir)
+            .and_then(|dir_file| dir_file.sync_all())
+            .map_err(|e| e.to_string())?;
+    }
     *file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -275,6 +290,10 @@ fn read_frames(
             return Err(ReadStop::TornTail);
         }
         let len = u32::from_le_bytes(file_buf[pos..pos + 4].try_into().unwrap()) as usize;
+        // 8 bytes of epoch, 1 of op, 4 of checksum. A smaller length is corrupt, not a torn tail.
+        if len < 13 {
+            return Err(ReadStop::Corrupt("wal frame length is too small".into()));
+        }
         let total = 4 + len;
         if file_buf.len() - pos < total {
             warn!(

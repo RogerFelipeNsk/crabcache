@@ -13,7 +13,7 @@ use parking_lot::{Mutex, RwLock};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU64,
-    Ordering::{AcqRel, Relaxed},
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -85,7 +85,7 @@ impl Persist {
             let mut min_epoch = 0u64;
             if path.exists() {
                 min_epoch = snapshot::load_snapshot(db, &path)?;
-                self.epoch.store(min_epoch, Relaxed);
+                self.epoch.store(min_epoch, Release);
                 self.last_save_unix.store(unix_secs(), Relaxed);
                 self.last_status.store(0, Relaxed);
             }
@@ -106,7 +106,7 @@ impl Persist {
         if !self.appendonly.load(Relaxed) {
             return;
         }
-        let epoch = self.epoch.load(Relaxed);
+        let epoch = self.epoch.load(Acquire);
         if let Some(wal) = self.wal.lock().as_ref() {
             wal.log(epoch, &op);
         }
@@ -189,7 +189,7 @@ impl Persist {
     pub fn run_requested_save(&self, db: &Db, rewrite: bool) {
         let saved = self.write_snapshot(db);
         if rewrite && saved.is_ok() {
-            let epoch = self.epoch.load(Relaxed);
+            let epoch = self.epoch.load(Acquire);
             if let Some(wal) = self.wal.lock().as_ref()
                 && let Err(err) = wal.compact(epoch)
             {

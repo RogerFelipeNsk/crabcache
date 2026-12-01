@@ -387,6 +387,43 @@ fn wal_replay_discards_a_torn_tail_and_keeps_complete_frames() {
 }
 
 #[test]
+fn wal_rejects_a_frame_whose_length_is_too_small() {
+    for len in [0u32, 2] {
+        let dir = temp_dir(&format!("wal-len-{len}"));
+        std::fs::write(dir.join("appendonly.wal"), len.to_le_bytes()).unwrap();
+        let config = crabcache::config::Config::parse_from([
+            "crabcache",
+            "--port",
+            "0",
+            "--threads",
+            "2",
+            "--shards",
+            "16",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--appendonly",
+            "true",
+            "--appendfsync",
+            "always",
+        ]);
+        let bound = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(crabcache::server::Server::bind(config));
+        let Err(err) = bound else {
+            panic!("wal frame len {len} was accepted");
+        };
+        let text = err.to_string();
+        assert!(
+            text.contains("wal frame length is too small"),
+            "len {len}: {text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn bgrewriteaof_shrinks_the_log_without_losing_the_latest_value() {
     let dir = temp_dir("rewrite");
     let owned = vec![
