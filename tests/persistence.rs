@@ -604,3 +604,253 @@ fn redis_rdb_size(n: u64) -> Option<u64> {
     let _ = std::fs::remove_dir_all(&dir);
     size
 }
+
+#[test]
+fn mixed_crabpack_hash_zset_and_multi_survive_snapshot_and_wal_crash() {
+    let dir = temp_dir("mixed-phase2a");
+    let owned = vec![
+        "--dir".into(),
+        dir.to_str().unwrap().into(),
+        "--save".into(),
+        "3600 1".into(),
+        "--appendonly".into(),
+        "true".into(),
+        "--appendfsync".into(),
+        "always".into(),
+        "--compression".into(),
+        "--compression-min-idle".into(),
+        "0".into(),
+        "--compression-algorithm".into(),
+        "auto".into(),
+    ];
+    let srv = TestServer::start(&flags(&owned));
+    let mut con = srv.client();
+
+    // 1. Strings compressed with CrabPack.
+    const S_N: u64 = 1200;
+    let mut pipe = redis::pipe();
+    for i in 0..S_N {
+        pipe.set(format!("session:{i}"), session_json(i)).ignore();
+    }
+    let _: () = pipe.query(&mut con).unwrap();
+    assert!(wait_for_packed(&mut srv.raw(), S_N / 2, Duration::from_secs(20)) >= S_N / 2);
+
+    // 2. Hashes with key TTL + field TTL, and ZSets with inf/-inf + lexical ties.
+    let _: i64 = redis::cmd("HSET")
+        .arg("h:snap")
+        .arg("f1")
+        .arg("v1")
+        .arg("f2")
+        .arg("v2")
+        .query(&mut con)
+        .unwrap();
+    let _: Vec<i64> = redis::cmd("HEXPIRE")
+        .arg("h:snap")
+        .arg(120)
+        .arg("FIELDS")
+        .arg(1)
+        .arg("f1")
+        .query(&mut con)
+        .unwrap();
+    let _: bool = con.pexpire("h:snap", 180_000).unwrap();
+
+    let _: i64 = redis::cmd("ZADD")
+        .arg("z:snap")
+        .arg("-inf")
+        .arg("neg")
+        .arg(1.5)
+        .arg("b")
+        .arg(1.5)
+        .arg("a")
+        .arg("+inf")
+        .arg("pos")
+        .query(&mut con)
+        .unwrap();
+
+    // Snapshot v2 (.crab) with CrabPack strings + Hash + ZSet.
+    let _: () = redis::cmd("SAVE").query(&mut con).unwrap();
+
+    // 3. Mutations inside MULTI/EXEC logged to WAL after the snapshot.
+    let mut raw = srv.raw();
+    assert_eq!(raw.cmd(&[b"MULTI"]), b"+OK\r\n");
+    assert_eq!(raw.cmd(&[b"SET", b"tx:str", b"committed"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"HSET", b"h:snap", b"f3", b"v3"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"HDEL", b"h:snap", b"f2"]), b"+QUEUED\r\n");
+    assert_eq!(
+        raw.cmd(&[b"ZADD", b"z:snap", b"2.25", b"c"]),
+        b"+QUEUED\r\n"
+    );
+    assert_eq!(raw.cmd(&[b"ZREM", b"z:snap", b"b"]), b"+QUEUED\r\n");
+    assert!(raw.cmd(&[b"EXEC"]).starts_with(b"*5\r\n"));
+
+    // Write one final key so we can truncate its WAL frame to simulate a torn-tail crash.
+    let _: () = con.set("torn:tail", "should_be_discarded").unwrap();
+    drop(raw);
+    drop(con);
+    drop(srv);
+
+    let wal_path = dir.join("appendonly.wal");
+    let mut bytes = std::fs::read(&wal_path).unwrap();
+    let full = bytes.len();
+    bytes.truncate(full - 4);
+    std::fs::write(&wal_path, &bytes).unwrap();
+
+    let srv = TestServer::start(&flags(&owned));
+    let mut con = srv.client();
+
+    for i in [0, 100, 999, 1199] {
+        assert_eq!(
+            con.get::<_, Vec<u8>>(format!("session:{i}")).unwrap(),
+            session_json(i)
+        );
+    }
+    assert_eq!(con.get::<_, String>("tx:str").unwrap(), "committed");
+    assert_eq!(con.get::<_, Option<String>>("torn:tail").unwrap(), None);
+
+    assert_eq!(con.hget::<_, _, String>("h:snap", "f1").unwrap(), "v1");
+    assert_eq!(
+        con.hget::<_, _, Option<String>>("h:snap", "f2").unwrap(),
+        None
+    );
+    assert_eq!(con.hget::<_, _, String>("h:snap", "f3").unwrap(), "v3");
+    assert!(con.pttl::<_, i64>("h:snap").unwrap() > 10_000);
+    let field_ttls: Vec<i64> = redis::cmd("HPTTL")
+        .arg("h:snap")
+        .arg("FIELDS")
+        .arg(2)
+        .arg("f1")
+        .arg("f3")
+        .query(&mut con)
+        .unwrap();
+    assert!(field_ttls[0] > 10_000);
+    assert_eq!(field_ttls[1], -1);
+
+    let members: Vec<(String, String)> = redis::cmd("ZRANGE")
+        .arg("z:snap")
+        .arg(0)
+        .arg(-1)
+        .arg("WITHSCORES")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(
+        members,
+        vec![
+            ("neg".into(), "-inf".into()),
+            ("a".into(), "1.5".into()),
+            ("c".into(), "2.25".into()),
+            ("pos".into(), "inf".into()),
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bgsave_point_in_time_preserves_hash_and_zset_preimages() {
+    let dir = temp_dir("pit-objects");
+    let owned = vec![
+        "--dir".into(),
+        dir.to_str().unwrap().into(),
+        "--save".into(),
+        "3600 1".into(),
+    ];
+    let srv = TestServer::start(&flags(&owned));
+    let mut con = srv.client();
+
+    const N: u64 = 1500;
+    let mut pipe = redis::pipe();
+    for i in 0..N {
+        pipe.hset_multiple(
+            format!("hb:{i}"),
+            &[("f1", format!("v1:{i}")), ("f2", format!("v2:{i}"))],
+        )
+        .ignore();
+        pipe.cmd("ZADD")
+            .arg(format!("zb:{i}"))
+            .arg(i as f64)
+            .arg("m1")
+            .arg((i + 10) as f64)
+            .arg("m2")
+            .ignore();
+    }
+    let _: () = pipe.query(&mut con).unwrap();
+
+    let started: String = redis::cmd("BGSAVE").query(&mut con).unwrap();
+    assert_eq!(started, "Background saving started");
+
+    let url = srv.url();
+    let mut threads = Vec::new();
+    for tid in 0..8u64 {
+        let url = url.clone();
+        threads.push(std::thread::spawn(move || {
+            let client = redis::Client::open(url).unwrap();
+            let mut c = client.get_connection().unwrap();
+            for step in 0..200u64 {
+                let idx = (tid * 180 + step) % N;
+                let hk = format!("hb:{idx}");
+                let zk = format!("zb:{idx}");
+                let _: i64 = c.hset(&hk, "f1", "mutated").unwrap();
+                let _: i64 = c.hdel(&hk, "f2").unwrap();
+                let _: i64 = c.zadd(&zk, "m1", 99999.0).unwrap();
+                let _: i64 = c.zrem(&zk, "m2").unwrap();
+                if step % 7 == 0 {
+                    let _: i64 = c.del(&[&hk, &zk]).unwrap();
+                }
+                let _: i64 = c.hset(format!("fresh_h:{tid}:{step}"), "x", "1").unwrap();
+                let _: i64 = c.zadd(format!("fresh_z:{tid}:{step}"), "x", 1.0).unwrap();
+            }
+        }));
+    }
+    for t in threads {
+        t.join().unwrap();
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        let info = info_section(&mut con, "persistence");
+        if field_u64(&info, "rdb_bgsave_in_progress") == 0
+            && field_u64(&info, "rdb_last_save_time") > 0
+            && field_str(&info, "rdb_last_bgsave_status") == "ok"
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let info = info_section(&mut con, "persistence");
+    assert_eq!(field_str(&info, "rdb_last_bgsave_status"), "ok", "{info}");
+    drop(con);
+    drop(srv);
+
+    let srv = TestServer::start(&flags(&owned));
+    let mut con = srv.client();
+    for i in 0..N {
+        assert_eq!(
+            con.hget::<_, _, String>(format!("hb:{i}"), "f1").unwrap(),
+            format!("v1:{i}"),
+            "hb:{i} f1"
+        );
+        assert_eq!(
+            con.hget::<_, _, String>(format!("hb:{i}"), "f2").unwrap(),
+            format!("v2:{i}"),
+            "hb:{i} f2"
+        );
+        let zitems: Vec<(String, f64)> = con.zrange_withscores(format!("zb:{i}"), 0, -1).unwrap();
+        assert_eq!(
+            zitems,
+            vec![("m1".into(), i as f64), ("m2".into(), (i + 10) as f64)],
+            "zb:{i}"
+        );
+    }
+    assert_eq!(
+        con.hlen::<_, i64>("fresh_h:0:0").unwrap(),
+        0,
+        "fresh hash created during BGSAVE leaked into snapshot"
+    );
+    assert_eq!(
+        con.zcard::<_, i64>("fresh_z:0:0").unwrap(),
+        0,
+        "fresh zset created during BGSAVE leaked into snapshot"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

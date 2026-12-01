@@ -768,3 +768,485 @@ fn crabpack_adaptive_lz4_config_and_info_metrics() {
     }
     assert!(info_field(&mut con, "compression_decompress_calls") >= N);
 }
+
+#[test]
+fn hash_commands_and_field_ttl_work_across_resp2_and_resp3() {
+    let srv = TestServer::start(&[]);
+    let mut con = srv.client();
+
+    let added: i64 = redis::cmd("HSET")
+        .arg("user:1")
+        .arg("name")
+        .arg("alice")
+        .arg("score")
+        .arg("10")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(added, 2);
+
+    let ok: String = redis::cmd("HMSET")
+        .arg("user:1")
+        .arg("role")
+        .arg("admin")
+        .arg("name")
+        .arg("alice2")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(ok, "OK");
+
+    assert_eq!(
+        con.hget::<_, _, String>("user:1", "name").unwrap(),
+        "alice2"
+    );
+    assert_eq!(
+        con.hmget::<_, _, Vec<Option<String>>>("user:1", &["name", "missing", "role"])
+            .unwrap(),
+        vec![Some("alice2".into()), None, Some("admin".into())]
+    );
+    assert!(con.hexists::<_, _, bool>("user:1", "role").unwrap());
+    assert!(!con.hexists::<_, _, bool>("user:1", "missing").unwrap());
+    assert_eq!(con.hlen::<_, i64>("user:1").unwrap(), 3);
+
+    let keys: Vec<String> = con.hkeys("user:1").unwrap();
+    assert_eq!(keys, vec!["name", "score", "role"]);
+    let vals: Vec<String> = con.hvals("user:1").unwrap();
+    assert_eq!(vals, vec!["alice2", "10", "admin"]);
+
+    assert_eq!(con.hincr::<_, _, _, i64>("user:1", "score", -3).unwrap(), 7);
+    assert_eq!(con.hincr::<_, _, _, i64>("user:1", "visits", 5).unwrap(), 5);
+    assert!(
+        con.hincr::<_, _, _, i64>("user:1", "name", 1)
+            .unwrap_err()
+            .to_string()
+            .contains("not an integer")
+    );
+
+    let (cursor, scan_pairs): (u64, Vec<String>) = redis::cmd("HSCAN")
+        .arg("user:1")
+        .arg(0)
+        .arg("MATCH")
+        .arg("n*")
+        .arg("COUNT")
+        .arg(100)
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(cursor, 0);
+    assert_eq!(scan_pairs, vec!["name", "alice2"]);
+
+    // RESP3 HGETALL returns a map (`%n`), RESP2 returns a flat array (`*2n`).
+    let mut raw2 = srv.raw();
+    assert_eq!(
+        raw2.cmd(&[b"HGETALL", b"user:1"]),
+        b"*8\r\n$4\r\nname\r\n$6\r\nalice2\r\n$5\r\nscore\r\n$1\r\n7\r\n$4\r\nrole\r\n$5\r\nadmin\r\n$6\r\nvisits\r\n$1\r\n5\r\n"
+    );
+    let mut raw3 = srv.raw();
+    assert!(raw3.cmd(&[b"HELLO", b"3"]).starts_with(b"%"));
+    assert_eq!(
+        raw3.cmd(&[b"HGETALL", b"user:1"]),
+        b"%4\r\n$4\r\nname\r\n$6\r\nalice2\r\n$5\r\nscore\r\n$1\r\n7\r\n$4\r\nrole\r\n$5\r\nadmin\r\n$6\r\nvisits\r\n$1\r\n5\r\n"
+    );
+
+    // HEXPIRE / HPTTL with NX/XX/GT/LT and lazy expiry removing an empty hash.
+    assert_eq!(
+        redis::cmd("HEXPIRE")
+            .arg("user:1")
+            .arg(100)
+            .arg("LT")
+            .arg("FIELDS")
+            .arg(2)
+            .arg("name")
+            .arg("missing")
+            .query::<Vec<i64>>(&mut con)
+            .unwrap(),
+        vec![1, -2]
+    );
+    assert_eq!(
+        redis::cmd("HEXPIRE")
+            .arg("user:1")
+            .arg(200)
+            .arg("NX")
+            .arg("FIELDS")
+            .arg(1)
+            .arg("name")
+            .query::<Vec<i64>>(&mut con)
+            .unwrap(),
+        vec![0]
+    );
+    assert_eq!(
+        redis::cmd("HEXPIRE")
+            .arg("user:1")
+            .arg(200)
+            .arg("GT")
+            .arg("FIELDS")
+            .arg(1)
+            .arg("name")
+            .query::<Vec<i64>>(&mut con)
+            .unwrap(),
+        vec![1]
+    );
+    let ttls: Vec<i64> = redis::cmd("HPTTL")
+        .arg("user:1")
+        .arg("FIELDS")
+        .arg(3)
+        .arg("name")
+        .arg("role")
+        .arg("missing")
+        .query(&mut con)
+        .unwrap();
+    assert!(ttls[0] > 100_000);
+    assert_eq!(ttls[1], -1);
+    assert_eq!(ttls[2], -2);
+
+    assert_eq!(
+        con.hdel::<_, _, i64>("user:1", &["name", "score", "role", "visits"])
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("user:1")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "none"
+    );
+
+    let _: i64 = con.hset("temp:h", "ephemeral", "v").unwrap();
+    assert_eq!(
+        redis::cmd("HEXPIRE")
+            .arg("temp:h")
+            .arg(1)
+            .arg("FIELDS")
+            .arg(1)
+            .arg("ephemeral")
+            .query::<Vec<i64>>(&mut con)
+            .unwrap(),
+        vec![1]
+    );
+    std::thread::sleep(Duration::from_millis(1150));
+    assert_eq!(
+        con.hget::<_, _, Option<String>>("temp:h", "ephemeral")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("temp:h")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "none"
+    );
+}
+
+#[test]
+fn zset_commands_order_bounds_and_flags() {
+    let srv = TestServer::start(&[]);
+    let mut con = srv.client();
+
+    // Ties break lexicographically; -inf / +inf are accepted; NaN is rejected.
+    let added: i64 = redis::cmd("ZADD")
+        .arg("lb")
+        .arg(1)
+        .arg("charlie")
+        .arg(1)
+        .arg("alpha")
+        .arg(1)
+        .arg("bravo")
+        .arg("-inf")
+        .arg("floor")
+        .arg("+inf")
+        .arg("ceil")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(added, 5);
+
+    let err = redis::cmd("ZADD")
+        .arg("lb")
+        .arg("NaN")
+        .arg("bad")
+        .query::<i64>(&mut con)
+        .unwrap_err();
+    assert!(err.to_string().contains("not a valid float"), "{err}");
+
+    let ordered: Vec<String> = con.zrange("lb", 0, -1).unwrap();
+    assert_eq!(ordered, vec!["floor", "alpha", "bravo", "charlie", "ceil"]);
+    let rev: Vec<String> = con.zrevrange("lb", 0, 2).unwrap();
+    assert_eq!(rev, vec!["ceil", "charlie", "bravo"]);
+    assert_eq!(
+        con.zrank::<_, _, Option<usize>>("lb", "alpha").unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        con.zrevrank::<_, _, Option<usize>>("lb", "alpha").unwrap(),
+        Some(3)
+    );
+    assert_eq!(con.zcard::<_, usize>("lb").unwrap(), 5);
+
+    // RESP2 bulk string vs RESP3 double for ZSCORE and ZRANGE WITHSCORES.
+    let mut raw2 = srv.raw();
+    assert_eq!(raw2.cmd(&[b"ZSCORE", b"lb", b"floor"]), b"$4\r\n-inf\r\n");
+    let mut raw3 = srv.raw();
+    assert!(raw3.cmd(&[b"HELLO", b"3"]).starts_with(b"%"));
+    assert_eq!(raw3.cmd(&[b"ZSCORE", b"lb", b"ceil"]), b",inf\r\n");
+
+    // NX / XX / GT / LT / CH semantics.
+    assert_eq!(
+        redis::cmd("ZADD")
+            .arg("lb")
+            .arg("NX")
+            .arg("CH")
+            .arg(9)
+            .arg("alpha")
+            .arg(2.5)
+            .arg("delta")
+            .query::<i64>(&mut con)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        redis::cmd("ZADD")
+            .arg("lb")
+            .arg("XX")
+            .arg("CH")
+            .arg(3.5)
+            .arg("delta")
+            .arg(99)
+            .arg("missing")
+            .query::<i64>(&mut con)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        redis::cmd("ZADD")
+            .arg("lb")
+            .arg("GT")
+            .arg("CH")
+            .arg(0)
+            .arg("bravo")
+            .arg(5)
+            .arg("echo")
+            .query::<i64>(&mut con)
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        redis::cmd("ZADD")
+            .arg("lb")
+            .arg("LT")
+            .arg("CH")
+            .arg(10)
+            .arg("echo")
+            .arg(2)
+            .arg("echo")
+            .query::<i64>(&mut con)
+            .unwrap(),
+        1
+    );
+
+    let by_score: Vec<(String, String)> = redis::cmd("ZRANGEBYSCORE")
+        .arg("lb")
+        .arg("(1")
+        .arg("4")
+        .arg("WITHSCORES")
+        .arg("LIMIT")
+        .arg(0)
+        .arg(10)
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(
+        by_score,
+        vec![("echo".into(), "2".into()), ("delta".into(), "3.5".into())]
+    );
+
+    let new_score: String = redis::cmd("ZINCRBY")
+        .arg("lb")
+        .arg("1.5")
+        .arg("echo")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(new_score, "3.5");
+
+    let nan_err = redis::cmd("ZINCRBY")
+        .arg("lb")
+        .arg("-inf")
+        .arg("ceil")
+        .query::<String>(&mut con)
+        .unwrap_err();
+    assert!(nan_err.to_string().contains("NaN"), "{nan_err}");
+
+    assert_eq!(
+        redis::cmd("ZREMRANGEBYSCORE")
+            .arg("lb")
+            .arg(1)
+            .arg(4)
+            .query::<i64>(&mut con)
+            .unwrap(),
+        5
+    );
+    assert_eq!(con.zrem::<_, _, i64>("lb", &["floor", "ceil"]).unwrap(), 2);
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("lb")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "none"
+    );
+}
+
+#[test]
+fn multi_exec_discard_reset_and_disconnect() {
+    let srv = TestServer::start(&[]);
+    let mut raw = srv.raw();
+
+    assert_eq!(raw.cmd(&[b"MULTI"]), b"+OK\r\n");
+    assert_eq!(raw.cmd(&[b"SET", b"k", b"1"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"HSET", b"h", b"f", b"2"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"ZADD", b"z", b"3", b"m"]), b"+QUEUED\r\n");
+    // Runtime WRONGTYPE inside EXEC returns error element without aborting EXEC.
+    assert_eq!(raw.cmd(&[b"GET", b"h"]), b"+QUEUED\r\n");
+    assert_eq!(
+        raw.cmd(&[b"EXEC"]),
+        b"*4\r\n+OK\r\n:1\r\n:1\r\n-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+    );
+
+    // Queue-time arity error triggers EXECABORT.
+    assert_eq!(raw.cmd(&[b"MULTI"]), b"+OK\r\n");
+    assert_eq!(raw.cmd(&[b"SET", b"k", b"never"]), b"+QUEUED\r\n");
+    assert!(raw.cmd(&[b"SET", b"only_key"]).starts_with(b"-ERR "));
+    assert_eq!(
+        raw.cmd(&[b"EXEC"]),
+        b"-EXECABORT Transaction discarded because of previous errors.\r\n"
+    );
+    assert_eq!(raw.cmd(&[b"GET", b"k"]), b"$1\r\n1\r\n");
+
+    // DISCARD clears the transaction.
+    assert_eq!(raw.cmd(&[b"MULTI"]), b"+OK\r\n");
+    assert_eq!(raw.cmd(&[b"SET", b"k", b"discarded"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"DISCARD"]), b"+OK\r\n");
+    assert_eq!(raw.cmd(&[b"GET", b"k"]), b"$1\r\n1\r\n");
+
+    // RESET clears an open transaction.
+    assert_eq!(raw.cmd(&[b"MULTI"]), b"+OK\r\n");
+    assert_eq!(raw.cmd(&[b"SET", b"k", b"reset_val"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"RESET"]), b"+RESET\r\n");
+    assert_eq!(raw.cmd(&[b"EXEC"]), b"-ERR EXEC without MULTI\r\n");
+    assert_eq!(raw.cmd(&[b"GET", b"k"]), b"$1\r\n1\r\n");
+
+    // Disconnecting drops any open transaction without running it.
+    let mut temp = srv.raw();
+    assert_eq!(temp.cmd(&[b"MULTI"]), b"+OK\r\n");
+    assert_eq!(temp.cmd(&[b"SET", b"k", b"dropped"]), b"+QUEUED\r\n");
+    drop(temp);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(raw.cmd(&[b"GET", b"k"]), b"$1\r\n1\r\n");
+}
+
+#[test]
+fn multi_type_keyspace_flushall_and_maxmemory_eviction() {
+    use common::{session_json, wait_for_packed};
+
+    let srv = TestServer::start(&[
+        "--compression",
+        "--compression-min-idle",
+        "0",
+        "--maxmemory",
+        "2mb",
+        "--maxmemory-policy",
+        "allkeys-lru",
+    ]);
+    let mut con = srv.client();
+
+    let mut pipe = redis::pipe();
+    for i in 0..1200 {
+        pipe.set(format!("s:{i}"), session_json(i)).ignore();
+    }
+    let _: () = pipe.query(&mut con).unwrap();
+    assert!(wait_for_packed(&mut srv.raw(), 200, Duration::from_secs(25)) >= 200);
+
+    let _: i64 = con.hset("h:1", "f", "v").unwrap();
+    let _: i64 = con.zadd("z:1", "m", 1.5).unwrap();
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("s:0")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "string"
+    );
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("h:1")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "hash"
+    );
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("z:1")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "zset"
+    );
+    assert!(
+        redis::cmd("MEMORY")
+            .arg("USAGE")
+            .arg("h:1")
+            .query::<i64>(&mut con)
+            .unwrap()
+            > 0
+    );
+    assert!(
+        redis::cmd("MEMORY")
+            .arg("USAGE")
+            .arg("z:1")
+            .query::<i64>(&mut con)
+            .unwrap()
+            > 0
+    );
+
+    let scan_type = |con: &mut redis::Connection, ty: &str| -> Vec<String> {
+        let mut cursor = 0u64;
+        let mut found = Vec::new();
+        loop {
+            let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("TYPE")
+                .arg(ty)
+                .arg("COUNT")
+                .arg(500)
+                .query(con)
+                .unwrap();
+            found.extend(batch);
+            if next == 0 {
+                return found;
+            }
+            cursor = next;
+        }
+    };
+    assert_eq!(scan_type(&mut con, "hash"), vec!["h:1"]);
+    assert_eq!(scan_type(&mut con, "zset"), vec!["z:1"]);
+
+    // Verify FLUSHALL zeroes out used_memory completely across all types and CrabPack metadata.
+    let _: () = redis::cmd("FLUSHALL").query(&mut con).unwrap();
+    assert_eq!(redis::cmd("DBSIZE").query::<u64>(&mut con).unwrap(), 0);
+    assert_eq!(info_field(&mut con, "used_memory"), 0);
+
+    // Fill past 2 MiB with hashes and zsets and verify eviction keeps used_memory bounded.
+    for i in 0..800 {
+        let payload = "x".repeat(4096);
+        if i % 2 == 0 {
+            let _: i64 = con.hset(format!("evh:{i}"), "field", payload).unwrap();
+        } else {
+            let _: i64 = con.zadd(format!("evz:{i}"), payload, i as f64).unwrap();
+        }
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    let used = info_field(&mut con, "used_memory");
+    let evicted = info_field(&mut con, "evicted_keys");
+    assert!(
+        evicted > 0,
+        "expected maxmemory eviction across hash/zset, used={used}"
+    );
+    assert!(
+        used <= 3 * 1024 * 1024,
+        "used_memory stayed too high: {used}"
+    );
+}

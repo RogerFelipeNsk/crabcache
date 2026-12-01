@@ -12,7 +12,7 @@
 
 mod common;
 
-use common::{Raw, Rng, TestServer, array_items, session_json, wait_for_packed};
+use common::{Raw, Rng, TestServer, array_items, reply_len, session_json, wait_for_packed};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -376,6 +376,37 @@ fn ttl_comparison_rejects_wrong_units_and_preserves_missing_sentinels() {
     }
 }
 
+fn hash_pairs(reply: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    assert!(
+        reply.starts_with(b"*") || reply.starts_with(b"%"),
+        "expected array/map for HGETALL: {:?}",
+        String::from_utf8_lossy(reply)
+    );
+    let first = reply.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
+    let count: usize = std::str::from_utf8(&reply[1..first - 2])
+        .unwrap()
+        .parse()
+        .unwrap();
+    let total_elems = if reply.starts_with(b"%") {
+        count * 2
+    } else {
+        count
+    };
+    let mut elems = Vec::with_capacity(total_elems);
+    let mut pos = first;
+    for _ in 0..total_elems {
+        let len = reply_len(reply, pos).unwrap();
+        elems.push(reply[pos..pos + len].to_vec());
+        pos += len;
+    }
+    elems
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[k, v]| (k.clone(), v.clone()))
+        .collect()
+}
+
 /// Check final state as well as immediate replies: a wrong write can otherwise go unread.
 fn compare_state(redis: &mut Raw, crab: &mut Raw) {
     let cmd = vec![b"KEYS".to_vec(), b"*".to_vec()];
@@ -384,11 +415,28 @@ fn compare_state(redis: &mut Raw, crab: &mut Raw) {
     for encoded in array_items(&keys) {
         let header = encoded.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
         let key = &encoded[header..encoded.len() - 2];
-        assert_eq!(
-            redis.cmd(&[b"GET", key]),
-            crab.cmd(&[b"GET", key]),
-            "key {key:?}"
-        );
+        let kind = redis.cmd(&[b"TYPE", key]);
+        assert_eq!(kind, crab.cmd(&[b"TYPE", key]), "type for {key:?}");
+        match kind.as_slice() {
+            b"+string\r\n" => assert_eq!(
+                redis.cmd(&[b"GET", key]),
+                crab.cmd(&[b"GET", key]),
+                "string key {key:?}"
+            ),
+            b"+hash\r\n" => {
+                let mut a = hash_pairs(&redis.cmd(&[b"HGETALL", key]));
+                let mut b = hash_pairs(&crab.cmd(&[b"HGETALL", key]));
+                a.sort();
+                b.sort();
+                assert_eq!(a, b, "hash key {key:?}");
+            }
+            b"+zset\r\n" => assert_eq!(
+                redis.cmd(&[b"ZRANGE", key, b"0", b"-1", b"WITHSCORES"]),
+                crab.cmd(&[b"ZRANGE", key, b"0", b"-1", b"WITHSCORES"]),
+                "zset key {key:?}"
+            ),
+            other => panic!("unexpected type {other:?} for {key:?}"),
+        }
         let cmd = vec![b"PTTL".to_vec(), key.to_vec()];
         let started = Instant::now();
         let a = redis.cmd(&[b"PTTL", key]);
@@ -419,7 +467,325 @@ fn commands_match_redis() {
         sequential_commands_match(redis_addr, resp3);
         pipelined_batches_match(redis_addr, resp3);
         packed_values_match(redis_addr, resp3);
+        hash_zset_and_multi_match(redis_addr, resp3);
     }
+}
+
+fn send_and_assert_same(redis: &mut Raw, crab: &mut Raw, args: &[&[u8]], label: &str) {
+    let a = redis.cmd(args);
+    let b = crab.cmd(args);
+    assert!(
+        a == b,
+        "{label}: {:?}\n  redis:     {:?}\n  crabcache: {:?}",
+        args.iter()
+            .map(|x| String::from_utf8_lossy(x).into_owned())
+            .collect::<Vec<_>>(),
+        String::from_utf8_lossy(&a),
+        String::from_utf8_lossy(&b),
+    );
+}
+
+fn hash_zset_and_multi_match(redis_addr: SocketAddr, resp3: bool) {
+    let srv = TestServer::start(&[]);
+    let (mut redis, mut crab) = connect_pair(redis_addr, &srv, resp3);
+
+    let script: &[&[&[u8]]] = &[
+        // Setup string, hash, and zset keys for WRONGTYPE + type checks
+        &[b"SET", b"s1", b"val"],
+        &[b"HSET", b"h1", b"f1", b"10", b"f2", b"hello", b"f3", b"+1"],
+        &[b"HMSET", b"h1", b"f4", b"01", b"f5", b"-5"],
+        &[
+            b"ZADD", b"z1", b"1", b"b", b"1", b"a", b"2.5", b"c", b"-inf", b"neg", b"+inf", b"pos",
+        ],
+        &[b"TYPE", b"s1"],
+        &[b"TYPE", b"h1"],
+        &[b"TYPE", b"z1"],
+        &[b"TYPE", b"missing"],
+        // WRONGTYPE matrix
+        &[b"GET", b"h1"],
+        &[b"GET", b"z1"],
+        &[b"GETSET", b"h1", b"x"],
+        &[b"GETDEL", b"z1"],
+        &[b"APPEND", b"h1", b"x"],
+        &[b"INCR", b"z1"],
+        &[b"STRLEN", b"h1"],
+        &[b"GETRANGE", b"z1", b"0", b"1"],
+        &[b"MGET", b"s1", b"h1", b"z1"],
+        &[b"SETNX", b"h1", b"x"],
+        &[b"SET", b"h1", b"x", b"GET"],
+        &[b"HSET", b"s1", b"f", b"v"],
+        &[b"HGET", b"z1", b"f"],
+        &[b"HMGET", b"s1", b"f1", b"f2"],
+        &[b"HDEL", b"z1", b"f"],
+        &[b"HEXISTS", b"s1", b"f"],
+        &[b"HLEN", b"z1"],
+        &[b"HGETALL", b"s1"],
+        &[b"HKEYS", b"z1"],
+        &[b"HVALS", b"s1"],
+        &[b"HINCRBY", b"z1", b"f", b"1"],
+        &[b"HSCAN", b"s1", b"0"],
+        &[b"HEXPIRE", b"s1", b"10", b"FIELDS", b"1", b"f"],
+        &[b"HPTTL", b"z1", b"FIELDS", b"1", b"f"],
+        &[b"ZADD", b"s1", b"1", b"m"],
+        &[b"ZREM", b"h1", b"m"],
+        &[b"ZSCORE", b"s1", b"m"],
+        &[b"ZRANK", b"h1", b"m"],
+        &[b"ZREVRANK", b"s1", b"m"],
+        &[b"ZCARD", b"h1"],
+        &[b"ZRANGE", b"s1", b"0", b"-1"],
+        &[b"ZREVRANGE", b"h1", b"0", b"-1"],
+        &[b"ZRANGEBYSCORE", b"s1", b"-inf", b"+inf"],
+        &[b"ZREMRANGEBYSCORE", b"h1", b"-inf", b"+inf"],
+        &[b"ZINCRBY", b"s1", b"1", b"m"],
+        // Hash commands & edge cases
+        &[b"HGET", b"h1", b"f2"],
+        &[b"HGET", b"h1", b"missing"],
+        &[b"HMGET", b"h1", b"f1", b"missing", b"f2"],
+        &[b"HEXISTS", b"h1", b"f1"],
+        &[b"HEXISTS", b"h1", b"missing"],
+        &[b"HLEN", b"h1"],
+        &[b"HGETALL", b"h1"],
+        &[b"HGETALL", b"missing"],
+        &[b"HKEYS", b"h1"],
+        &[b"HVALS", b"h1"],
+        &[b"HINCRBY", b"h1", b"f1", b"5"],
+        &[b"HINCRBY", b"h1", b"newf", b"-3"],
+        &[b"HINCRBY", b"h1", b"f2", b"1"],
+        &[b"HINCRBY", b"h1", b"f3", b"1"],
+        &[b"HINCRBY", b"h1", b"f4", b"1"],
+        &[b"HSCAN", b"h1", b"0", b"COUNT", b"100"],
+        &[b"HSCAN", b"h1", b"0", b"MATCH", b"f*", b"COUNT", b"100"],
+        &[b"HDEL", b"h1", b"f3", b"f4", b"missing"],
+        &[b"HEXPIRE", b"h1", b"1000", b"LT", b"FIELDS", b"1", b"f1"],
+        &[
+            b"HEXPIRE", b"h1", b"1000", b"NX", b"FIELDS", b"2", b"f1", b"f2",
+        ],
+        &[b"HEXPIRE", b"h1", b"0", b"FIELDS", b"1", b"f5"],
+        // ZSet commands & edge cases
+        &[b"ZCARD", b"z1"],
+        &[b"ZSCORE", b"z1", b"a"],
+        &[b"ZSCORE", b"z1", b"neg"],
+        &[b"ZSCORE", b"z1", b"pos"],
+        &[b"ZSCORE", b"z1", b"missing"],
+        &[b"ZRANK", b"z1", b"a"],
+        &[b"ZRANK", b"z1", b"b"],
+        &[b"ZREVRANK", b"z1", b"a"],
+        &[b"ZREVRANK", b"z1", b"b"],
+        &[b"ZRANGE", b"z1", b"0", b"-1", b"WITHSCORES"],
+        &[b"ZREVRANGE", b"z1", b"0", b"-1", b"WITHSCORES"],
+        &[b"ZRANGE", b"z1", b"1", b"2"],
+        &[b"ZRANGE", b"z1", b"10", b"20"],
+        &[b"ZRANGEBYSCORE", b"z1", b"(1", b"inf", b"WITHSCORES"],
+        &[
+            b"ZRANGEBYSCORE",
+            b"z1",
+            b"-inf",
+            b"2.5",
+            b"LIMIT",
+            b"1",
+            b"2",
+        ],
+        &[b"ZADD", b"z1", b"NX", b"CH", b"99", b"a", b"5", b"d"],
+        &[b"ZADD", b"z1", b"XX", b"CH", b"10", b"a", b"10", b"missing"],
+        &[
+            b"ZADD", b"z1", b"GT", b"20", b"a", b"2", b"b", b"3", b"gt_new",
+        ],
+        &[
+            b"ZADD", b"z1", b"LT", b"1", b"c", b"100", b"d", b"4", b"lt_new",
+        ],
+        &[b"ZADD", b"z1", b"nan", b"bad"],
+        &[b"ZADD", b"z1", b" 1.5", b"bad"],
+        &[b"ZADD", b"z1", b"NX", b"XX", b"1", b"bad"],
+        &[b"ZADD", b"z1", b"GT", b"LT", b"1", b"bad"],
+        &[b"ZINCRBY", b"z1", b"2.5", b"b"],
+        &[b"ZINCRBY", b"z1", b"-inf", b"pos"],
+        &[b"ZREM", b"z1", b"gt_new", b"missing"],
+        &[b"ZREMRANGEBYSCORE", b"z1", b"4", b"10"],
+        // Keyspace commands on hash/zset
+        &[b"EXISTS", b"s1", b"h1", b"z1", b"missing"],
+        &[b"TOUCH", b"h1", b"z1"],
+        &[b"RENAME", b"h1", b"h1_moved"],
+        &[b"RENAMENX", b"z1", b"h1_moved"],
+        &[b"RENAME", b"h1_moved", b"h1"],
+        // MULTI / EXEC / DISCARD / EXECABORT / RESET
+        &[b"EXEC"],
+        &[b"DISCARD"],
+        &[b"MULTI"],
+        &[b"SET", b"tx_s", b"v1"],
+        &[b"HSET", b"tx_h", b"f1", b"1", b"f2", b"2"],
+        &[b"ZADD", b"tx_z", b"1.5", b"m1", b"2.5", b"m2"],
+        &[b"GET", b"tx_h"],
+        &[b"HGETALL", b"tx_h"],
+        &[b"ZRANGE", b"tx_z", b"0", b"-1", b"WITHSCORES"],
+        &[b"MULTI"],
+        &[b"EXEC"],
+        &[b"MULTI"],
+        &[b"SET", b"tx_s", b"discarded"],
+        &[b"DISCARD"],
+        &[b"GET", b"tx_s"],
+        &[b"MULTI"],
+        &[b"SET", b"tx_s", b"aborted"],
+        &[b"SET", b"only_key"],
+        &[b"EXEC"],
+        &[b"GET", b"tx_s"],
+        &[b"MULTI"],
+        &[b"NOSUCHCMD", b"1"],
+        &[b"EXEC"],
+        &[b"MULTI"],
+        &[b"SET", b"tx_s", b"reset_discarded"],
+        &[b"RESET"],
+        &[b"GET", b"tx_s"],
+    ];
+
+    for (idx, args) in script.iter().enumerate() {
+        send_and_assert_same(
+            &mut redis,
+            &mut crab,
+            args,
+            &format!("resp3={resp3} script#{idx}"),
+        );
+    }
+    if resp3 {
+        // RESET in script switched both connections back to RESP2; restore RESP3 for state check.
+        assert!(redis.cmd(&[b"HELLO", b"3"]).starts_with(b"%"));
+        assert!(crab.cmd(&[b"HELLO", b"3"]).starts_with(b"%"));
+    }
+
+    // Verify HPTTL matches Redis within timing tolerance, and key removal when last field expires.
+    let hpttl_a = redis.cmd(&[b"HPTTL", b"h1", b"FIELDS", b"3", b"f1", b"f2", b"newf"]);
+    let hpttl_b = crab.cmd(&[b"HPTTL", b"h1", b"FIELDS", b"3", b"f1", b"f2", b"newf"]);
+    let items_a = array_items(&hpttl_a);
+    let items_b = array_items(&hpttl_b);
+    assert_eq!(items_a.len(), 3);
+    assert_eq!(items_b.len(), 3);
+    assert_eq!(items_a[2], b":-1\r\n");
+    assert_eq!(items_b[2], b":-1\r\n");
+    let parse_int = |v: &[u8]| -> i64 {
+        std::str::from_utf8(v.strip_prefix(b":").unwrap().strip_suffix(b"\r\n").unwrap())
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    assert!(parse_int(&items_a[0]).abs_diff(parse_int(&items_b[0])) <= 2000);
+    assert!(parse_int(&items_a[1]).abs_diff(parse_int(&items_b[1])) <= 2000);
+
+    send_and_assert_same(
+        &mut redis,
+        &mut crab,
+        &[b"HSET", b"ephemeral", b"f", b"v"],
+        "ephemeral set",
+    );
+    send_and_assert_same(
+        &mut redis,
+        &mut crab,
+        &[b"HEXPIRE", b"ephemeral", b"0", b"FIELDS", b"1", b"f"],
+        "ephemeral hexpire 0",
+    );
+    send_and_assert_same(
+        &mut redis,
+        &mut crab,
+        &[b"TYPE", b"ephemeral"],
+        "ephemeral type",
+    );
+
+    // Randomized multi-type + MULTI/EXEC fuzzing
+    let mut r = Rng(0xFA5E_2A01 ^ u64::from(resp3));
+    let keys = ["mk0", "mk1", "mk2", "mk3", "mk4", "mk5"];
+    let fields = ["f0", "f1", "f2", "f3", "f4"];
+    let members = ["m0", "m1", "m2", "m3", "m4"];
+    let scores = ["0", "1", "-1", "2.5", "-2.5", "inf", "-inf", "nan", "abc"];
+    let vals = ["0", "1", "-5", "abc", "+1", "01", ""];
+    let s = |x: &str| x.as_bytes().to_vec();
+    let mut in_multi = false;
+
+    for step in 0..800 {
+        let cmd: Vec<Vec<u8>> = match r.below(24) {
+            0 | 1 => vec![s("SET"), s(r.pick(&keys)), s(r.pick(&vals))],
+            2 => vec![s("GET"), s(r.pick(&keys))],
+            3 | 4 => vec![
+                s("HSET"),
+                s(r.pick(&keys)),
+                s(r.pick(&fields)),
+                s(r.pick(&vals)),
+                s(r.pick(&fields)),
+                s(r.pick(&vals)),
+            ],
+            5 => vec![s("HGET"), s(r.pick(&keys)), s(r.pick(&fields))],
+            6 => vec![
+                s("HMGET"),
+                s(r.pick(&keys)),
+                s(r.pick(&fields)),
+                s(r.pick(&fields)),
+            ],
+            7 => vec![
+                s("HDEL"),
+                s(r.pick(&keys)),
+                s(r.pick(&fields)),
+                s(r.pick(&fields)),
+            ],
+            8 => vec![
+                s("HINCRBY"),
+                s(r.pick(&keys)),
+                s(r.pick(&fields)),
+                s(r.pick(&vals)),
+            ],
+            9 => vec![s("HGETALL"), s(r.pick(&keys))],
+            10 => vec![s("HLEN"), s(r.pick(&keys))],
+            11 | 12 => {
+                let mut c = vec![s("ZADD"), s(r.pick(&keys))];
+                match r.below(6) {
+                    0 => c.push(s("NX")),
+                    1 => c.push(s("XX")),
+                    2 => c.push(s("GT")),
+                    3 => c.push(s("LT")),
+                    4 => c.push(s("CH")),
+                    _ => {}
+                }
+                c.extend([s(r.pick(&scores)), s(r.pick(&members))]);
+                c
+            }
+            13 => vec![s("ZREM"), s(r.pick(&keys)), s(r.pick(&members))],
+            14 => vec![s("ZSCORE"), s(r.pick(&keys)), s(r.pick(&members))],
+            15 => vec![s("ZRANK"), s(r.pick(&keys)), s(r.pick(&members))],
+            16 => vec![
+                s("ZRANGE"),
+                s(r.pick(&keys)),
+                s("0"),
+                s("-1"),
+                s("WITHSCORES"),
+            ],
+            17 => vec![s("ZRANGEBYSCORE"), s(r.pick(&keys)), s("-inf"), s("inf")],
+            18 => vec![
+                s("ZINCRBY"),
+                s(r.pick(&keys)),
+                s(r.pick(&scores)),
+                s(r.pick(&members)),
+            ],
+            19 => vec![s("DEL"), s(r.pick(&keys))],
+            20 => vec![s("TYPE"), s(r.pick(&keys))],
+            21 => vec![s("RENAME"), s(r.pick(&keys)), s(r.pick(&keys))],
+            22 if !in_multi => {
+                in_multi = true;
+                vec![s("MULTI")]
+            }
+            _ if in_multi => {
+                in_multi = false;
+                vec![s(if r.chance(25) { "DISCARD" } else { "EXEC" })]
+            }
+            _ => vec![s("DBSIZE")],
+        };
+        let args: Vec<&[u8]> = cmd.iter().map(Vec::as_slice).collect();
+        send_and_assert_same(
+            &mut redis,
+            &mut crab,
+            &args,
+            &format!("resp3={resp3} multi={in_multi} step={step}"),
+        );
+    }
+    if in_multi {
+        send_and_assert_same(&mut redis, &mut crab, &[b"EXEC"], "final exec");
+    }
+    compare_state(&mut redis, &mut crab);
 }
 
 /// CrabPack: values compressed in the background must behave exactly like Redis' plain values, also
