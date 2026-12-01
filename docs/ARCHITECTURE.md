@@ -13,7 +13,7 @@ threads de I/O (1 por núcleo), cada uma com seu runtime tokio e seu kqueue/epol
                                    │
                                    ▼
                      Db: 2^k shards compartilhados, cada um um Mutex<Shard>
-                       Shard: entradas em blocos + índice HashTable<u32> + min-heap de expiração
+                       Shard: strings em blocos (Entry 16B) + Hash/ZSet auxiliares + min-heap de expiração
 ```
 
 ## Threads e conexões
@@ -49,6 +49,13 @@ threads de I/O (1 por núcleo), cada uma com seu runtime tokio e seu kqueue/epol
   altos indicam TTL e compressão) e 32 bits de metadados de eviction. A alocação contém
   `[tamanho armazenado: u32][expiração: u64, só com TTL][dicionário: u32, tamanho original: u32, só se
   comprimido][chave][valor]`. Campos opcionais não custam nada quando ausentes. Fora as duas chamadas de configuração do mimalloc em `src/main.rs` e a leitura de RSS em `src/memory_os.rs`, o `unsafe` do armazenamento fica isolado em `src/store/entry.rs`.
+* **Armazenamento multi-tipo seguro (`src/store/object.rs`)**: `Hash` e `ZSet` vivem em um vetor auxiliar
+  (`objects: Vec<Object>`) com índice próprio (`object_index: HashTable<u32>`) por shard, mantendo o
+  `Entry` de 16 bytes e o caminho rápido das Strings inalterados (o caminho de String só consulta o
+  mapa auxiliar em misses/sobrescritas). `Hash` mantém ordem de inserção + `HashMap` com TTL opcional
+  por campo (`HEXPIRE`/`HPTTL` com expiração preguiçosa); `ZSet` combina `HashMap<Box<[u8]>, f64>` e
+  `BTreeSet<(OrderedF64, Box<[u8]>)>` com `f64::total_cmp` (rejeitando `NaN`). Ambos participam de
+  `used_memory`, `maxmemory` eviction, expiração de chave, `TYPE`, `SCAN`, `RENAME` e `FLUSHALL`.
 * **Entradas em blocos fixos de 256** (`src/store/chunked.rs`, 4 KB cada). Um `Vec` comum realoca e
   copia ao crescer, deixando folga e buffers antigos; blocos fixos nunca se movem. A posição continua
   O(1), então a amostragem aleatória da eviction funciona. A tabela hash guarda posições `u32`, e
@@ -152,14 +159,14 @@ comandos gerados, além de preparação e conferência de estado. A mesma suíte
 
 ## Persistência
 
-O snapshot `.crab` v1 não usa `fork()`. No início do `SAVE`/`BGSAVE` o epoch sobe e cada shard passa a publicar a imagem anterior de uma chave ainda não visitada antes de mutá-la. O arquivo grava os valores como já estão (`Plain`, `LZ4` ou `Zstd` com `dict_id`) e os bytes crus dos dicionários, para o boot recolocá-los no mesmo slot sem retreinar. A escrita é atômica (`*.tmp.<pid>`, `fsync`, `rename`, `fsync` do diretório).
+O snapshot `.crab` v2 (com leitura retrocompatível de v1) não usa `fork()`. No início do `SAVE`/`BGSAVE` o epoch sobe e cada shard passa a publicar a imagem anterior de uma chave ainda não visitada (Strings, `Hash` com TTL de campo e `ZSet` com scores em bits IEEE-754) antes de mutá-la. Para Strings, o arquivo grava os valores como já estão (`Plain`, `LZ4` ou `Zstd` com `dict_id`) e os bytes crus dos dicionários, para o boot recolocá-los no mesmo slot sem retreinar. A escrita é atômica (`*.tmp.<pid>`, `fsync`, `rename`, `fsync` do diretório).
 
-O WAL é um log append-only de mutações lógicas (estado depois do comando), com CRC-32C por frame e `fsync` em grupo. No boot, com `--save` ou `--appendonly`, carrega-se o `.crab` e só os frames com `epoch` maior ou igual ao do snapshot. Uma cauda truncada no fim do WAL é descartada; checksum inválido no meio do WAL ou do `.crab` impede o boot. `BGREWRITEAOF` grava um snapshot e apaga os frames anteriores àquele epoch.
+O WAL é um log append-only de mutações lógicas (`SET`, `DEL`, `EXPIRE`, `RENAME`, `FLUSH`, `HSET`, `HDEL`, `ZADD`, `ZREM`, incluindo mutações executadas via `MULTI`/`EXEC`), com CRC-32C por frame e `fsync` em grupo. No boot, com `--save` ou `--appendonly`, carrega-se o `.crab` e só os frames com `epoch` maior ou igual ao do snapshot. Uma cauda truncada no fim do WAL é descartada; checksum inválido no meio do WAL ou do `.crab` impede o boot. `BGREWRITEAOF` grava um snapshot e apaga os frames anteriores àquele epoch.
 
 ## Lacunas conhecidas
 
-* Só strings: sem listas, hashes, sets, sorted sets e streams.
-* Sem MULTI/EXEC, WATCH, Lua, pub/sub, usuários ACL ou replicação. Persistência (snapshot `.crab` e WAL) é opcional e desligada por padrão.
+* Tipos suportados: `String`, `Hash` e `ZSet`; ainda sem listas, sets e streams.
+* Suporte a transações básicas (`MULTI`/`EXEC`/`DISCARD`, `EXECABORT`, limpeza em `RESET`/desconexão); ainda sem `WATCH`, Lua, pub/sub, usuários ACL ou replicação. Persistência (snapshot `.crab` e WAL) é opcional e desligada por padrão.
 * `SCAN` pode pular uma chave que uma remoção concorrente moveu para uma posição já visitada.
 * `APPEND` copia o valor (O(n) por chamada).
 * Conexões não migram entre threads; uma thread com poucas conexões muito ativas pode saturar

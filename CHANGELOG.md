@@ -5,6 +5,15 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Adicionado
+- Armazenamento multi-tipo no `Shard` (`String`, `Hash` e `ZSet`) mantendo `Entry` em 16 bytes e sem `unsafe` novo, com suporte completo a `TYPE`, `WRONGTYPE`, `MEMORY USAGE`, expiração, `SCAN ... TYPE`, `RENAME`, `FLUSHALL` (`used_memory == 0`) e eviction (`maxmemory`).
+- Comandos `HASH` (`HSET`/`HMSET`, `HGET`, `HMGET`, `HDEL`, `HEXISTS`, `HLEN`, `HGETALL` em RESP2/RESP3, `HKEYS`, `HVALS`, `HINCRBY`, `HSCAN`) e TTL por campo (`HEXPIRE`, `HPTTL`) com expiração preguiçosa e remoção automática da chave vazia.
+- Comandos `ZSET` (`ZADD` com `NX`/`XX`/`GT`/`LT`/`CH`, `ZREM`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`, `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREMRANGEBYSCORE`, `ZINCRBY`) com desempate lexicográfico, `-inf`/`+inf` e rejeição de `NaN`.
+- Transações básicas `MULTI` / `EXEC` / `DISCARD` na sessão (com `EXECABORT` em erro de enfileiramento e descarte em `RESET`/desconexão).
+- Persistência `.crab` v2 (leitura retrocompatível de v1) e WAL estendidos (`HSET`, `HDEL`, `ZADD`, `ZREM`), incluindo pré-imagem forkless de `Hash` e `ZSet` durante `BGSAVE` e gravação no WAL de mutações dentro de `MULTI`/`EXEC`.
+
 ## [0.6.0] - 2026-12-01
 
 ### Adicionado
