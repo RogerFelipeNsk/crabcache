@@ -6,9 +6,10 @@
 //! with the moved entry's index slot patched.
 
 use super::chunked::Chunked;
-use super::compress::DictRegistry;
+use super::compress::{DictRegistry, prefix_of};
 use super::entry::{Entry, LZ4_DICT_ID, Packed};
 use super::object::{ObjKind, Object};
+use super::prefix::{PrefixRegistry, PrefixState};
 use super::{Clock, Policy};
 use ahash::RandomState;
 use hashbrown::HashTable;
@@ -129,6 +130,8 @@ pub struct PackCandidate {
 pub struct Shard {
     /// Allocated lazily when CrabPack is enabled; does not enlarge the 16-byte Entry.
     access_secs: Option<Chunked<u32>>,
+    /// Allocated lazily after the first `PREFIX.DEL`; keeps `Entry` at 16 bytes.
+    entry_gen: Option<Chunked<u64>>,
     /// Optional LFU promotions; dense indices are repaired on swap removal.
     hot_promoted: Vec<(usize, usize)>,
     entries: Chunked<Entry>,
@@ -144,6 +147,10 @@ pub struct Shard {
     /// Per-dictionary `(keys, original_bytes, stored_bytes)` in this shard for O(1) clear/reclaim.
     dict_usage: HashMap<u32, (usize, u64, u64)>,
     registry: Arc<DictRegistry>,
+    prefixes: Arc<PrefixRegistry>,
+    prefix_cache: HashMap<Box<[u8]>, Arc<PrefixState>, RandomState>,
+    sweep_cursor: usize,
+    sweep_obj_cursor: usize,
     hasher: RandomState,
     rng: u64,
     pub stats: ShardStats,
@@ -178,12 +185,27 @@ fn snap_object(o: &Object) -> SnapEntry {
 
 impl Shard {
     pub fn new(hasher: RandomState, seed: u64) -> Self {
-        Self::with_registry(hasher, seed, Arc::new(DictRegistry::default()))
+        Self::with_stores(
+            hasher,
+            seed,
+            Arc::new(DictRegistry::default()),
+            Arc::new(PrefixRegistry::new()),
+        )
     }
 
     pub fn with_registry(hasher: RandomState, seed: u64, registry: Arc<DictRegistry>) -> Self {
+        Self::with_stores(hasher, seed, registry, Arc::new(PrefixRegistry::new()))
+    }
+
+    pub fn with_stores(
+        hasher: RandomState,
+        seed: u64,
+        registry: Arc<DictRegistry>,
+        prefixes: Arc<PrefixRegistry>,
+    ) -> Self {
         Self {
             access_secs: None,
+            entry_gen: None,
             hot_promoted: Vec::new(),
             entries: Chunked::default(),
             index: HashTable::new(),
@@ -195,6 +217,10 @@ impl Shard {
             pack: PackStats::default(),
             dict_usage: HashMap::new(),
             registry,
+            prefixes,
+            prefix_cache: HashMap::with_hasher(hasher.clone()),
+            sweep_cursor: 0,
+            sweep_obj_cursor: 0,
             hasher,
             rng: seed | 1,
             stats: ShardStats::default(),
@@ -227,9 +253,10 @@ impl Shard {
             if cursor >= self.entries.len() {
                 break;
             }
+            let stale = self.is_entry_invalidated(cursor);
             let hash = self.hasher.hash_one(self.entries[cursor].key());
             let fresh = self.snap.as_mut().unwrap().visited.insert(hash);
-            if fresh && !self.entries[cursor].is_expired(at_ms) {
+            if fresh && !stale && !self.entries[cursor].is_expired(at_ms) {
                 let image = snap_image(&self.entries[cursor]);
                 let _ = self.snap.as_ref().unwrap().tx.send(image);
                 sent += 1;
@@ -241,11 +268,12 @@ impl Shard {
             if obj_cursor >= self.objects.len() {
                 break;
             }
+            let stale = self.is_object_invalidated(obj_cursor);
             let hash = self.hasher.hash_one(self.objects[obj_cursor].key());
             let fresh = self.snap.as_mut().unwrap().visited.insert(hash);
             let expired = self.objects[obj_cursor].expire_at != 0
                 && self.objects[obj_cursor].expire_at <= at_ms;
-            if fresh && !expired {
+            if fresh && !stale && !expired {
                 let image = snap_object(&self.objects[obj_cursor]);
                 let _ = self.snap.as_ref().unwrap().tx.send(image);
                 sent += 1;
@@ -366,6 +394,110 @@ impl Shard {
         self.hot_promoted.push((i, self.entry(i).mem_usage()));
     }
 
+    pub fn tracks_gens(&self) -> bool {
+        self.entry_gen.is_some()
+    }
+
+    pub fn enable_gen_tracking(&mut self) {
+        if self.entry_gen.is_none() {
+            let mut gens = Chunked::default();
+            for _ in 0..self.entries.len() {
+                gens.push(0);
+            }
+            self.entry_gen = Some(gens);
+        }
+    }
+
+    fn prefix_state(&mut self, key: &[u8]) -> Arc<PrefixState> {
+        let prefix = prefix_of(key);
+        if let Some(state) = self.prefix_cache.get(prefix) {
+            return Arc::clone(state);
+        }
+        let state = self.prefixes.get_or_create(prefix);
+        if state.name.as_ref() == prefix {
+            self.prefix_cache.insert(prefix.into(), Arc::clone(&state));
+        }
+        state
+    }
+
+    fn prefix_gen(&mut self, key: &[u8]) -> u64 {
+        if !self.prefixes.any_invalidated() {
+            return 0;
+        }
+        self.prefix_state(key).generation()
+    }
+
+    pub fn is_entry_invalidated(&mut self, i: usize) -> bool {
+        if !self.prefixes.any_invalidated() {
+            return false;
+        }
+        let gen_id = self.entry_gen.as_ref().map_or(0, |g| g[i]);
+        let key = self.entries[i].key();
+        let prefix = prefix_of(key);
+        let cur = if let Some(state) = self.prefix_cache.get(prefix) {
+            state.generation()
+        } else {
+            let state = self.prefixes.get_or_create(prefix);
+            let cur = state.generation();
+            if state.name.as_ref() == prefix {
+                self.prefix_cache.insert(prefix.into(), state);
+            }
+            cur
+        };
+        gen_id < cur
+    }
+
+    pub fn is_object_invalidated(&mut self, i: usize) -> bool {
+        if !self.prefixes.any_invalidated() {
+            return false;
+        }
+        let gen_id = self.objects[i].generation;
+        let prefix = prefix_of(self.objects[i].key());
+        let cur = if let Some(state) = self.prefix_cache.get(prefix) {
+            state.generation()
+        } else {
+            let state = self.prefixes.get_or_create(prefix);
+            let cur = state.generation();
+            if state.name.as_ref() == prefix {
+                self.prefix_cache.insert(prefix.into(), state);
+            }
+            cur
+        };
+        gen_id < cur
+    }
+
+    pub fn live_len(&mut self) -> usize {
+        if !self.prefixes.any_invalidated() {
+            return self.len();
+        }
+        let mut live = 0;
+        for i in 0..self.entries.len() {
+            if !self.is_entry_invalidated(i) {
+                live += 1;
+            }
+        }
+        for i in 0..self.objects.len() {
+            if !self.is_object_invalidated(i) {
+                live += 1;
+            }
+        }
+        live
+    }
+
+    pub fn record_prefix_hit(&mut self, key: &[u8]) {
+        let state = self.prefix_state(key);
+        state
+            .hits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn record_prefix_miss(&mut self, key: &[u8]) {
+        let state = self.prefix_state(key);
+        state
+            .misses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn tracks_access(&self) -> bool {
         self.access_secs.is_some()
     }
@@ -426,13 +558,19 @@ impl Shard {
     }
 
     /// Counts an entry entering the shard (memory and compression stats).
-    fn track_add(&mut self, e: &Entry) {
+    fn track_add(&mut self, e: &Entry, gen_id: u64) {
         self.account(Footprint::of(e), true);
+        let any_inv = self.prefixes.any_invalidated();
+        let mem = e.mem_usage();
+        self.prefix_state(e.key()).on_add(gen_id, mem, any_inv);
     }
 
     /// Counts an entry leaving the shard.
-    fn track_sub(&mut self, e: &Entry) {
+    fn track_sub(&mut self, e: &Entry, gen_id: u64) {
         self.account(Footprint::of(e), false);
+        let any_inv = self.prefixes.any_invalidated();
+        let mem = e.mem_usage();
+        self.prefix_state(e.key()).on_sub(gen_id, mem, any_inv);
     }
 
     fn account(&mut self, f: Footprint, add: bool) {
@@ -493,12 +631,16 @@ impl Shard {
             .map(|&i| i as usize)
     }
 
-    /// Index of the live entry for `key`. An expired entry is deleted and reported as missing.
+    /// Index of the live entry for `key`. An expired or prefix-invalidated entry is deleted and reported as missing.
     pub fn lookup(&mut self, hash: u64, key: &[u8], now_ms: u64) -> Option<usize> {
         let i = self.find(hash, key)?;
         if self.entries[i].is_expired(now_ms) {
             self.remove_at(i, hash);
             self.stats.expired += 1;
+            return None;
+        }
+        if self.is_entry_invalidated(i) {
+            self.remove_at(i, hash);
             return None;
         }
         Some(i)
@@ -521,12 +663,19 @@ impl Shard {
     /// Inserts an entry whose key is known to be absent. Returns its index.
     pub fn insert(&mut self, hash: u64, entry: Entry, now_secs: u32) -> usize {
         self.snap_observe(hash, None);
+        if self.prefixes.any_invalidated() {
+            self.enable_gen_tracking();
+        }
+        let gen_id = self.prefix_gen(entry.key());
         let i = self.entries.len();
         let expire_at = entry.expire_at();
-        self.track_add(&entry);
+        self.track_add(&entry, gen_id);
         self.entries.push(entry);
         if let Some(clocks) = &mut self.access_secs {
             clocks.push(now_secs);
+        }
+        if let Some(gens) = &mut self.entry_gen {
+            gens.push(gen_id);
         }
         let (entries, hasher) = (&self.entries, &self.hasher);
         self.index.insert_unique(hash, i as u32, |&j| {
@@ -543,15 +692,23 @@ impl Shard {
     pub fn replace(&mut self, i: usize, hash: u64, entry: Entry) -> Entry {
         self.snap_observe(hash, Some(i));
         self.forget_hot(i);
+        if self.prefixes.any_invalidated() {
+            self.enable_gen_tracking();
+        }
+        let old_gen = self.entry_gen.as_ref().map_or(0, |g| g[i]);
+        let new_gen = self.prefix_gen(entry.key());
         let (old_at, new_at) = (self.entries[i].expire_at(), entry.expire_at());
         match (old_at != 0, new_at != 0) {
             (false, true) => self.ttl_keys += 1,
             (true, false) => self.ttl_keys -= 1,
             _ => {}
         }
-        self.track_add(&entry);
+        self.track_add(&entry, new_gen);
         let old = std::mem::replace(&mut self.entries[i], entry);
-        self.track_sub(&old);
+        if let Some(gens) = &mut self.entry_gen {
+            gens[i] = new_gen;
+        }
+        self.track_sub(&old, old_gen);
         if new_at != 0 && new_at != old_at {
             self.push_expiry(new_at, hash);
         }
@@ -563,11 +720,25 @@ impl Shard {
         self.snap_observe(hash, Some(i));
         self.forget_hot(i);
         self.record_access(i, now_secs);
+        let before_mem = self.entries[i].mem_usage();
         let before = Footprint::of(&self.entries[i]);
         self.entries[i].set_value(value);
         let after = Footprint::of(&self.entries[i]);
+        let after_mem = self.entries[i].mem_usage();
         self.account(before, false);
         self.account(after, true);
+        let gen_id = self.entry_gen.as_ref().map_or(0, |g| g[i]);
+        let any_inv = self.prefixes.any_invalidated();
+        let prefix = prefix_of(self.entries[i].key());
+        if let Some(state) = self.prefix_cache.get(prefix) {
+            state.on_adjust(gen_id, before_mem, after_mem, any_inv);
+        } else {
+            let state = self.prefixes.get_or_create(prefix);
+            state.on_adjust(gen_id, before_mem, after_mem, any_inv);
+            if state.name.as_ref() == prefix {
+                self.prefix_cache.insert(prefix.into(), state);
+            }
+        }
     }
 
     /// Sets (`at > 0`) or clears (`at == 0`) the expiry of entry `i`.
@@ -586,6 +757,18 @@ impl Shard {
         let after = Footprint::of(&self.entries[i]);
         self.account(after, true);
         self.account(before, false);
+        let gen_id = self.entry_gen.as_ref().map_or(0, |g| g[i]);
+        let any_inv = self.prefixes.any_invalidated();
+        let prefix = prefix_of(self.entries[i].key());
+        if let Some(state) = self.prefix_cache.get(prefix) {
+            state.on_adjust(gen_id, before.mem, after.mem, any_inv);
+        } else {
+            let state = self.prefixes.get_or_create(prefix);
+            state.on_adjust(gen_id, before.mem, after.mem, any_inv);
+            if state.name.as_ref() == prefix {
+                self.prefix_cache.insert(prefix.into(), state);
+            }
+        }
         if let Some((_, bytes)) = self.hot_promoted.iter_mut().find(|(index, _)| *index == i) {
             *bytes = after.mem;
         }
@@ -619,7 +802,11 @@ impl Shard {
         if let Some(clocks) = &mut self.access_secs {
             clocks.swap_remove(i);
         }
-        self.track_sub(&e);
+        let gen_id = self
+            .entry_gen
+            .as_mut()
+            .map_or(0, |gens| gens.swap_remove(i));
+        self.track_sub(&e, gen_id);
         if e.expire_at() != 0 {
             self.ttl_keys -= 1;
         }
@@ -627,6 +814,9 @@ impl Shard {
             && i < track.cursor
         {
             track.cursor = i;
+        }
+        if i < self.sweep_cursor {
+            self.sweep_cursor = i;
         }
         e
     }
@@ -648,6 +838,29 @@ impl Shard {
                 self.snap_observe_object(hash, Some(i));
             }
         }
+        let any_inv = self.prefixes.any_invalidated();
+        for i in 0..self.entries.len() {
+            let gen_id = self.entry_gen.as_ref().map_or(0, |g| g[i]);
+            let mem = self.entries[i].mem_usage();
+            let prefix = prefix_of(self.entries[i].key());
+            let state = if let Some(s) = self.prefix_cache.get(prefix) {
+                Arc::clone(s)
+            } else {
+                self.prefixes.get_or_create(prefix)
+            };
+            state.on_sub(gen_id, mem, any_inv);
+        }
+        for i in 0..self.objects.len() {
+            let gen_id = self.objects[i].generation;
+            let mem = self.objects[i].mem();
+            let prefix = prefix_of(self.objects[i].key());
+            let state = if let Some(s) = self.prefix_cache.get(prefix) {
+                Arc::clone(s)
+            } else {
+                self.prefixes.get_or_create(prefix)
+            };
+            state.on_sub(gen_id, mem, any_inv);
+        }
         for (dict, (keys, orig, stored)) in self.dict_usage.drain() {
             self.registry.dec_ref(dict, keys, orig, stored);
         }
@@ -657,11 +870,16 @@ impl Shard {
         if let Some(clocks) = &mut self.access_secs {
             clocks.clear();
         }
+        if let Some(gens) = &mut self.entry_gen {
+            gens.clear();
+        }
         self.index = HashTable::new();
         self.object_index = HashTable::new();
         self.expiries = BinaryHeap::new();
         self.ttl_keys = 0;
         self.used = 0;
+        self.sweep_cursor = 0;
+        self.sweep_obj_cursor = 0;
         self.pack = PackStats::default();
     }
 
@@ -791,6 +1009,42 @@ impl Shard {
         processed
     }
 
+    /// Cooperatively removes entries and objects whose prefix generation is behind the current one.
+    /// Returns true if at least one stale entry was removed (so the caller can continue draining).
+    pub fn sweep_invalidated(&mut self, budget: usize) -> bool {
+        if !self.prefixes.any_invalidated() {
+            return false;
+        }
+        let mut scanned = 0;
+        let mut removed = 0;
+        while scanned < budget {
+            if self.sweep_cursor < self.entries.len() {
+                scanned += 1;
+                if self.is_entry_invalidated(self.sweep_cursor) {
+                    let h = self.hash_of(self.entries[self.sweep_cursor].key());
+                    self.remove_at(self.sweep_cursor, h);
+                    removed += 1;
+                } else {
+                    self.sweep_cursor += 1;
+                }
+            } else if self.sweep_obj_cursor < self.objects.len() {
+                scanned += 1;
+                if self.is_object_invalidated(self.sweep_obj_cursor) {
+                    let h = self.hash_of(self.objects[self.sweep_obj_cursor].key());
+                    self.remove_object_at(self.sweep_obj_cursor, h);
+                    removed += 1;
+                } else {
+                    self.sweep_obj_cursor += 1;
+                }
+            } else {
+                self.sweep_cursor = 0;
+                self.sweep_obj_cursor = 0;
+                break;
+            }
+        }
+        removed > 0
+    }
+
     /// Evicts one entry chosen among `samples` random candidates. Returns false if the shard is empty.
     pub fn evict_one(&mut self, policy: Policy, samples: usize, clock: Clock) -> bool {
         let n_strings = self.entries.len();
@@ -821,6 +1075,17 @@ impl Shard {
                 victim_object = object;
             }
         }
+        let prefix_key = if victim_object {
+            self.objects[victim].key().to_vec()
+        } else {
+            self.entries[victim].key().to_vec()
+        };
+        let state = self.prefix_state(&prefix_key);
+        let was_live = if victim_object {
+            !self.is_object_invalidated(victim)
+        } else {
+            !self.is_entry_invalidated(victim)
+        };
         if victim_object {
             let h = self.hash_of(self.objects[victim].key());
             self.remove_object_at(victim, h);
@@ -828,8 +1093,120 @@ impl Shard {
             let h = self.hash_of(self.entries[victim].key());
             self.remove_at(victim, h);
         }
+        if was_live {
+            state
+                .evicted
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.stats.evicted += 1;
         true
+    }
+
+    /// Evicts one live key belonging strictly to `prefix`, leaving all other prefixes untouched.
+    pub fn evict_one_prefix(
+        &mut self,
+        prefix: &[u8],
+        policy: Policy,
+        samples: usize,
+        clock: Clock,
+    ) -> bool {
+        let n_strings = self.entries.len();
+        let n_objects = self.objects.len();
+        let total = n_strings + n_objects;
+        if total == 0 {
+            return false;
+        }
+        let target = samples.max(1);
+        let mut victim: Option<(bool, usize, u64)> = None;
+        let mut found = 0usize;
+        for _ in 0..target * 4 {
+            let pick = (self.next_u64() % total as u64) as usize;
+            let (object, i, meta, key_match) = if pick < n_strings {
+                let matches = prefix_of(self.entries[pick].key()) == prefix;
+                (false, pick, self.entries[pick].meta, matches)
+            } else {
+                let i = pick - n_strings;
+                let matches = prefix_of(self.objects[i].key()) == prefix;
+                (true, i, self.objects[i].meta, matches)
+            };
+            if !key_match {
+                continue;
+            }
+            let score = match policy {
+                Policy::AllKeysLfu => lfu_decayed(meta, clock) as u64,
+                Policy::AllKeysLru => meta as u64,
+                _ => 0,
+            };
+            if victim.is_none_or(|(_, _, best)| score < best) {
+                victim = Some((object, i, score));
+            }
+            found += 1;
+            if found >= target {
+                break;
+            }
+        }
+        if victim.is_none() {
+            let start = (self.next_u64() % total as u64) as usize;
+            for step in 0..total {
+                let pick = (start + step) % total;
+                let (object, i, meta, key_match) = if pick < n_strings {
+                    let matches = prefix_of(self.entries[pick].key()) == prefix;
+                    (false, pick, self.entries[pick].meta, matches)
+                } else {
+                    let i = pick - n_strings;
+                    let matches = prefix_of(self.objects[i].key()) == prefix;
+                    (true, i, self.objects[i].meta, matches)
+                };
+                if !key_match {
+                    continue;
+                }
+                let score = match policy {
+                    Policy::AllKeysLfu => lfu_decayed(meta, clock) as u64,
+                    Policy::AllKeysLru => meta as u64,
+                    _ => 0,
+                };
+                if victim.is_none_or(|(_, _, best)| score < best) {
+                    victim = Some((object, i, score));
+                }
+                found += 1;
+                if found >= target {
+                    break;
+                }
+            }
+        }
+        let Some((victim_object, idx, _)) = victim else {
+            return false;
+        };
+        let was_live = if victim_object {
+            !self.is_object_invalidated(idx)
+        } else {
+            !self.is_entry_invalidated(idx)
+        };
+        let state = self
+            .prefixes
+            .get_or_create(prefix_of(self.key_at(victim_object, idx)));
+        if victim_object {
+            let h = self.hash_of(self.objects[idx].key());
+            self.remove_object_at(idx, h);
+        } else {
+            let h = self.hash_of(self.entries[idx].key());
+            self.remove_at(idx, h);
+        }
+        if was_live {
+            state
+                .evicted
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.stats.evicted += 1;
+        true
+    }
+
+    fn key_at(&self, object: bool, i: usize) -> &[u8] {
+        if object {
+            self.objects[i].key()
+        } else {
+            self.entries[i].key()
+        }
     }
 
     /// Returns memory to the allocator after large deletions.
@@ -875,6 +1252,10 @@ impl Shard {
             self.stats.expired += 1;
             return None;
         }
+        if self.is_object_invalidated(i) {
+            self.remove_object_at(i, hash);
+            return None;
+        }
         Some(i)
     }
 
@@ -906,6 +1287,10 @@ impl Shard {
 
     pub fn object_key(&self, i: usize) -> &[u8] {
         self.objects[i].key()
+    }
+
+    pub fn object_kind(&self, i: usize) -> ObjKind {
+        self.objects[i].kind()
     }
 
     pub fn object_len(&self) -> usize {
@@ -989,7 +1374,10 @@ impl Shard {
             return Err(TypeMismatch);
         }
         if let Some(i) = self.find_object(hash, key) {
-            if self.objects[i].expire_at != 0 && self.objects[i].expire_at <= access.now_ms {
+            let expired =
+                self.objects[i].expire_at != 0 && self.objects[i].expire_at <= access.now_ms;
+            let invalidated = self.is_object_invalidated(i);
+            if expired || invalidated {
                 self.remove_object_at(i, hash);
             } else if self.objects[i].kind() != kind {
                 return Err(TypeMismatch);
@@ -1000,6 +1388,18 @@ impl Shard {
                 let out = f(&mut self.objects[i]);
                 let after = self.objects[i].mem();
                 self.note_mem(before, after);
+                let obj_gen = self.objects[i].generation;
+                let any_inv = self.prefixes.any_invalidated();
+                let prefix = prefix_of(self.objects[i].key());
+                if let Some(state) = self.prefix_cache.get(prefix) {
+                    state.on_adjust(obj_gen, before, after, any_inv);
+                } else {
+                    let state = self.prefixes.get_or_create(prefix);
+                    state.on_adjust(obj_gen, before, after, any_inv);
+                    if state.name.as_ref() == prefix {
+                        self.prefix_cache.insert(prefix.into(), state);
+                    }
+                }
                 if self.objects[i].is_empty() {
                     self.remove_object_at(i, hash);
                 }
@@ -1044,10 +1444,15 @@ impl Shard {
         }
     }
 
-    fn insert_object(&mut self, hash: u64, obj: Object) {
+    fn insert_object(&mut self, hash: u64, mut obj: Object) {
         self.snap_observe_object(hash, None);
+        let gen_id = self.prefix_gen(obj.key());
+        obj.generation = gen_id;
         let expire_at = obj.expire_at;
-        self.used += obj.mem();
+        let mem = obj.mem();
+        self.used += mem;
+        let any_inv = self.prefixes.any_invalidated();
+        self.prefix_state(obj.key()).on_add(gen_id, mem, any_inv);
         let i = self.objects.len();
         self.objects.push(obj);
         let (objects, hasher) = (&self.objects, &self.hasher);
@@ -1077,6 +1482,9 @@ impl Shard {
         }
         let obj = self.objects.swap_remove(i);
         self.used -= obj.mem();
+        let any_inv = self.prefixes.any_invalidated();
+        self.prefix_state(obj.key())
+            .on_sub(obj.generation, obj.mem(), any_inv);
         if obj.expire_at != 0 {
             self.ttl_keys -= 1;
         }
@@ -1084,6 +1492,9 @@ impl Shard {
             && i < track.obj_cursor
         {
             track.obj_cursor = i;
+        }
+        if i < self.sweep_obj_cursor {
+            self.sweep_obj_cursor = i;
         }
         obj
     }

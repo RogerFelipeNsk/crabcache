@@ -5,19 +5,23 @@ pub mod chunked;
 pub mod compress;
 pub mod entry;
 pub mod object;
+pub mod prefix;
 pub mod shard;
 
 pub use compress::Codec;
 pub use entry::Entry;
 pub use object::ObjKind;
 pub use object::Object;
+pub use prefix::{PrefixRegistry, PrefixSnapshot};
 pub use shard::{
     Held, ObjAccess, PackCandidate, PackStats, Shard, ShardStats, SnapEntry, SnapKind,
 };
 
 use ahash::RandomState;
 use parking_lot::{Mutex, MutexGuard};
+use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -70,18 +74,26 @@ impl Policy {
     }
 }
 
-/// Write rejected because `maxmemory` or `maxmemory-rss` is reached under `noeviction`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Write rejected because `maxmemory`, `maxmemory-rss`, or a prefix quota is reached under `noeviction`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutOfMemory {
     MaxMemory,
     MaxMemoryRss,
+    PrefixLimit(String),
 }
 
 impl OutOfMemory {
-    pub fn message(self) -> &'static str {
+    pub fn message(&self) -> Cow<'static, str> {
         match self {
-            Self::MaxMemory => "OOM command not allowed when used memory > 'maxmemory'.",
-            Self::MaxMemoryRss => "OOM command not allowed when used memory > 'maxmemory-rss'.",
+            Self::MaxMemory => {
+                Cow::Borrowed("OOM command not allowed when used memory > 'maxmemory'.")
+            }
+            Self::MaxMemoryRss => {
+                Cow::Borrowed("OOM command not allowed when used memory > 'maxmemory-rss'.")
+            }
+            Self::PrefixLimit(prefix) => {
+                Cow::Owned(format!("OOM prefix '{prefix}' memory limit exceeded"))
+            }
         }
     }
 }
@@ -105,6 +117,8 @@ pub struct Db {
     pub evict_notify: Notify,
     /// CrabPack value compression (disabled until configured).
     pub codec: Codec,
+    /// Global prefix generations, quotas, and per-prefix stats.
+    pub prefixes: Arc<PrefixRegistry>,
     sample_rng: AtomicU64,
 }
 
@@ -135,12 +149,14 @@ impl Db {
         let hasher = RandomState::new();
         let codec = Codec::new(false, 60, 64);
         let registry = codec.registry();
+        let prefixes = Arc::new(PrefixRegistry::new());
         let shards = (0..n)
             .map(|i| {
-                Padded(Mutex::new(Shard::with_registry(
+                Padded(Mutex::new(Shard::with_stores(
                     hasher.clone(),
                     0x9E37_79B9_7F4A_7C15 ^ (i as u64 + 1),
                     registry.clone(),
+                    Arc::clone(&prefixes),
                 )))
             })
             .collect();
@@ -157,6 +173,7 @@ impl Db {
             start: Instant::now(),
             evict_notify: Notify::new(),
             codec,
+            prefixes,
             sample_rng: AtomicU64::new(0x2545_F491_4F6C_DD1D),
         }
     }
@@ -199,6 +216,9 @@ impl Db {
         let base = guard.used();
         if self.codec.enabled() && !guard.tracks_access() {
             guard.enable_access_tracking(self.start.elapsed().as_secs() as u32);
+        }
+        if self.prefixes.any_invalidated() && !guard.tracks_gens() {
+            guard.enable_gen_tracking();
         }
         ShardGuard {
             db: self,
@@ -272,10 +292,11 @@ impl Db {
 
     /// Key count, keys with expiry, and summed stats across all shards.
     pub fn summary(&self) -> (usize, usize, ShardStats) {
+        let check_stale = self.prefixes.any_invalidated();
         let (mut keys, mut ttl, mut stats) = (0, 0, ShardStats::default());
         for i in 0..self.shard_count() {
-            let g = self.lock(i);
-            keys += g.len();
+            let mut g = self.lock(i);
+            keys += if check_stale { g.live_len() } else { g.len() };
             ttl += g.ttl_keys();
             stats += g.stats;
         }
@@ -582,7 +603,13 @@ impl Db {
     }
 
     pub fn dbsize(&self) -> usize {
-        (0..self.shard_count()).map(|i| self.lock(i).len()).sum()
+        if !self.prefixes.any_invalidated() {
+            (0..self.shard_count()).map(|i| self.lock(i).len()).sum()
+        } else {
+            (0..self.shard_count())
+                .map(|i| self.lock(i).live_len())
+                .sum()
+        }
     }
 
     pub fn flush(&self) {
@@ -614,16 +641,78 @@ impl Db {
         }
     }
 
-    /// One active-expiration pass over all shards. Returns true if some shard hit its budget.
+    /// One active-expiration and invalidated-prefix sweep pass over all shards.
     pub fn expire_cycle(&self, budget_per_shard: usize) -> bool {
         let now = self.clock().ms;
+        let check_stale = self.prefixes.any_invalidated();
         let mut more = false;
         for i in 0..self.shard_count() {
             let mut g = self.lock(i);
             more |= g.active_expire(now, budget_per_shard) == budget_per_shard;
+            if check_stale {
+                more |= g.sweep_invalidated(budget_per_shard);
+            }
             g.maintain();
         }
         more
+    }
+
+    /// Enforces per-prefix memory quota for `key` before acquiring the destination shard lock.
+    /// Evictions never cross into other prefixes and never hold two shard locks at once.
+    pub fn admit_prefix(
+        &self,
+        key: &[u8],
+        incoming: usize,
+        clock: Clock,
+    ) -> Result<(), OutOfMemory> {
+        if !self.prefixes.any_quota() {
+            return Ok(());
+        }
+        let prefix = compress::prefix_of(key);
+        let Some(state) = self.prefixes.get(prefix) else {
+            return Ok(());
+        };
+        let max = state.maxmemory.load(Relaxed);
+        if max == 0 {
+            return Ok(());
+        }
+        if state
+            .used_memory_bytes
+            .load(Relaxed)
+            .saturating_add(incoming as u64)
+            <= max
+        {
+            return Ok(());
+        }
+        let policy = state.policy();
+        if policy == Policy::NoEviction {
+            return Err(OutOfMemory::PrefixLimit(
+                String::from_utf8_lossy(prefix).into_owned(),
+            ));
+        }
+        let start = self.shard_index(self.hash(key));
+        let samples = self.samples();
+        let shards = self.shard_count();
+        let mut empty_streak = 0;
+        let mut rounds = 0;
+        while state
+            .used_memory_bytes
+            .load(Relaxed)
+            .saturating_add(incoming as u64)
+            > max
+            && empty_streak < shards
+            && rounds < shards * 64
+        {
+            let s = (start + rounds) % shards;
+            rounds += 1;
+            let mut g = self.lock(s);
+            if g.evict_one_prefix(prefix, policy, samples, clock) {
+                empty_streak = 0;
+            } else {
+                empty_streak += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Evicts across shards until under `maxmemory` and `maxmemory-rss` or `max_evictions` is reached.

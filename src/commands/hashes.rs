@@ -11,7 +11,7 @@ fn wrong(c: &mut Ctx) {
 }
 
 fn oom(c: &mut Ctx, err: OutOfMemory) {
-    reply::error(c.out, err.message());
+    reply::error(c.out, &err.message());
 }
 
 fn access(g: &ShardGuard, c: &Ctx, create: bool) -> ObjAccess {
@@ -56,11 +56,14 @@ fn hset_generic(c: &mut Ctx, args: &Args, ok_reply: bool) {
     }
     let key = args.get(1);
     let pairs = (args.len() - 2) / 2;
-    let (mut g, h) = c.db.lock_key(key);
     let mut bytes = key.len() + 64;
     for i in 0..pairs {
         bytes += args.get(2 + 2 * i).len() + args.get(3 + 2 * i).len() + 48;
     }
+    if let Err(err) = c.db.admit_prefix(key, bytes, c.clock) {
+        return oom(c, err);
+    }
+    let (mut g, h) = c.db.lock_key(key);
     if let Err(err) = g.admit(bytes, c.clock) {
         return oom(c, err);
     }
@@ -240,8 +243,12 @@ pub fn hincrby(c: &mut Ctx, args: &Args) {
     };
     let key = args.get(1);
     let field = args.get(2);
+    let bytes = key.len() + field.len() + 32 + 64;
+    if let Err(err) = c.db.admit_prefix(key, bytes, c.clock) {
+        return oom(c, err);
+    }
     let (mut g, h) = c.db.lock_key(key);
-    if let Err(err) = g.admit(key.len() + field.len() + 32 + 64, c.clock) {
+    if let Err(err) = g.admit(bytes, c.clock) {
         return oom(c, err);
     }
     let acc = access(&g, c, true);

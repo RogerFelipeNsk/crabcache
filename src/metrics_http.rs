@@ -389,5 +389,91 @@ pub fn render_prometheus(shared: &Shared) -> String {
         "Current WAL file size in bytes.",
         p.aof_size(),
     );
+
+    let prefixes = shared.db.prefixes.snapshots();
+    let top = &prefixes[..prefixes.len().min(32)];
+    if !top.is_empty() {
+        let labels: Vec<String> = top.iter().map(|p| escape_prom_label(&p.name)).collect();
+
+        let _ = writeln!(
+            out,
+            "# HELP crabcache_prefix_keys Number of live keys currently tracked under a prefix."
+        );
+        let _ = writeln!(out, "# TYPE crabcache_prefix_keys gauge");
+        for (p, label) in top.iter().zip(&labels) {
+            let _ = writeln!(
+                out,
+                "crabcache_prefix_keys{{prefix=\"{label}\"}} {}",
+                p.keys
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP crabcache_prefix_used_memory_bytes Estimated memory in bytes used by a prefix."
+        );
+        let _ = writeln!(out, "# TYPE crabcache_prefix_used_memory_bytes gauge");
+        for (p, label) in top.iter().zip(&labels) {
+            let _ = writeln!(
+                out,
+                "crabcache_prefix_used_memory_bytes{{prefix=\"{label}\"}} {}",
+                p.used_memory_bytes
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP crabcache_prefix_hits_total Total read hits per prefix."
+        );
+        let _ = writeln!(out, "# TYPE crabcache_prefix_hits_total counter");
+        for (p, label) in top.iter().zip(&labels) {
+            let _ = writeln!(
+                out,
+                "crabcache_prefix_hits_total{{prefix=\"{label}\"}} {}",
+                p.hits
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP crabcache_prefix_misses_total Total read misses per prefix."
+        );
+        let _ = writeln!(out, "# TYPE crabcache_prefix_misses_total counter");
+        for (p, label) in top.iter().zip(&labels) {
+            let _ = writeln!(
+                out,
+                "crabcache_prefix_misses_total{{prefix=\"{label}\"}} {}",
+                p.misses
+            );
+        }
+
+        let _ = writeln!(
+            out,
+            "# HELP crabcache_prefix_evicted_total Total keys evicted under a prefix due to prefix quota."
+        );
+        let _ = writeln!(out, "# TYPE crabcache_prefix_evicted_total counter");
+        for (p, label) in top.iter().zip(&labels) {
+            let _ = writeln!(
+                out,
+                "crabcache_prefix_evicted_total{{prefix=\"{label}\"}} {}",
+                p.evicted
+            );
+        }
+    }
+    out
+}
+
+fn escape_prom_label(bytes: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
     out
 }

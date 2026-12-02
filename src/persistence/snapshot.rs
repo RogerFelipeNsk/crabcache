@@ -17,7 +17,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 8] = b"CRABSNAP";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
+const VERSION_V2: u16 = 2;
 const VERSION_V1: u16 = 1;
 
 pub struct SaveReport {
@@ -49,11 +50,23 @@ pub fn write_snapshot(db: &Db, final_path: &Path, epoch: u64) -> Result<SaveRepo
     db.arm_snapshot(tx);
     let guard = DisarmGuard(db);
     let dicts = db.codec.dict_images();
+    let prefixes = db.prefixes.generation_snapshot();
     let path = final_path.to_path_buf();
     let tmp_for_writer = tmp.clone();
     let writer = std::thread::Builder::new()
         .name("crabcache-snapshot".into())
-        .spawn(move || write_file(tmp_for_writer, path, epoch, unix_ms, at_ms, dicts, rx))
+        .spawn(move || {
+            write_file(
+                tmp_for_writer,
+                path,
+                epoch,
+                unix_ms,
+                at_ms,
+                dicts,
+                prefixes,
+                rx,
+            )
+        })
         .map_err(|e| e.to_string())?;
     loop {
         let mut published = 0;
@@ -98,7 +111,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
     }
     buf = &buf[8..];
     let version = take_u16(&mut buf)?;
-    if version != VERSION && version != VERSION_V1 {
+    if version != VERSION && version != VERSION_V2 && version != VERSION_V1 {
         return Err(format!("unsupported snapshot version {version}"));
     }
     let _flags = take_u16(&mut buf)?;
@@ -125,6 +138,16 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
         });
     }
     db.codec.restore_dicts(images)?;
+    if version >= VERSION {
+        let count = take_u32(&mut buf)? as usize;
+        let mut gens = Vec::with_capacity(count);
+        for _ in 0..count {
+            let name = take_bytes(&mut buf)?;
+            let gen_id = take_u64(&mut buf)?;
+            gens.push((name, gen_id));
+        }
+        db.prefixes.restore_generations(&gens);
+    }
     let now = db.clock().ms;
     let mut keys = 0u64;
     let mut seen_entries = 0u64;
@@ -239,6 +262,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
     Ok(epoch)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_file(
     tmp: PathBuf,
     final_path: PathBuf,
@@ -246,6 +270,7 @@ fn write_file(
     unix_ms: u64,
     at_ms: u64,
     dicts: Vec<StoredDict>,
+    prefixes: Vec<(Vec<u8>, u64)>,
     rx: mpsc::Receiver<SnapEntry>,
 ) -> Result<SaveReport, String> {
     let file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
@@ -275,6 +300,11 @@ fn write_file(
         )?;
         put_bytes(&mut file, &mut crc, &dict.prefix)?;
         put_bytes(&mut file, &mut crc, &dict.raw)?;
+    }
+    write(&mut file, &mut crc, &(prefixes.len() as u32).to_le_bytes())?;
+    for (name, gen_id) in &prefixes {
+        put_bytes(&mut file, &mut crc, name)?;
+        write(&mut file, &mut crc, &gen_id.to_le_bytes())?;
     }
     let mut keys = 0u64;
     for entry in rx {

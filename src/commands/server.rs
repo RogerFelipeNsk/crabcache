@@ -769,6 +769,10 @@ pub fn info(c: &mut Ctx, args: &Args) {
             p.wal_pending(),
         );
     }
+    if show("prefixes") {
+        super::prefix::format_prefixes_section(c, &mut s);
+        s.push_str("\r\n");
+    }
     if show("keyspace") {
         s.push_str("# Keyspace\r\n");
         if keys > 0 {

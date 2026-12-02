@@ -100,6 +100,7 @@ pub struct Object {
     key: Box<[u8]>,
     pub expire_at: u64,
     pub meta: u32,
+    pub generation: u64,
     mem: usize,
     body: Body,
 }
@@ -123,6 +124,7 @@ impl Object {
             key: key.into(),
             expire_at: 0,
             meta,
+            generation: 0,
             body: Body::Hash(HashObj {
                 order: Vec::new(),
                 fields: HashMap::new(),
@@ -136,6 +138,7 @@ impl Object {
             key: key.into(),
             expire_at: 0,
             meta,
+            generation: 0,
             body: Body::ZSet(ZSetObj {
                 scores: HashMap::new(),
                 order: BTreeSet::new(),

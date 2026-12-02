@@ -12,7 +12,7 @@ fn wrong(c: &mut Ctx) {
 }
 
 fn oom(c: &mut Ctx, err: OutOfMemory) {
-    reply::error(c.out, err.message());
+    reply::error(c.out, &err.message());
 }
 
 fn access(g: &ShardGuard, c: &Ctx, create: bool) -> ObjAccess {
@@ -110,8 +110,11 @@ pub fn zadd(c: &mut Ctx, args: &Args) {
         i += 2;
     }
     let key = args.get(1);
-    let (mut g, h) = c.db.lock_key(key);
     let bytes = key.len() + items.iter().map(|(_, m)| m.len() + 48).sum::<usize>() + 64;
+    if let Err(err) = c.db.admit_prefix(key, bytes, c.clock) {
+        return oom(c, err);
+    }
+    let (mut g, h) = c.db.lock_key(key);
     if let Err(err) = g.admit(bytes, c.clock) {
         return oom(c, err);
     }
@@ -325,8 +328,12 @@ pub fn zincrby(c: &mut Ctx, args: &Args) {
     };
     let key = args.get(1);
     let member = args.get(3);
+    let bytes = key.len() + member.len() + 64;
+    if let Err(err) = c.db.admit_prefix(key, bytes, c.clock) {
+        return oom(c, err);
+    }
     let (mut g, h) = c.db.lock_key(key);
-    if let Err(err) = g.admit(key.len() + member.len() + 64, c.clock) {
+    if let Err(err) = g.admit(bytes, c.clock) {
         return oom(c, err);
     }
     let acc = access(&g, c, true);

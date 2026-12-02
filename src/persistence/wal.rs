@@ -25,6 +25,7 @@ const OP_HSET: u8 = 6;
 const OP_HDEL: u8 = 7;
 const OP_ZADD: u8 = 8;
 const OP_ZREM: u8 = 9;
+const OP_PREFIX_DEL: u8 = 10;
 
 #[derive(Clone, Debug)]
 pub enum WalOp {
@@ -62,6 +63,9 @@ pub enum WalOp {
     ZRem {
         key: Vec<u8>,
         members: Vec<Vec<u8>>,
+    },
+    PrefixDel {
+        prefix: Vec<u8>,
     },
 }
 
@@ -479,6 +483,9 @@ fn apply_op(db: &Db, op: WalOp) {
             }
         }
         WalOp::Flush => db.flush(),
+        WalOp::PrefixDel { prefix } => {
+            db.prefixes.bump_generation(&prefix);
+        }
     }
 }
 
@@ -607,6 +614,10 @@ fn encode_op(out: &mut Vec<u8>, op: &WalOp) {
                 put_bytes(out, member);
             }
         }
+        WalOp::PrefixDel { prefix } => {
+            out.push(OP_PREFIX_DEL);
+            put_bytes(out, prefix);
+        }
     }
 }
 
@@ -679,6 +690,9 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             }
             Ok(WalOp::ZRem { key, members })
         }
+        OP_PREFIX_DEL => Ok(WalOp::PrefixDel {
+            prefix: take_bytes(&mut body)?,
+        }),
         other => Err(format!("wal unknown op {other}")),
     }
 }

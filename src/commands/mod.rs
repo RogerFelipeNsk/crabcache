@@ -5,6 +5,7 @@
 
 mod hashes;
 mod keys;
+mod prefix;
 mod server;
 mod strings;
 mod zsets;
@@ -297,6 +298,10 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"ZRANGEBYSCORE" => (zsets::zrangebyscore, -4, "zrangebyscore"),
         b"ZREMRANGEBYSCORE" => (zsets::zremrangebyscore, 4, "zremrangebyscore"),
         b"ZINCRBY" => (zsets::zincrby, 4, "zincrby"),
+        b"PREFIX.DEL" => (prefix::del, 2, "prefix.del"),
+        b"PREFIX.BUMP" => (prefix::del, 2, "prefix.bump"),
+        b"PREFIX.CONFIG" => (prefix::config, -3, "prefix.config"),
+        b"PREFIX.INFO" => (prefix::info, -1, "prefix.info"),
         _ => return None,
     })
 }

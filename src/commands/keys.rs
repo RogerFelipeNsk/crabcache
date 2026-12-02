@@ -248,20 +248,29 @@ pub fn keys(c: &mut Ctx, args: &Args) {
     let mut body = Vec::new();
     let mut n = 0;
     for s in 0..c.db.shard_count() {
-        let g = c.db.lock(s);
-        for e in g.entries().iter() {
+        let mut g = c.db.lock(s);
+        for idx in 0..g.entries().len() {
+            if g.is_entry_invalidated(idx) {
+                continue;
+            }
+            let e = g.entry(idx);
             if !e.is_expired(c.clock.ms) && (match_all || glob_match(pattern, e.key(), false)) {
                 reply::bulk(&mut body, e.key());
                 n += 1;
             }
         }
         let now = c.clock.ms;
-        g.for_objects(|key, _kind, expire| {
+        for idx in 0..g.object_len() {
+            if g.is_object_invalidated(idx) {
+                continue;
+            }
+            let expire = g.object_expire_at(idx);
+            let key = g.object_key(idx);
             if (expire == 0 || expire > now) && (match_all || glob_match(pattern, key, false)) {
                 reply::bulk(&mut body, key);
                 n += 1;
             }
-        });
+        }
     }
     reply::array(c.out, n);
     c.out.extend_from_slice(&body);
@@ -320,13 +329,17 @@ pub fn scan(c: &mut Ctx, args: &Args) {
         filter.as_ref().is_none_or(|t| t.as_slice() == kind)
     };
     while s < shards && visited < count {
-        let g = c.db.lock(s);
+        let mut g = c.db.lock(s);
         if !object_phase {
             let n = g.entries().len();
             while pos < n && visited < count {
-                let e = &g.entries()[pos];
+                let idx = pos;
                 pos += 1;
                 visited += 1;
+                if g.is_entry_invalidated(idx) {
+                    continue;
+                }
+                let e = g.entry(idx);
                 if want(&type_filter, b"string")
                     && !e.is_expired(c.clock.ms)
                     && pattern.is_none_or(|p| glob_match(p, e.key(), false))
@@ -342,25 +355,29 @@ pub fn scan(c: &mut Ctx, args: &Args) {
         }
         if object_phase && visited < count {
             let now = c.clock.ms;
-            let mut objs = Vec::new();
-            g.for_objects(|key, kind, expire| objs.push((key.to_vec(), kind, expire)));
-            while pos < objs.len() && visited < count {
-                let (key, kind, expire) = &objs[pos];
+            let obj_len = g.object_len();
+            while pos < obj_len && visited < count {
+                let idx = pos;
                 pos += 1;
                 visited += 1;
-                let name: &[u8] = match kind {
+                if g.is_object_invalidated(idx) {
+                    continue;
+                }
+                let expire = g.object_expire_at(idx);
+                let name: &[u8] = match g.object_kind(idx) {
                     ObjKind::Hash => b"hash",
                     ObjKind::ZSet => b"zset",
                 };
+                let key = g.object_key(idx);
                 if want(&type_filter, name)
-                    && (*expire == 0 || *expire > now)
+                    && (expire == 0 || expire > now)
                     && pattern.is_none_or(|p| glob_match(p, key, false))
                 {
                     reply::bulk(&mut body, key);
                     found += 1;
                 }
             }
-            if pos >= objs.len() {
+            if pos >= obj_len {
                 s += 1;
                 pos = 0;
                 object_phase = false;
@@ -387,12 +404,13 @@ pub fn randomkey(c: &mut Ctx, _args: &Args) {
         for _ in 0..8 {
             if let Some(i) = g.random_index()
                 && !g.entry(i).is_expired(c.clock.ms)
+                && !g.is_entry_invalidated(i)
             {
                 return reply::bulk(c.out, g.entry(i).key());
             }
             if let Some(i) = g.random_object_index() {
                 let expire = g.object_expire_at(i);
-                if expire == 0 || expire > c.clock.ms {
+                if (expire == 0 || expire > c.clock.ms) && !g.is_object_invalidated(i) {
                     let key = g.object_key(i).to_vec();
                     return reply::bulk(c.out, &key);
                 }

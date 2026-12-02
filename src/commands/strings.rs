@@ -85,7 +85,7 @@ fn reply_read_value(db: &Db, out: &mut Vec<u8>, mut g: ShardGuard<'_>, i: usize,
 }
 
 fn oom(out: &mut Vec<u8>, err: OutOfMemory) {
-    reply::error(out, err.message());
+    reply::error(out, &err.message());
 }
 
 /// Stores a prebuilt entry, overwriting any existing value. `keep_ttl` keeps the current expiry.
@@ -206,12 +206,14 @@ pub fn get(c: &mut Ctx, args: &Args) {
     match g.lookup(h, key, c.clock.ms) {
         Some(i) => {
             g.stats.hits += 1;
+            g.record_prefix_hit(key);
             let p = g.policy();
             g.touch(i, p, c.clock);
             reply_read_value(c.db, c.out, g, i, c.clock);
         }
         None => {
             g.stats.misses += 1;
+            g.record_prefix_miss(key);
             if g.lookup_object(h, key, c.clock.ms).is_some() {
                 reply::wrong_type(c.out);
             } else {
@@ -256,6 +258,10 @@ pub fn set(c: &mut Ctx, args: &Args) {
 
     let (key, value) = (args.get(1), args.get(2));
     let e = Entry::new(key, value, expire_ms(dl), 0);
+    if let Err(err) = c.db.admit_prefix(key, e.mem_usage(), c.clock) {
+        oom(c.out, err);
+        return;
+    }
     let (mut g, h) = c.db.lock_key(key);
     if let Err(err) = g.admit(e.mem_usage(), c.clock) {
         oom(c.out, err);
@@ -292,6 +298,9 @@ pub fn set(c: &mut Ctx, args: &Args) {
 pub fn setnx(c: &mut Ctx, args: &Args) {
     let (key, value) = (args.get(1), args.get(2));
     let e = Entry::new(key, value, 0, 0);
+    if let Err(err) = c.db.admit_prefix(key, e.mem_usage(), c.clock) {
+        return oom(c.out, err);
+    }
     let (mut g, h) = c.db.lock_key(key);
     if let Err(err) = g.admit(e.mem_usage(), c.clock) {
         return oom(c.out, err);
@@ -313,6 +322,9 @@ fn setex_generic(c: &mut Ctx, args: &Args, unit: ExpireUnit, cmd: &str) {
     };
     let key = args.get(1);
     let e = Entry::new(key, args.get(3), expire_ms(Some(dl)), 0);
+    if let Err(err) = c.db.admit_prefix(key, e.mem_usage(), c.clock) {
+        return oom(c.out, err);
+    }
     let (mut g, h) = c.db.lock_key(key);
     if let Err(err) = g.admit(e.mem_usage(), c.clock) {
         return oom(c.out, err);
@@ -335,6 +347,9 @@ pub fn psetex(c: &mut Ctx, args: &Args) {
 pub fn getset(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let e = Entry::new(key, args.get(2), 0, 0);
+    if let Err(err) = c.db.admit_prefix(key, e.mem_usage(), c.clock) {
+        return oom(c.out, err);
+    }
     let (mut g, h) = c.db.lock_key(key);
     if let Err(err) = g.admit(e.mem_usage(), c.clock) {
         return oom(c.out, err);
@@ -360,6 +375,7 @@ pub fn getdel(c: &mut Ctx, args: &Args) {
     match g.lookup(h, key, c.clock.ms) {
         Some(i) => {
             g.stats.hits += 1;
+            g.record_prefix_hit(key);
             let e = g.remove_at(i, h);
             drop(g);
             commit(c, WalOp::Del { key: key.to_vec() });
@@ -367,6 +383,7 @@ pub fn getdel(c: &mut Ctx, args: &Args) {
         }
         None => {
             g.stats.misses += 1;
+            g.record_prefix_miss(key);
             if g.lookup_object(h, key, c.clock.ms).is_some() {
                 reply::wrong_type(c.out);
             } else {
@@ -400,6 +417,7 @@ pub fn getex(c: &mut Ctx, args: &Args) {
     let (mut g, h) = c.db.lock_key(key);
     let Some(i) = g.lookup(h, key, c.clock.ms) else {
         g.stats.misses += 1;
+        g.record_prefix_miss(key);
         if g.lookup_object(h, key, c.clock.ms).is_some() {
             return reply::wrong_type(c.out);
         }
@@ -413,6 +431,7 @@ pub fn getex(c: &mut Ctx, args: &Args) {
         None => None,
     };
     g.stats.hits += 1;
+    g.record_prefix_hit(key);
     g.record_access(i, c.clock.secs);
     reply_value(c.db, c.out, g.entry(i));
     let changed = match at {
@@ -444,12 +463,14 @@ pub fn mget(c: &mut Ctx, args: &Args) {
         match g.lookup(h, key, c.clock.ms) {
             Some(i) => {
                 g.stats.hits += 1;
+                g.record_prefix_hit(key);
                 let p = g.policy();
                 g.touch(i, p, c.clock);
                 reply_read_value(c.db, c.out, g, i, c.clock);
             }
             None => {
                 g.stats.misses += 1;
+                g.record_prefix_miss(key);
                 reply::null(c.out, c.session.resp3);
             }
         }
@@ -486,6 +507,14 @@ pub fn mset(c: &mut Ctx, args: &Args) {
     if args.len().is_multiple_of(2) {
         return reply::wrong_arity(c.out, "mset");
     }
+    for j in (1..args.len()).step_by(2) {
+        let (k, v) = (args.get(j), args.get(j + 1));
+        if let Err(err) =
+            c.db.admit_prefix(k, k.len() + v.len() + ENTRY_OVERHEAD, c.clock)
+        {
+            return oom(c.out, err);
+        }
+    }
     let incoming: usize =
         args.iter().skip(1).map(<[u8]>::len).sum::<usize>() + ENTRY_OVERHEAD * (args.len() / 2);
     let mut ops = Vec::new();
@@ -508,6 +537,14 @@ pub fn mset(c: &mut Ctx, args: &Args) {
 pub fn msetnx(c: &mut Ctx, args: &Args) {
     if args.len().is_multiple_of(2) {
         return reply::wrong_arity(c.out, "msetnx");
+    }
+    for j in (1..args.len()).step_by(2) {
+        let (k, v) = (args.get(j), args.get(j + 1));
+        if let Err(err) =
+            c.db.admit_prefix(k, k.len() + v.len() + ENTRY_OVERHEAD, c.clock)
+        {
+            return oom(c.out, err);
+        }
     }
     let incoming: usize =
         args.iter().skip(1).map(<[u8]>::len).sum::<usize>() + ENTRY_OVERHEAD * (args.len() / 2);
@@ -537,8 +574,12 @@ pub fn msetnx(c: &mut Ctx, args: &Args) {
 }
 
 fn incr_by(c: &mut Ctx, key: &[u8], delta: i64) {
+    let incoming = key.len() + 20 + ENTRY_OVERHEAD;
+    if let Err(err) = c.db.admit_prefix(key, incoming, c.clock) {
+        return oom(c.out, err);
+    }
     let (mut g, h) = c.db.lock_key(key);
-    if let Err(err) = g.admit(key.len() + 20 + ENTRY_OVERHEAD, c.clock) {
+    if let Err(err) = g.admit(incoming, c.clock) {
         return oom(c.out, err);
     }
     let mut buf = itoa::Buffer::new();
@@ -601,8 +642,12 @@ pub fn decrby(c: &mut Ctx, args: &Args) {
 
 pub fn append(c: &mut Ctx, args: &Args) {
     let (key, add) = (args.get(1), args.get(2));
+    let incoming = key.len() + add.len() + ENTRY_OVERHEAD;
+    if let Err(err) = c.db.admit_prefix(key, incoming, c.clock) {
+        return oom(c.out, err);
+    }
     let (mut g, h) = c.db.lock_key(key);
-    if let Err(err) = g.admit(key.len() + add.len() + ENTRY_OVERHEAD, c.clock) {
+    if let Err(err) = g.admit(incoming, c.clock) {
         return oom(c.out, err);
     }
     match g.lookup(h, key, c.clock.ms) {
