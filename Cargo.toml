@@ -1,6 +1,6 @@
 [package]
 name = "crabcache"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Roger Felipe <rogerfelipe.nsk@gmail.com>"]
@@ -31,11 +31,15 @@ lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "s
 memchr = "2.8.3"
 mimalloc = "0.1.52"
 parking_lot = "0.12.5"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "net", "io-util", "macros", "signal", "time", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zstd = { version = "0.14.0", default-features = false, features = ["zdict_builder", "experimental"] }
 
 [dev-dependencies]
 rand = "0.10.3"
+rcgen = "0.13"
 redis = "1.2.2"

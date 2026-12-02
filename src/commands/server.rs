@@ -226,6 +226,7 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
         ("maxmemory", c.db.maxmemory().to_string()),
         ("maxmemory-policy", c.db.policy().name().to_string()),
         ("maxmemory-samples", c.db.samples().to_string()),
+        ("maxmemory-rss", c.db.maxmemory_rss().to_string()),
         ("maxclients", cfg.maxclients.to_string()),
         (
             "compression",
@@ -321,6 +322,7 @@ pub fn config(c: &mut Ctx, args: &Args) {
         b"SET" if args.len() >= 4 && args.len().is_multiple_of(2) => {
             enum Update {
                 MaxMemory(u64),
+                MaxMemoryRss(u64),
                 Policy(Policy),
                 Samples(usize),
                 Compression(bool),
@@ -353,6 +355,10 @@ pub fn config(c: &mut Ctx, args: &Args) {
                 match k.to_ascii_lowercase().as_slice() {
                     b"maxmemory" => match parse_memory(v) {
                         Some(m) => updates.push(Update::MaxMemory(m)),
+                        None => return reply::error(c.out, &bad()),
+                    },
+                    b"maxmemory-rss" => match parse_memory(v) {
+                        Some(m) => updates.push(Update::MaxMemoryRss(m)),
                         None => return reply::error(c.out, &bad()),
                     },
                     b"maxmemory-policy" => match Policy::parse(v) {
@@ -485,6 +491,7 @@ pub fn config(c: &mut Ctx, args: &Args) {
             for u in updates {
                 match u {
                     Update::MaxMemory(m) => c.db.set_maxmemory(m),
+                    Update::MaxMemoryRss(m) => c.db.set_maxmemory_rss(m),
                     Update::Policy(p) => c.db.set_policy(p),
                     Update::Samples(n) => c.db.set_samples(n),
                     Update::Compression(on) => c.db.codec.set_enabled(on),
@@ -631,14 +638,16 @@ pub fn info(c: &mut Ctx, args: &Args) {
     if show("memory") {
         let used = c.db.used_memory();
         let max = c.db.maxmemory();
+        let max_rss = c.db.maxmemory_rss();
         let rss = crate::memory_os::resident_size();
         let ratio = fragmentation_ratio(rss, used);
         let _ = write!(
             s,
-            "# Memory\r\nused_memory:{used}\r\nused_memory_human:{}\r\nused_memory_rss:{rss}\r\nused_memory_rss_human:{}\r\nmem_fragmentation_ratio:{ratio}\r\nmaxmemory:{max}\r\nmaxmemory_human:{}\r\nmaxmemory_policy:{}\r\n\r\n",
+            "# Memory\r\nused_memory:{used}\r\nused_memory_human:{}\r\nused_memory_rss:{rss}\r\nused_memory_rss_human:{}\r\nmem_fragmentation_ratio:{ratio}\r\nmaxmemory:{max}\r\nmaxmemory_human:{}\r\nmaxmemory_rss:{max_rss}\r\nmaxmemory_rss_human:{}\r\nmaxmemory_policy:{}\r\n\r\n",
             human(used),
             human(rss),
             human(max),
+            human(max_rss),
             c.db.policy().name()
         );
     }

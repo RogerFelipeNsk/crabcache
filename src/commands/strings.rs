@@ -3,7 +3,7 @@
 use super::Ctx;
 use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
-use crate::store::{Clock, Db, Entry, ShardGuard, entry::ENTRY_OVERHEAD};
+use crate::store::{Clock, Db, Entry, OutOfMemory, ShardGuard, entry::ENTRY_OVERHEAD};
 use crate::util::{eq_ic, parse_i64};
 
 /// Logical post-state of `key` after a successful mutation. `now_ms` is 0 so this read does not expire it.
@@ -84,11 +84,8 @@ fn reply_read_value(db: &Db, out: &mut Vec<u8>, mut g: ShardGuard<'_>, i: usize,
     }
 }
 
-fn oom(out: &mut Vec<u8>) {
-    reply::error(
-        out,
-        "OOM command not allowed when used memory > 'maxmemory'.",
-    );
+fn oom(out: &mut Vec<u8>, err: OutOfMemory) {
+    reply::error(out, err.message());
 }
 
 /// Stores a prebuilt entry, overwriting any existing value. `keep_ttl` keeps the current expiry.
@@ -260,8 +257,8 @@ pub fn set(c: &mut Ctx, args: &Args) {
     let (key, value) = (args.get(1), args.get(2));
     let e = Entry::new(key, value, expire_ms(dl), 0);
     let (mut g, h) = c.db.lock_key(key);
-    if g.admit(e.mem_usage(), c.clock).is_err() {
-        oom(c.out);
+    if let Err(err) = g.admit(e.mem_usage(), c.clock) {
+        oom(c.out, err);
         return;
     }
     if nx || xx || get {
@@ -296,8 +293,8 @@ pub fn setnx(c: &mut Ctx, args: &Args) {
     let (key, value) = (args.get(1), args.get(2));
     let e = Entry::new(key, value, 0, 0);
     let (mut g, h) = c.db.lock_key(key);
-    if g.admit(e.mem_usage(), c.clock).is_err() {
-        return oom(c.out);
+    if let Err(err) = g.admit(e.mem_usage(), c.clock) {
+        return oom(c.out, err);
     }
     if g.lookup(h, key, c.clock.ms).is_some() || g.lookup_object(h, key, c.clock.ms).is_some() {
         reply::int(c.out, 0);
@@ -317,8 +314,8 @@ fn setex_generic(c: &mut Ctx, args: &Args, unit: ExpireUnit, cmd: &str) {
     let key = args.get(1);
     let e = Entry::new(key, args.get(3), expire_ms(Some(dl)), 0);
     let (mut g, h) = c.db.lock_key(key);
-    if g.admit(e.mem_usage(), c.clock).is_err() {
-        return oom(c.out);
+    if let Err(err) = g.admit(e.mem_usage(), c.clock) {
+        return oom(c.out, err);
     }
     put(&mut g, h, e, false, Some(dl), c.clock);
     let op = capture(c, &mut g, h, key);
@@ -339,8 +336,8 @@ pub fn getset(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let e = Entry::new(key, args.get(2), 0, 0);
     let (mut g, h) = c.db.lock_key(key);
-    if g.admit(e.mem_usage(), c.clock).is_err() {
-        return oom(c.out);
+    if let Err(err) = g.admit(e.mem_usage(), c.clock) {
+        return oom(c.out, err);
     }
     match g.lookup(h, key, c.clock.ms) {
         Some(i) => reply_value(c.db, c.out, g.entry(i)),
@@ -493,8 +490,8 @@ pub fn mset(c: &mut Ctx, args: &Args) {
         args.iter().skip(1).map(<[u8]>::len).sum::<usize>() + ENTRY_OVERHEAD * (args.len() / 2);
     let mut ops = Vec::new();
     with_pairs_locked(c, args, |c, guards, located| {
-        if guards[0].admit(incoming, c.clock).is_err() {
-            return oom(c.out);
+        if let Err(err) = guards[0].admit(incoming, c.clock) {
+            return oom(c.out, err);
         }
         for (n, &(gi, h)) in located.iter().enumerate() {
             let (k, v) = (args.get(1 + 2 * n), args.get(2 + 2 * n));
@@ -516,8 +513,8 @@ pub fn msetnx(c: &mut Ctx, args: &Args) {
         args.iter().skip(1).map(<[u8]>::len).sum::<usize>() + ENTRY_OVERHEAD * (args.len() / 2);
     let mut ops = Vec::new();
     with_pairs_locked(c, args, |c, guards, located| {
-        if guards[0].admit(incoming, c.clock).is_err() {
-            return oom(c.out);
+        if let Err(err) = guards[0].admit(incoming, c.clock) {
+            return oom(c.out, err);
         }
         let any_exists = located.iter().enumerate().any(|(n, &(gi, h))| {
             let key = args.get(1 + 2 * n);
@@ -541,8 +538,8 @@ pub fn msetnx(c: &mut Ctx, args: &Args) {
 
 fn incr_by(c: &mut Ctx, key: &[u8], delta: i64) {
     let (mut g, h) = c.db.lock_key(key);
-    if g.admit(key.len() + 20 + ENTRY_OVERHEAD, c.clock).is_err() {
-        return oom(c.out);
+    if let Err(err) = g.admit(key.len() + 20 + ENTRY_OVERHEAD, c.clock) {
+        return oom(c.out, err);
     }
     let mut buf = itoa::Buffer::new();
     match g.lookup(h, key, c.clock.ms) {
@@ -605,10 +602,8 @@ pub fn decrby(c: &mut Ctx, args: &Args) {
 pub fn append(c: &mut Ctx, args: &Args) {
     let (key, add) = (args.get(1), args.get(2));
     let (mut g, h) = c.db.lock_key(key);
-    if g.admit(key.len() + add.len() + ENTRY_OVERHEAD, c.clock)
-        .is_err()
-    {
-        return oom(c.out);
+    if let Err(err) = g.admit(key.len() + add.len() + ENTRY_OVERHEAD, c.clock) {
+        return oom(c.out, err);
     }
     match g.lookup(h, key, c.clock.ms) {
         Some(i) => {

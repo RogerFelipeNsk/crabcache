@@ -57,6 +57,30 @@ pub struct Config {
     #[arg(long, env = "CRABCACHE_PORT", default_value_t = 6379)]
     pub port: u16,
 
+    /// TLS port (`0` disables TLS).
+    #[arg(long, env = "CRABCACHE_TLS_PORT", default_value_t = 0)]
+    pub tls_port: u16,
+
+    /// PEM certificate chain for TLS (required when `--tls-port > 0`).
+    #[arg(long, env = "CRABCACHE_TLS_CERT_FILE")]
+    pub tls_cert_file: Option<String>,
+
+    /// PEM private key for TLS (required when `--tls-port > 0`).
+    #[arg(long, env = "CRABCACHE_TLS_KEY_FILE")]
+    pub tls_key_file: Option<String>,
+
+    /// Optional PEM CA bundle for mutual TLS (requires a valid client certificate).
+    #[arg(long, env = "CRABCACHE_TLS_CA_CERT_FILE")]
+    pub tls_ca_cert_file: Option<String>,
+
+    /// HTTP observability port for `/metrics` and `/healthz` (`0` disables).
+    #[arg(long, env = "CRABCACHE_METRICS_PORT", default_value_t = 0)]
+    pub metrics_port: u16,
+
+    /// Address for the HTTP `/metrics` and `/healthz` listener.
+    #[arg(long, env = "CRABCACHE_METRICS_BIND", default_value = "127.0.0.1")]
+    pub metrics_bind: String,
+
     /// Worker threads (0 = number of CPUs).
     #[arg(long, env = "CRABCACHE_THREADS", default_value_t = 0)]
     pub threads: usize,
@@ -68,6 +92,10 @@ pub struct Config {
     /// Memory limit for stored data, e.g. 512mb or 4gb (0 = unlimited).
     #[arg(long, env = "CRABCACHE_MAXMEMORY", default_value = "0", value_parser = parse_mem_arg)]
     pub maxmemory: u64,
+
+    /// Physical process RSS limit, e.g. 512mb or 4gb (0 = unlimited).
+    #[arg(long, env = "CRABCACHE_MAXMEMORY_RSS", default_value = "0", value_parser = parse_mem_arg)]
+    pub maxmemory_rss: u64,
 
     /// noeviction | allkeys-lru | allkeys-lfu | allkeys-random
     #[arg(long, env = "CRABCACHE_MAXMEMORY_POLICY", default_value = "noeviction", value_parser = parse_policy_arg)]

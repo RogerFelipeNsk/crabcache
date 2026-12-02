@@ -4,18 +4,15 @@ use super::Ctx;
 use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
 use crate::store::object::{self, ZAddEffect, ZAddOpts};
-use crate::store::{ObjAccess, ShardGuard};
+use crate::store::{ObjAccess, OutOfMemory, ShardGuard};
 use crate::util::{eq_ic, parse_i64};
 
 fn wrong(c: &mut Ctx) {
     reply::wrong_type(c.out);
 }
 
-fn oom(c: &mut Ctx) {
-    reply::error(
-        c.out,
-        "OOM command not allowed when used memory > 'maxmemory'.",
-    );
+fn oom(c: &mut Ctx, err: OutOfMemory) {
+    reply::error(c.out, err.message());
 }
 
 fn access(g: &ShardGuard, c: &Ctx, create: bool) -> ObjAccess {
@@ -115,8 +112,8 @@ pub fn zadd(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
     let bytes = key.len() + items.iter().map(|(_, m)| m.len() + 48).sum::<usize>() + 64;
-    if g.admit(bytes, c.clock).is_err() {
-        return oom(c);
+    if let Err(err) = g.admit(bytes, c.clock) {
+        return oom(c, err);
     }
     let create = !opts.xx;
     let acc = access(&g, c, create);
@@ -329,8 +326,8 @@ pub fn zincrby(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let member = args.get(3);
     let (mut g, h) = c.db.lock_key(key);
-    if g.admit(key.len() + member.len() + 64, c.clock).is_err() {
-        return oom(c);
+    if let Err(err) = g.admit(key.len() + member.len() + 64, c.clock) {
+        return oom(c, err);
     }
     let acc = access(&g, c, true);
     let result = g.with_zset(h, key, acc, |obj| {

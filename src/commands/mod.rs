@@ -31,6 +31,7 @@ impl Shared {
             config.maxmemory_policy,
             config.maxmemory_samples,
         );
+        db.set_maxmemory_rss(config.maxmemory_rss);
         db.codec.set_enabled(config.compression);
         db.codec.set_algorithm(config.compression_algorithm);
         db.codec.set_min_idle_secs(config.compression_min_idle);

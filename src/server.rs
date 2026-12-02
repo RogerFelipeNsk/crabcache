@@ -16,9 +16,11 @@
 
 use crate::commands::{self, Session, Shared, Stats};
 use crate::config::Config;
+use crate::metrics_http;
 use crate::protocol::{Args, Parsed, Parser, reply};
 use crate::store::compress::TrainOutcome;
-use crate::store::{PackBudget, PackCursor};
+use crate::store::{PackBudget, PackCursor, Policy};
+use crate::tls;
 use bytes::{Buf, BytesMut};
 use std::future::Future;
 use std::io;
@@ -26,9 +28,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
+use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
 const READ_CHUNK: usize = 16 * 1024;
@@ -37,8 +40,9 @@ const READ_CHUNK: usize = 16 * 1024;
 const OUT_FLUSH: usize = 64 * 1024;
 /// Buffers that grew past this are released after use instead of being kept per idle connection.
 const SHRINK_ABOVE: usize = 256 * 1024;
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-type Handoff = (std::net::TcpStream, SocketAddr);
+type Handoff = (std::net::TcpStream, SocketAddr, bool);
 
 /// The acceptor's handle to one I/O thread.
 struct Worker {
@@ -59,20 +63,66 @@ fn pick_worker(loads: &[usize], total: usize, per_thread: usize) -> usize {
 }
 
 pub struct Server {
-    listener: TcpListener,
+    listener: Option<TcpListener>,
+    tls_listener: Option<TcpListener>,
+    tls_acceptor: Option<TlsAcceptor>,
+    metrics_listener: Option<TcpListener>,
     shared: Arc<Shared>,
 }
 
 impl Server {
     pub async fn bind(config: Config) -> io::Result<Self> {
+        let tls_acceptor = tls::build_tls_acceptor(&config).map_err(io::Error::other)?;
         let shared = Arc::new(Shared::new(config.clone()));
         shared.persist.load(&shared.db).map_err(io::Error::other)?;
-        let listener = TcpListener::bind((config.bind.as_str(), config.port)).await?;
-        Ok(Self { listener, shared })
+        let bind_tcp = config.port > 0 || config.tls_port == 0;
+        let listener = if bind_tcp {
+            Some(TcpListener::bind((config.bind.as_str(), config.port)).await?)
+        } else {
+            None
+        };
+        let tls_listener = if config.tls_port > 0 {
+            Some(TcpListener::bind((config.bind.as_str(), config.tls_port)).await?)
+        } else {
+            None
+        };
+        let metrics_listener = if config.metrics_port > 0 {
+            Some(TcpListener::bind((config.metrics_bind.as_str(), config.metrics_port)).await?)
+        } else {
+            None
+        };
+        Ok(Self {
+            listener,
+            tls_listener,
+            tls_acceptor,
+            metrics_listener,
+            shared,
+        })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
+        if let Some(l) = &self.listener {
+            l.local_addr()
+        } else if let Some(l) = &self.tls_listener {
+            l.local_addr()
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "no RESP listener bound",
+            ))
+        }
+    }
+
+    pub fn tcp_local_addr(&self) -> Option<io::Result<SocketAddr>> {
+        self.listener.as_ref().map(TcpListener::local_addr)
+    }
+
+    pub fn tls_local_addr(&self) -> Option<io::Result<SocketAddr>> {
+        self.tls_listener.as_ref().map(TcpListener::local_addr)
+    }
+
+    pub fn metrics_local_addr(&self) -> Option<io::Result<SocketAddr>> {
+        self.metrics_listener.as_ref().map(TcpListener::local_addr)
     }
 
     pub fn shared(&self) -> Arc<Shared> {
@@ -82,26 +132,41 @@ impl Server {
     /// Starts the I/O threads and serves until `shutdown` resolves. The caller's runtime only runs the
     /// acceptor and the background maintenance tasks.
     pub async fn run(self, shutdown: impl Future<Output = ()>) {
+        let Self {
+            listener,
+            tls_listener,
+            tls_acceptor,
+            metrics_listener,
+            shared,
+        } = self;
         let (stop_tx, stop_rx) = watch::channel(false);
         let mut workers = Vec::new();
         let mut threads = Vec::new();
-        for i in 0..self.shared.config.worker_threads() {
+        for i in 0..shared.config.worker_threads() {
             let (tx, rx) = mpsc::unbounded_channel::<Handoff>();
             let conns = Arc::new(AtomicUsize::new(0));
-            let (shared, stop, load) = (self.shared(), stop_rx.clone(), Arc::clone(&conns));
+            let (w_shared, stop, load, acceptor) = (
+                Arc::clone(&shared),
+                stop_rx.clone(),
+                Arc::clone(&conns),
+                tls_acceptor.clone(),
+            );
             let thread = std::thread::Builder::new()
                 .name(format!("crabcache-io-{i}"))
-                .spawn(move || io_thread(rx, shared, load, stop))
+                .spawn(move || io_thread(rx, w_shared, load, acceptor, stop))
                 .expect("spawn I/O thread");
             workers.push(Worker { tx, conns });
             threads.push(thread);
         }
-        let per_thread = self.shared.config.io_conns_per_thread;
+        let per_thread = shared.config.io_conns_per_thread;
 
-        let expire = tokio::spawn(expire_task(self.shared()));
-        let evict = tokio::spawn(evict_task(self.shared()));
-        let pack = tokio::spawn(pack_task(self.shared()));
-        let autosave_shared = self.shared();
+        let expire = tokio::spawn(expire_task(Arc::clone(&shared)));
+        let evict = tokio::spawn(evict_task(Arc::clone(&shared)));
+        let pack = tokio::spawn(pack_task(Arc::clone(&shared)));
+        let rss = tokio::spawn(rss_task(Arc::clone(&shared)));
+        let metrics =
+            metrics_listener.map(|l| tokio::spawn(metrics_http::serve(l, Arc::clone(&shared))));
+        let autosave_shared = Arc::clone(&shared);
         let autosave = tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
             loop {
@@ -117,48 +182,38 @@ impl Server {
         loop {
             tokio::select! {
                 _ = &mut shutdown => break,
-                _ = self.shared.persist.wake.notified() => {
-                    let shared = self.shared();
+                _ = shared.persist.wake.notified() => {
                     shared.persist.start_worker(Arc::clone(&shared));
                     if shared.persist.wants_shutdown()
                         && !shared.persist.worker_running()
                         && !shared.persist.bgsave_in_progress()
                     {
                         if shared.persist.shutdown_wants_save() {
-                            let shared = Arc::clone(&shared);
+                            let save_shared = Arc::clone(&shared);
                             let _ = tokio::task::spawn_blocking(move || {
-                                shared.persist.save(&shared.db)
+                                save_shared.persist.save(&save_shared.db)
                             })
                             .await;
                         }
                         break;
                     }
                 }
-                res = self.listener.accept() => match res {
-                    Ok((stream, addr)) => {
-                        if let Some(stream) = self.admit(stream).await {
-                            let loads: Vec<usize> = workers.iter().map(|w| w.conns.load(Relaxed)).collect();
-                            let total = self.shared.stats.connected_clients.load(Relaxed) as usize;
-                            let w = &workers[pick_worker(&loads, total, per_thread)];
-                            w.conns.fetch_add(1, Relaxed);
-                            if w.tx.send((stream, addr)).is_err() {
-                                w.conns.fetch_sub(1, Relaxed);
-                                self.shared.stats.connected_clients.fetch_sub(1, Relaxed);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        // Typically EMFILE: back off instead of dying.
-                        warn!(error = %e, "accept failed");
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
+                res = accept_opt(listener.as_ref()) => {
+                    dispatch_accept(&shared, &workers, per_thread, res, false).await;
+                }
+                res = accept_opt(tls_listener.as_ref()) => {
+                    dispatch_accept(&shared, &workers, per_thread, res, true).await;
                 }
             }
         }
         expire.abort();
         evict.abort();
         pack.abort();
+        rss.abort();
         autosave.abort();
+        if let Some(m) = metrics {
+            m.abort();
+        }
         let _ = stop_tx.send(true);
         drop(workers);
         let _ = tokio::task::spawn_blocking(move || {
@@ -168,27 +223,68 @@ impl Server {
         })
         .await;
     }
+}
 
-    /// Applies `maxclients` and detaches the socket from the acceptor's reactor for hand-off.
-    async fn admit(&self, mut stream: TcpStream) -> Option<std::net::TcpStream> {
-        let stats = &self.shared.stats;
-        stats.connections_received.fetch_add(1, Relaxed);
-        if stats.connected_clients.load(Relaxed) as usize >= self.shared.config.maxclients {
-            stats.rejected_connections.fetch_add(1, Relaxed);
+async fn accept_opt(listener: Option<&TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
+    match listener {
+        Some(l) => l.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn dispatch_accept(
+    shared: &Shared,
+    workers: &[Worker],
+    per_thread: usize,
+    res: io::Result<(TcpStream, SocketAddr)>,
+    is_tls: bool,
+) {
+    match res {
+        Ok((stream, addr)) => {
+            if let Some(stream) = admit_conn(shared, stream, is_tls).await {
+                let loads: Vec<usize> = workers.iter().map(|w| w.conns.load(Relaxed)).collect();
+                let total = shared.stats.connected_clients.load(Relaxed) as usize;
+                let w = &workers[pick_worker(&loads, total, per_thread)];
+                w.conns.fetch_add(1, Relaxed);
+                if w.tx.send((stream, addr, is_tls)).is_err() {
+                    w.conns.fetch_sub(1, Relaxed);
+                    shared.stats.connected_clients.fetch_sub(1, Relaxed);
+                }
+            }
+        }
+        Err(e) => {
+            // Typically EMFILE: back off instead of dying.
+            warn!(error = %e, "accept failed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+/// Applies `maxclients` and detaches the socket from the acceptor's reactor for hand-off.
+async fn admit_conn(
+    shared: &Shared,
+    mut stream: TcpStream,
+    is_tls: bool,
+) -> Option<std::net::TcpStream> {
+    let stats = &shared.stats;
+    stats.connections_received.fetch_add(1, Relaxed);
+    if stats.connected_clients.load(Relaxed) as usize >= shared.config.maxclients {
+        stats.rejected_connections.fetch_add(1, Relaxed);
+        if !is_tls {
             let _ = stream
                 .write_all(b"-ERR max number of clients reached\r\n")
                 .await;
-            return None;
         }
-        match stream.into_std() {
-            Ok(s) => {
-                stats.connected_clients.fetch_add(1, Relaxed);
-                Some(s)
-            }
-            Err(e) => {
-                warn!(error = %e, "could not detach accepted socket");
-                None
-            }
+        return None;
+    }
+    match stream.into_std() {
+        Ok(s) => {
+            stats.connected_clients.fetch_add(1, Relaxed);
+            Some(s)
+        }
+        Err(e) => {
+            warn!(error = %e, "could not detach accepted socket");
+            None
         }
     }
 }
@@ -209,6 +305,7 @@ fn io_thread(
     mut rx: mpsc::UnboundedReceiver<Handoff>,
     shared: Arc<Shared>,
     conns: Arc<AtomicUsize>,
+    tls_acceptor: Option<TlsAcceptor>,
     mut stop: watch::Receiver<bool>,
 ) {
     let rt = match tokio::runtime::Builder::new_current_thread()
@@ -226,8 +323,12 @@ fn io_thread(
             tokio::select! {
                 _ = stop.changed() => break,
                 msg = rx.recv() => {
-                    let Some((std_stream, addr)) = msg else { break };
-                    let (shared, conns) = (Arc::clone(&shared), Arc::clone(&conns));
+                    let Some((std_stream, addr, is_tls)) = msg else { break };
+                    let (shared, conns, acceptor) = (
+                        Arc::clone(&shared),
+                        Arc::clone(&conns),
+                        tls_acceptor.clone(),
+                    );
                     tokio::spawn(async move {
                         let _slot = ClientSlot(&shared.stats, &conns);
                         let stream = match TcpStream::from_std(std_stream) {
@@ -237,7 +338,29 @@ fn io_thread(
                                 return;
                             }
                         };
-                        if let Err(e) = serve(stream, &shared, addr).await {
+                        if let Err(e) = stream.set_nodelay(true) {
+                            debug!(%addr, error = %e, "set_nodelay failed");
+                            return;
+                        }
+                        let res = if is_tls {
+                            let Some(acceptor) = acceptor else {
+                                return;
+                            };
+                            match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                                Ok(Ok(tls_stream)) => serve(tls_stream, &shared, addr).await,
+                                Ok(Err(e)) => {
+                                    debug!(%addr, error = %e, "tls handshake failed");
+                                    return;
+                                }
+                                Err(_) => {
+                                    debug!(%addr, "tls handshake timed out");
+                                    return;
+                                }
+                            }
+                        } else {
+                            serve(stream, &shared, addr).await
+                        };
+                        if let Err(e) = res {
                             debug!(%addr, error = %e, "connection closed with error");
                         }
                     });
@@ -248,8 +371,11 @@ fn io_thread(
     // Dropping the runtime cancels the remaining connection tasks.
 }
 
-async fn serve(mut stream: TcpStream, shared: &Shared, addr: SocketAddr) -> io::Result<()> {
-    stream.set_nodelay(true)?;
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    shared: &Shared,
+    addr: SocketAddr,
+) -> io::Result<()> {
     let limits = shared.config.limits();
     let query_limit = shared.config.client_query_buffer_limit as usize;
     let mut session = Session::new(shared, addr.to_string());
@@ -358,6 +484,23 @@ async fn evict_task(shared: Arc<Shared>) {
     }
 }
 
+/// Refreshes cached process RSS every 200 ms when `--maxmemory-rss` is active, keeping the write
+/// path free of OS syscalls.
+async fn rss_task(shared: Arc<Shared>) {
+    let mut tick = tokio::time::interval(Duration::from_millis(200));
+    loop {
+        tick.tick().await;
+        let limit = shared.db.maxmemory_rss();
+        if limit == 0 {
+            continue;
+        }
+        let rss = shared.db.refresh_rss();
+        if rss > limit && shared.db.policy() != Policy::NoEviction {
+            shared.db.evict_notify.notify_one();
+        }
+    }
+}
+
 /// One background CPU job at a time. Missed ticks are skipped instead of replayed in a burst.
 async fn pack_task(shared: Arc<Shared>) {
     let mut cursor = PackCursor::default();
@@ -374,8 +517,10 @@ async fn pack_task(shared: Arc<Shared>) {
             .codec
             .under_pressure(shared.db.maintenance_clock_ms());
         // Memory pressure overrides skipping/deferred training to avoid starvation near maxmemory.
-        let memory_pressure = shared.db.maxmemory() != 0
-            && shared.db.used_memory() >= shared.db.maxmemory().saturating_mul(3) / 4;
+        let memory_pressure = (shared.db.maxmemory() != 0
+            && shared.db.used_memory() >= shared.db.maxmemory().saturating_mul(3) / 4)
+            || (shared.db.maxmemory_rss() != 0
+                && shared.db.cached_rss() >= shared.db.maxmemory_rss().saturating_mul(3) / 4);
         pressure_tick = !pressure_tick;
         if pressure && !memory_pressure && pressure_tick {
             shared
@@ -451,13 +596,21 @@ async fn pack_task(shared: Arc<Shared>) {
 }
 
 /// Logs the listening address and warns about unauthenticated public binds.
-pub fn log_startup(config: &Config, addr: SocketAddr) {
+pub fn log_startup(
+    config: &Config,
+    tcp_addr: Option<SocketAddr>,
+    tls_addr: Option<SocketAddr>,
+    metrics_addr: Option<SocketAddr>,
+) {
     info!(
         version = crate::VERSION,
-        %addr,
+        tcp_addr = ?tcp_addr,
+        tls_addr = ?tls_addr,
+        metrics_addr = ?metrics_addr,
         threads = config.worker_threads(),
         shards = config.shard_count(),
         maxmemory = config.maxmemory,
+        maxmemory_rss = config.maxmemory_rss,
         policy = config.maxmemory_policy.name(),
         compression = config.compression,
         compression_min_idle = config.compression_min_idle,
@@ -466,7 +619,10 @@ pub fn log_startup(config: &Config, addr: SocketAddr) {
         compression_time_budget_ms = config.compression_time_budget_ms,
         "crabcache ready"
     );
-    if !addr.ip().is_loopback() && config.requirepass.is_none() {
+    let public_tcp = tcp_addr.is_some_and(|a| !a.ip().is_loopback());
+    let public_tls_no_auth =
+        tls_addr.is_some_and(|a| !a.ip().is_loopback()) && config.tls_ca_cert_file.is_none();
+    if (public_tcp || public_tls_no_auth) && config.requirepass.is_none() {
         warn!(
             "listening on a non-loopback address without --requirepass; anyone who can reach this port can read and write data"
         );

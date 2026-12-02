@@ -56,9 +56,13 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        match server.local_addr() {
-            Ok(addr) => log_startup(&config, addr),
-            Err(e) => error!(error = %e, "could not read local address"),
+        let tcp_addr = server.tcp_local_addr().and_then(Result::ok);
+        let tls_addr = server.tls_local_addr().and_then(Result::ok);
+        let metrics_addr = server.metrics_local_addr().and_then(Result::ok);
+        if tcp_addr.is_none() && tls_addr.is_none() {
+            error!("no RESP listener bound");
+        } else {
+            log_startup(&config, tcp_addr, tls_addr, metrics_addr);
         }
         server.run(shutdown_signal()).await;
         info!("shutting down");

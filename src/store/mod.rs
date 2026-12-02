@@ -70,9 +70,21 @@ impl Policy {
     }
 }
 
-/// Write rejected because `maxmemory` is reached under `noeviction`.
-#[derive(Debug)]
-pub struct OutOfMemory;
+/// Write rejected because `maxmemory` or `maxmemory-rss` is reached under `noeviction`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutOfMemory {
+    MaxMemory,
+    MaxMemoryRss,
+}
+
+impl OutOfMemory {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::MaxMemory => "OOM command not allowed when used memory > 'maxmemory'.",
+            Self::MaxMemoryRss => "OOM command not allowed when used memory > 'maxmemory-rss'.",
+        }
+    }
+}
 
 /// Keeps each shard's mutex on its own cache line (128 bytes covers Apple silicon and x86 prefetch pairs).
 #[repr(align(128))]
@@ -84,6 +96,8 @@ pub struct Db {
     mask: u64,
     used: AtomicI64,
     maxmemory: AtomicU64,
+    maxmemory_rss: AtomicU64,
+    cached_rss: AtomicU64,
     policy: AtomicU8,
     samples: AtomicUsize,
     start: Instant,
@@ -136,6 +150,8 @@ impl Db {
             mask: (n - 1) as u64,
             used: AtomicI64::new(0),
             maxmemory: AtomicU64::new(maxmemory),
+            maxmemory_rss: AtomicU64::new(0),
+            cached_rss: AtomicU64::new(0),
             policy: AtomicU8::new(policy as u8),
             samples: AtomicUsize::new(samples),
             start: Instant::now(),
@@ -214,6 +230,28 @@ impl Db {
     pub fn set_maxmemory(&self, v: u64) {
         self.maxmemory.store(v, Relaxed);
         self.evict_notify.notify_one();
+    }
+
+    pub fn maxmemory_rss(&self) -> u64 {
+        self.maxmemory_rss.load(Relaxed)
+    }
+
+    pub fn cached_rss(&self) -> u64 {
+        self.cached_rss.load(Relaxed)
+    }
+
+    pub fn refresh_rss(&self) -> u64 {
+        let rss = crate::memory_os::resident_size();
+        self.cached_rss.store(rss, Relaxed);
+        rss
+    }
+
+    pub fn set_maxmemory_rss(&self, v: u64) {
+        self.maxmemory_rss.store(v, Relaxed);
+        if v > 0 {
+            self.refresh_rss();
+            self.evict_notify.notify_one();
+        }
     }
 
     pub fn policy(&self) -> Policy {
@@ -588,18 +626,20 @@ impl Db {
         more
     }
 
-    /// Evicts across shards until under `maxmemory` or `max_evictions` is reached.
+    /// Evicts across shards until under `maxmemory` and `maxmemory-rss` or `max_evictions` is reached.
     pub fn evict_cycle(&self, start_shard: &mut usize, max_evictions: usize) -> usize {
         let max = self.maxmemory();
+        let max_rss = self.maxmemory_rss();
         let policy = self.policy();
-        if max == 0 || policy == Policy::NoEviction {
+        if (max == 0 && max_rss == 0) || policy == Policy::NoEviction {
             return 0;
         }
         let clock = self.clock();
         let samples = self.samples();
         let mut evicted = 0;
         let mut empty_streak = 0;
-        while self.used_memory() > max
+        while ((max != 0 && self.used_memory() > max)
+            || (max_rss != 0 && self.cached_rss() > max_rss))
             && evicted < max_evictions
             && empty_streak < self.shard_count()
         {
@@ -611,6 +651,9 @@ impl Db {
                 empty_streak = 0;
             } else {
                 empty_streak += 1;
+            }
+            if max_rss != 0 && evicted > 0 && evicted % 64 == 0 {
+                self.refresh_rss();
             }
         }
         evicted
@@ -628,20 +671,25 @@ impl ShardGuard<'_> {
     /// Makes room for a write of about `incoming` bytes, evicting from this shard if needed.
     pub fn admit(&mut self, incoming: usize, clock: Clock) -> Result<(), OutOfMemory> {
         let max = self.db.maxmemory();
-        if max == 0 {
+        let max_rss = self.db.maxmemory_rss();
+        if max == 0 && max_rss == 0 {
             return Ok(());
         }
         let policy = self.db.policy();
         if policy == Policy::NoEviction {
-            return if self.effective_used() > max as i64 {
-                Err(OutOfMemory)
-            } else {
-                Ok(())
-            };
+            if max != 0 && self.effective_used() > max as i64 {
+                return Err(OutOfMemory::MaxMemory);
+            }
+            if max_rss != 0 && self.db.cached_rss() > max_rss {
+                return Err(OutOfMemory::MaxMemoryRss);
+            }
+            return Ok(());
         }
         let samples = self.db.samples();
         let mut evicted = 0;
-        while self.effective_used() + incoming as i64 > max as i64 {
+        while (max != 0 && self.effective_used() + incoming as i64 > max as i64)
+            || (max_rss != 0 && self.db.cached_rss() > max_rss)
+        {
             if evicted == 64 || !self.shard.evict_one(policy, samples, clock) {
                 // This shard alone cannot cover the overage; let the background evictor rebalance.
                 self.db.evict_notify.notify_one();
@@ -658,7 +706,12 @@ impl ShardGuard<'_> {
 
     pub fn wants_hot_promotion(&self, i: usize) -> bool {
         let budget = self.db.codec.hot_max_bytes();
-        if budget == 0 || !self.db.codec.enabled() || self.policy() != Policy::AllKeysLfu {
+        let max_rss = self.db.maxmemory_rss();
+        if budget == 0
+            || !self.db.codec.enabled()
+            || self.policy() != Policy::AllKeysLfu
+            || (max_rss != 0 && self.db.cached_rss() > max_rss)
+        {
             return false;
         }
         let limit = (budget / self.db.shard_count() as u64).min(usize::MAX as u64) as usize;

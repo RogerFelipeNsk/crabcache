@@ -3,18 +3,15 @@
 use super::Ctx;
 use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
-use crate::store::{ObjAccess, ShardGuard, object::FieldExpire};
+use crate::store::{ObjAccess, OutOfMemory, ShardGuard, object::FieldExpire};
 use crate::util::{eq_ic, parse_i64};
 
 fn wrong(c: &mut Ctx) {
     reply::wrong_type(c.out);
 }
 
-fn oom(c: &mut Ctx) {
-    reply::error(
-        c.out,
-        "OOM command not allowed when used memory > 'maxmemory'.",
-    );
+fn oom(c: &mut Ctx, err: OutOfMemory) {
+    reply::error(c.out, err.message());
 }
 
 fn access(g: &ShardGuard, c: &Ctx, create: bool) -> ObjAccess {
@@ -64,8 +61,8 @@ fn hset_generic(c: &mut Ctx, args: &Args, ok_reply: bool) {
     for i in 0..pairs {
         bytes += args.get(2 + 2 * i).len() + args.get(3 + 2 * i).len() + 48;
     }
-    if g.admit(bytes, c.clock).is_err() {
-        return oom(c);
+    if let Err(err) = g.admit(bytes, c.clock) {
+        return oom(c, err);
     }
     let acc = access(&g, c, true);
     let result = g.with_hash(h, key, acc, |obj| {
@@ -244,8 +241,8 @@ pub fn hincrby(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let field = args.get(2);
     let (mut g, h) = c.db.lock_key(key);
-    if g.admit(key.len() + field.len() + 32 + 64, c.clock).is_err() {
-        return oom(c);
+    if let Err(err) = g.admit(key.len() + field.len() + 32 + 64, c.clock) {
+        return oom(c, err);
     }
     let acc = access(&g, c, true);
     let result = g.with_hash(h, key, acc, |obj| {
