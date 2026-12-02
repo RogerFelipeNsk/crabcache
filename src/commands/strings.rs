@@ -45,6 +45,18 @@ pub(super) fn commit(c: &Ctx, op: WalOp) {
     c.shared.persist.note(op);
 }
 
+#[inline]
+fn note_mutation(c: &Ctx, mut g: ShardGuard<'_>, h: u64, key: &[u8]) {
+    if c.shared.persist.aof_enabled() {
+        let op = capture(c, &mut g, h, key);
+        drop(g);
+        commit(c, op);
+    } else {
+        drop(g);
+        c.shared.persist.note_change();
+    }
+}
+
 const MAX_STRING: usize = 512 * 1024 * 1024;
 
 pub(super) const CORRUPT: &str = "ERR stored value could not be decompressed";
@@ -376,9 +388,7 @@ pub fn set(c: &mut Ctx, args: &Args) {
         }
     }
     put(&mut g, h, e, keep_ttl, dl, c.clock);
-    let op = capture(c, &mut g, h, key);
-    drop(g);
-    commit(c, op);
+    note_mutation(c, g, h, key);
     if !get {
         reply::ok(c.out);
     }
@@ -401,9 +411,7 @@ pub fn setnx(c: &mut Ctx, args: &Args) {
         reply::int(c.out, 0);
     } else {
         store(&mut g, h, e, false, c.clock);
-        let op = capture(c, &mut g, h, key);
-        drop(g);
-        commit(c, op);
+        note_mutation(c, g, h, key);
         reply::int(c.out, 1);
     }
 }
@@ -422,9 +430,7 @@ fn setex_generic(c: &mut Ctx, args: &Args, unit: ExpireUnit, cmd: &str) {
         return oom(c.out, err);
     }
     put(&mut g, h, e, false, Some(dl), c.clock);
-    let op = capture(c, &mut g, h, key);
-    drop(g);
-    commit(c, op);
+    note_mutation(c, g, h, key);
     reply::ok(c.out);
 }
 

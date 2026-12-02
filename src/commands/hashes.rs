@@ -68,16 +68,21 @@ fn hset_generic(c: &mut Ctx, args: &Args, ok_reply: bool) {
         return oom(c, err);
     }
     let acc = access(&g, c, true);
+    let log_wal = c.shared.persist.aof_enabled();
     let result = g.with_hash(h, key, acc, |obj| {
         let mut added = 0i64;
-        let mut logged = Vec::new();
+        let mut logged = if log_wal {
+            Vec::with_capacity(pairs)
+        } else {
+            Vec::new()
+        };
         for i in 0..pairs {
             let field = args.get(2 + 2 * i);
             let value = args.get(3 + 2 * i);
             if obj.hset(field, value, c.clock.ms) {
                 added += 1;
             }
-            if let Some((value, expire_at)) = obj.field_record(field) {
+            if log_wal && let Some((value, expire_at)) = obj.field_record(field) {
                 logged.push((field.to_vec(), value, expire_at));
             }
         }
@@ -87,7 +92,11 @@ fn hset_generic(c: &mut Ctx, args: &Args, ok_reply: bool) {
     match result {
         Err(_) => wrong(c),
         Ok(Some((added, logged))) => {
-            note_fields(c, key, logged);
+            if log_wal {
+                note_fields(c, key, logged);
+            } else {
+                c.shared.persist.note_change();
+            }
             if ok_reply {
                 reply::ok(c.out);
             } else {

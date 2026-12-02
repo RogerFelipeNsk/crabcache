@@ -58,12 +58,15 @@ pub type FieldPair = (Vec<u8>, Vec<u8>);
 struct Field {
     value: Box<[u8]>,
     expire_at: u64,
+    order_idx: usize,
 }
 
 struct HashObj {
-    /// Insertion order, matching Redis listpack for the small hashes the tests use.
-    order: Vec<Box<[u8]>>,
+    /// Insertion order (`None` tombstones mark deleted fields for O(1) HDEL until compacted).
+    order: Vec<Option<Box<[u8]>>>,
     fields: HashMap<Box<[u8]>, Field>,
+    ttl_fields: usize,
+    dirty_order: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +131,8 @@ impl Object {
             body: Body::Hash(HashObj {
                 order: Vec::new(),
                 fields: HashMap::new(),
+                ttl_fields: 0,
+                dirty_order: 0,
             }),
         }
     }
@@ -203,40 +208,100 @@ impl Object {
         }
     }
 
+    fn remove_field_raw(&mut self, field: &[u8]) -> Option<Field> {
+        let existing = match &mut self.body {
+            Body::Hash(h) => {
+                let existing = h.fields.remove(field)?;
+                if existing.expire_at != 0 {
+                    h.ttl_fields = h.ttl_fields.saturating_sub(1);
+                }
+                if let Some(slot) = h.order.get_mut(existing.order_idx) {
+                    *slot = None;
+                    h.dirty_order += 1;
+                }
+                if h.dirty_order * 2 >= h.order.len() && h.order.len() > 64 {
+                    Self::compact_hash_order(h);
+                }
+                existing
+            }
+            Body::ZSet(_) => return None,
+        };
+        self.mem -= field_mem(field, &existing.value);
+        Some(existing)
+    }
+
+    fn compact_hash_order(h: &mut HashObj) {
+        if h.dirty_order == 0 {
+            return;
+        }
+        let mut write = 0usize;
+        for read in 0..h.order.len() {
+            if let Some(name) = h.order[read].take() {
+                if let Some(entry) = h.fields.get_mut(name.as_ref()) {
+                    entry.order_idx = write;
+                }
+                h.order[write] = Some(name);
+                write += 1;
+            }
+        }
+        h.order.truncate(write);
+        h.dirty_order = 0;
+    }
+
+    fn compact_order(&mut self) {
+        if let Body::Hash(h) = &mut self.body {
+            Self::compact_hash_order(h);
+        }
+    }
+
+    /// Expires a single targeted field in O(1) if its deadline has passed. Returns true if expired.
+    pub fn expire_single_field(&mut self, field: &[u8], now_ms: u64) -> bool {
+        if now_ms == 0 {
+            return false;
+        }
+        let expired = match &self.body {
+            Body::Hash(h) => {
+                h.ttl_fields != 0
+                    && h.fields
+                        .get(field)
+                        .is_some_and(|f| f.expire_at != 0 && f.expire_at <= now_ms)
+            }
+            Body::ZSet(_) => return false,
+        };
+        if expired {
+            self.remove_field_raw(field);
+        }
+        expired
+    }
+
     /// Drops fields whose deadline has passed. Returns true when the hash is now empty.
     pub fn purge_fields(&mut self, now_ms: u64) -> bool {
         let dead: Vec<Box<[u8]>> = match &self.body {
-            Body::Hash(h) => h
-                .fields
-                .iter()
-                .filter(|(_, f)| f.expire_at != 0 && f.expire_at <= now_ms)
-                .map(|(k, _)| k.clone())
-                .collect(),
+            Body::Hash(h) => {
+                if h.ttl_fields == 0 || now_ms == 0 {
+                    return h.fields.is_empty();
+                }
+                h.fields
+                    .iter()
+                    .filter(|(_, f)| f.expire_at != 0 && f.expire_at <= now_ms)
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            }
             Body::ZSet(_) => return false,
         };
         for name in dead {
-            let removed = match &mut self.body {
-                Body::Hash(h) => {
-                    let field = h.fields.remove(&name);
-                    h.order.retain(|n| n.as_ref() != name.as_ref());
-                    field
-                }
-                Body::ZSet(_) => None,
-            };
-            if let Some(field) = removed {
-                self.mem -= field_mem(&name, &field.value);
-            }
+            self.remove_field_raw(&name);
         }
         matches!(&self.body, Body::Hash(h) if h.fields.is_empty())
     }
 
     pub fn hget(&mut self, field: &[u8], now_ms: u64) -> Option<Vec<u8>> {
-        self.purge_fields(now_ms);
+        self.expire_single_field(field, now_ms);
         self.hash_mut().fields.get(field).map(|f| f.value.to_vec())
     }
 
     pub fn hset(&mut self, field: &[u8], value: &[u8], now_ms: u64) -> bool {
-        self.purge_fields(now_ms);
+        self.expire_single_field(field, now_ms);
         let old_len = match &self.body {
             Body::Hash(h) => h.fields.get(field).map(|existing| existing.value.len()),
             Body::ZSet(_) => unreachable!("hash operation on a sorted set"),
@@ -254,12 +319,14 @@ impl Object {
         let cost = field_mem(field, value) as isize;
         let owned: Box<[u8]> = field.into();
         if let Body::Hash(h) = &mut self.body {
-            h.order.push(owned.clone());
+            let order_idx = h.order.len();
+            h.order.push(Some(owned.clone()));
             h.fields.insert(
                 owned,
                 Field {
                     value: value.into(),
                     expire_at: 0,
+                    order_idx,
                 },
             );
         }
@@ -268,26 +335,14 @@ impl Object {
     }
 
     pub fn hdel(&mut self, field: &[u8], now_ms: u64) -> bool {
-        self.purge_fields(now_ms);
-        let removed = match &mut self.body {
-            Body::Hash(h) => {
-                let field_val = h.fields.remove(field);
-                if field_val.is_some() {
-                    h.order.retain(|n| n.as_ref() != field);
-                }
-                field_val
-            }
-            Body::ZSet(_) => None,
-        };
-        let Some(existing) = removed else {
+        if self.expire_single_field(field, now_ms) {
             return false;
-        };
-        self.mem -= field_mem(field, &existing.value);
-        true
+        }
+        self.remove_field_raw(field).is_some()
     }
 
     pub fn hexists(&mut self, field: &[u8], now_ms: u64) -> bool {
-        self.purge_fields(now_ms);
+        self.expire_single_field(field, now_ms);
         self.hash_mut().fields.contains_key(field)
     }
 
@@ -298,9 +353,11 @@ impl Object {
 
     pub fn hpairs(&mut self, now_ms: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
         self.purge_fields(now_ms);
+        self.compact_order();
         let h = self.hash_mut();
         h.order
             .iter()
+            .flatten()
             .filter_map(|name| {
                 h.fields
                     .get(name)
@@ -311,20 +368,28 @@ impl Object {
 
     pub fn hkeys(&mut self, now_ms: u64) -> Vec<Vec<u8>> {
         self.purge_fields(now_ms);
-        self.hash_mut().order.iter().map(|n| n.to_vec()).collect()
+        self.compact_order();
+        self.hash_mut()
+            .order
+            .iter()
+            .flatten()
+            .map(|n| n.to_vec())
+            .collect()
     }
 
     pub fn hvals(&mut self, now_ms: u64) -> Vec<Vec<u8>> {
         self.purge_fields(now_ms);
+        self.compact_order();
         let h = self.hash_mut();
         h.order
             .iter()
+            .flatten()
             .filter_map(|name| h.fields.get(name).map(|f| f.value.to_vec()))
             .collect()
     }
 
     pub fn hincrby(&mut self, field: &[u8], delta: i64, now_ms: u64) -> Result<i64, NumErr> {
-        self.purge_fields(now_ms);
+        self.expire_single_field(field, now_ms);
         let current = match self.hash_mut().fields.get(field) {
             Some(f) => crate::util::parse_i64(&f.value).ok_or(NumErr::NotInteger)?,
             None => 0,
@@ -343,6 +408,7 @@ impl Object {
         now_ms: u64,
     ) -> (u64, Vec<FieldPair>) {
         self.purge_fields(now_ms);
+        self.compact_order();
         let h = self.hash_mut();
         let start = cursor as usize;
         if start >= h.order.len() {
@@ -352,7 +418,10 @@ impl Object {
         let mut i = start;
         let mut seen = 0;
         while i < h.order.len() && seen < count {
-            let name = &h.order[i];
+            let Some(name) = h.order[i].as_ref() else {
+                i += 1;
+                continue;
+            };
             i += 1;
             seen += 1;
             if pattern.is_some_and(|p| !crate::util::glob_match(p, name, false)) {
@@ -368,9 +437,9 @@ impl Object {
 
     /// Per-field codes: `1` set, `0` condition failed, `2` deleted, `-2` missing.
     pub fn hexpire(&mut self, fields: &[&[u8]], spec: FieldExpire, now_ms: u64) -> Vec<i64> {
-        self.purge_fields(now_ms);
         let mut codes = Vec::with_capacity(fields.len());
         for field in fields {
+            self.expire_single_field(field, now_ms);
             let current = match &self.body {
                 Body::Hash(h) => h.fields.get(*field).map(|f| f.expire_at),
                 Body::ZSet(_) => None,
@@ -389,21 +458,14 @@ impl Object {
                 continue;
             }
             if spec.deadline == 0 || spec.deadline <= now_ms {
-                let removed = match &mut self.body {
-                    Body::Hash(h) => {
-                        let field_val = h.fields.remove(*field);
-                        h.order.retain(|n| n.as_ref() != *field);
-                        field_val
-                    }
-                    Body::ZSet(_) => None,
-                };
-                if let Some(existing) = removed {
-                    self.mem -= field_mem(field, &existing.value);
-                }
+                self.remove_field_raw(field);
                 codes.push(2);
             } else if let Body::Hash(h) = &mut self.body
                 && let Some(slot) = h.fields.get_mut(*field)
             {
+                if slot.expire_at == 0 {
+                    h.ttl_fields += 1;
+                }
                 slot.expire_at = spec.deadline;
                 codes.push(1);
             }
@@ -413,16 +475,17 @@ impl Object {
 
     /// Per-field milliseconds: `-2` missing, `-1` no expiry, otherwise time left.
     pub fn hpttl(&mut self, fields: &[&[u8]], now_ms: u64) -> Vec<i64> {
-        self.purge_fields(now_ms);
-        let h = self.hash_mut();
-        fields
-            .iter()
-            .map(|field| match h.fields.get(*field) {
+        let mut out = Vec::with_capacity(fields.len());
+        for field in fields {
+            self.expire_single_field(field, now_ms);
+            let ttl = match self.hash_mut().fields.get(*field) {
                 None => -2,
                 Some(f) if f.expire_at == 0 => -1,
                 Some(f) => (f.expire_at as i64 - now_ms as i64).max(0),
-            })
-            .collect()
+            };
+            out.push(ttl);
+        }
+        out
     }
 
     pub fn zadd_one(&mut self, opts: ZAddOpts, score: f64, member: &[u8]) -> ZAddEffect {
@@ -562,6 +625,7 @@ impl Object {
         };
         h.order
             .iter()
+            .flatten()
             .filter_map(|name| {
                 h.fields
                     .get(name)
@@ -584,7 +648,13 @@ impl Object {
     pub fn restore_field(&mut self, name: &[u8], value: &[u8], expire_at: u64) {
         self.hset(name, value, 0);
         if expire_at != 0 {
-            self.hash_mut().fields.get_mut(name).unwrap().expire_at = expire_at;
+            let h = self.hash_mut();
+            if let Some(slot) = h.fields.get_mut(name) {
+                if slot.expire_at == 0 {
+                    h.ttl_fields += 1;
+                }
+                slot.expire_at = expire_at;
+            }
         }
     }
 

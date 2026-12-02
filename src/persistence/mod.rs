@@ -112,6 +112,12 @@ impl Persist {
         }
     }
 
+    pub fn note_change(&self) {
+        if !self.loading.load(Relaxed) {
+            self.changes.fetch_add(1, Relaxed);
+        }
+    }
+
     pub fn save(&self, db: &Db) -> Result<(), String> {
         if self
             .busy
