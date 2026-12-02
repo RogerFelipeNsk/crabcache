@@ -5,7 +5,7 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-02
 
 ### Adicionado
 - **Prefix-Aware Engine (`src/store/prefix.rs`, `src/commands/prefix.rs`):**
@@ -14,6 +14,14 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   - Quotas multi-tenant isoladas (`PREFIX.CONFIG SET|GET|DEL`) com eviction restrita ao prefixo alvo ou rejeição `-OOM prefix '<P>' memory limit exceeded` em `noeviction`.
   - Observabilidade em tempo real com `PREFIX.INFO [prefix]`, `INFO prefixes` e séries Prometheus `crabcache_prefix_{keys,used_memory_bytes,hits_total,misses_total,evicted_total}` (top 32 prefixos) em `GET /metrics`.
   - Persistência de invalidações por prefixo em `.crab` v3 (com leitura retrocompatível v1/v2) e opcode `OP_PREFIX_DEL` no WAL.
+- **Proteção nativa contra Cache Stampede — Stale-While-Revalidate (`src/commands/swr.rs`):**
+  - Comandos `SW.SET key value SOFT <soft_ms> HARD <hard_ms> [LEASE <lease_ms>]` (padrão `lease_ms = 5000`) e `SW.GET key` retornando `[value_or_nil, "fresh"|"refresh"|"stale"|"miss"]`, com concessão atômica de exatamente 1 lease de refresh por janela sob o lock do shard e persistência no WAL (`OP_SW_SET`).
+  - Metadados *lazy* `SwrMeta` por shard (sem ampliar `Entry` de 16 bytes) com limpeza automática em `SET`, `DEL`, `EXPIRE`, `FLUSH*` e `PREFIX.DEL`.
+- **Tiered Storage RAM → CrabPack → NVMe/Disco (`src/store/spill.rs`):**
+  - Flags `--spill-dir`, `--spill-max-bytes` e `--spill-min-size` (desligado por padrão, zero impacto no hot path quando desativado).
+  - Spill append-only seguro em Rust com CRC-32C por registro preservando payload comprimido (`LZ4` / `Zstd` + `Packed`), TTL, geração de prefixo e contagem de referências no `DictRegistry` (`spilled_dict_usage`).
+  - Leitura transparente sob demanda em `GET`/`MGET`/`STRLEN`/`GETRANGE`/`GETDEL`/`GETEX`/`INCR`/`APPEND`/`SW.GET` e comandos de chave (`DEL`, `EXISTS`, `TOUCH`, `EXPIRE*`, `TTL*`, `PERSIST`, `TYPE`, `KEYS`, `SCAN`, `RANDOMKEY`, `RENAME`, `DBSIZE`, `FLUSH*`, `MEMORY USAGE`), com promoção automática quando há folga em RAM e compactação/remoção automática de segmentos mortos.
+  - Telemetria via `INFO tiered` e séries Prometheus `crabcache_tiered_{spilled_keys,spilled_bytes,disk_bytes,spill_writes_total,spill_reads_total,promotions_total}`.
 
 ## [0.7.0] - 2026-12-02
 

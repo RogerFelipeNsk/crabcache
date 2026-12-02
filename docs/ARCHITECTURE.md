@@ -148,11 +148,15 @@ muito quentes podem permanecer plain de propósito, e um dicionário aposentado 
   amostrando `maxmemory-samples` entradas aleatórias. O LFU usa o contador logarítmico com decaimento do Redis.
   Se um shard sozinho não cobrir o excesso (ou sob pressão de RSS), um evictor em background varre todos os shards.
 
-## Prefix-Aware Engine (`src/store/prefix.rs`)
+* **Prefix-Aware Engine (`src/store/prefix.rs`):**
+  * **Geração O(1) sem engordar `Entry`:** cada shard mantém um vetor paralelo preguiçoso (`entry_gen: Option<Chunked<u64>>`, alocado somente quando alguma geração > 0 é ativada) para Strings, e um campo `generation: u64` em `Object` (`Hash`/`ZSet`). `Entry` permanece em 16 bytes.
+  * **Invalidação instantânea (`PREFIX.DEL` / `PREFIX.BUMP`):** incrementa `PrefixState::generation`, zera `keys` e `used_memory_bytes` do prefixo sob `gen_lock` e registra `OP_PREFIX_DEL` no WAL (e gerações ativas no snapshot `.crab` v3). Leituras comparam `entry_gen < prefix_current_gen` e o sweep cooperativo em `expire_cycle` recupera a RAM em background sem pausar o servidor.
+  * **Quotas multi-tenant e observabilidade:** `PREFIX.CONFIG SET <prefix> maxmemory <bytes> [policy ...]` isola a pressão de memória por prefixo (`admit_prefix` / `evict_one_prefix`), sem afetar chaves de outros prefixos. `INFO prefixes`, `PREFIX.INFO` e o endpoint `/metrics` (`crabcache_prefix_*`, top 32 prefixos por memória) expõem as métricas em tempo real.
 
-* **Geração O(1) sem engordar `Entry`:** cada shard mantém um vetor paralelo preguiçoso (`entry_gen: Option<Chunked<u64>>`, alocado somente quando alguma geração > 0 é ativada) para Strings, e um campo `generation: u64` em `Object` (`Hash`/`ZSet`). `Entry` permanece em 16 bytes.
-* **Invalidação instantânea (`PREFIX.DEL` / `PREFIX.BUMP`):** incrementa `PrefixState::generation`, zera `keys` e `used_memory_bytes` do prefixo sob `gen_lock` e registra `OP_PREFIX_DEL` no WAL (e gerações ativas no snapshot `.crab` v3). Leituras comparam `entry_gen < prefix_current_gen` e o sweep cooperativo em `expire_cycle` recupera a RAM em background sem pausar o servidor.
-* **Quotas multi-tenant e observabilidade:** `PREFIX.CONFIG SET <prefix> maxmemory <bytes> [policy ...]` isola a pressão de memória por prefixo (`admit_prefix` / `evict_one_prefix`), sem afetar chaves de outros prefixos. `INFO prefixes`, `PREFIX.INFO` e o endpoint `/metrics` (`crabcache_prefix_*`, top 32 prefixos por memória) expõem as métricas em tempo real.
+## Stale-While-Revalidate e Tiered Storage (`src/commands/swr.rs`, `src/store/spill.rs`)
+
+* **Anti-stampede nativo (`SW.SET` / `SW.GET`):** metadados *lazy* por shard (`swr_meta: HashMap<Box<[u8]>, SwrMeta>`) mantêm `Entry` em 16 bytes e armazenam `soft_expire_at`, `lease_ms` e `refresh_lease_until`. Quando uma leitura ocorre entre `soft_expire_at` e `hard_expire_at`, a verificação e a concessão do lease ocorrem atomicamente sob o mutex do shard: exatamente 1 cliente recebe `[val, "refresh"]`, enquanto leitores concorrentes dentro do lease recebem `[val, "stale"]` sem bloqueio. `SET`, `DEL`, `EXPIRE`, `FLUSH*`, `PREFIX.DEL` e expiração limpam `SwrMeta`.
+* **Tiered Storage (RAM → CrabPack → Disco/NVMe):** com `--spill-dir`, `Shard::evict_one` transfere entradas `String` elegíveis (`stored.len() >= spill_min_size`) no seu formato armazenado (`Plain`, `LZ4` ou `Zstd` + `Packed`) para segmentos append-only com CRC-32C por registro (`spill-<seg>.dat`), mantendo em RAM apenas um índice leve `spilled: HashMap<Box<[u8]>, SpillLoc>`. Entradas comprimidas por dicionário em disco preservam a contagem de referências em `DictRegistry` (`spilled_dict_usage`) para que dicionários aposentados não sejam reclamados antes da hora. Leituras descomprimem/servem do disco transparentemente e promovem para RAM quando há folga; `FLUSHALL` remove todos os segmentos e `expire_cycle` compacta segmentos fragmentados / remove segmentos mortos.
 
 ## Testes de compatibilidade
 

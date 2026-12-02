@@ -17,7 +17,7 @@
 O CrabCache fala RESP2 e RESP3 e pode ser usado com `redis-cli`, `redis-benchmark`,
 `memtier_benchmark` e bibliotecas cliente do Redis, usando os [comandos suportados](#comandos-suportados).
 
-> **Status:** v0.7.0+ (Fase 3A). Projeto educacional. Suporta `String`, `Hash`, `ZSet`, transações (`MULTI`/`EXEC`/`DISCARD`), CrabPack v2 adaptativo (Zstd, LZ4 ou plain), Prefix-Aware Engine (`PREFIX.DEL`/`PREFIX.BUMP` O(1), quotas multi-tenant, `PREFIX.INFO`/`INFO prefixes`), persistência forkless opcional (`.crab` v3 + WAL), TLS/mTLS nativo (`rustls`), `/metrics` Prometheus + `/healthz` e guarda `--maxmemory-rss`. Ainda não é para produção.
+> **Status:** v0.8.0. Projeto educacional. Suporta `String`, `Hash`, `ZSet`, transações (`MULTI`/`EXEC`/`DISCARD`), CrabPack v2 adaptativo (Zstd, LZ4 ou plain), Prefix-Aware Engine (`PREFIX.DEL`/`PREFIX.BUMP` O(1), quotas multi-tenant, `PREFIX.INFO`/`INFO prefixes`), proteção contra *Cache Stampede* via Stale-While-Revalidate (`SW.SET`/`SW.GET`), Tiered Storage RAM → CrabPack → NVMe/Disco (`--spill-dir`, `INFO tiered`), persistência forkless opcional (`.crab` v3 + WAL), TLS/mTLS nativo (`rustls`), `/metrics` Prometheus + `/healthz` e guarda `--maxmemory-rss`. Ainda não é para produção.
 > A versão 0.1 está na tag [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1);
 > veja a errata no [CHANGELOG](CHANGELOG.md) e o guia de [migração](#migrando-da-01).
 
@@ -288,6 +288,9 @@ Toda opção pode vir da linha de comando ou de variável de ambiente (`crabcach
 | `--save` | `CRABCACHE_SAVE` | vazio | Regras `segundos mudanças` do auto-save; vazio desliga |
 | `--appendonly` | `CRABCACHE_APPENDONLY` | `false` | WAL de cada mutação; também carrega o snapshot no boot |
 | `--appendfsync` | `CRABCACHE_APPENDFSYNC` | `everysec` | `always`, `everysec` ou `no` |
+| `--spill-dir` | `CRABCACHE_SPILL_DIR` | vazio (desligado) | Diretório de segmentos append-only do Tiered Storage (RAM → Disco/NVMe) |
+| `--spill-max-bytes` | `CRABCACHE_SPILL_MAX_BYTES` | `0` (ilimitado) | Teto máximo de disco para spill segments |
+| `--spill-min-size` | `CRABCACHE_SPILL_MIN_SIZE` | `256` | Tamanho mínimo (em bytes armazenados) para fazer spill para disco |
 
 `maxmemory`, `maxmemory-rss`, `maxmemory-policy`, `maxmemory-samples`, `compression`, `compression-algorithm`,
 `compression-min-idle`, `compression-min-size`, `compression-min-ttl`, `compression-hot-maxmemory`,
@@ -311,6 +314,8 @@ crabcache --maxmemory 2gb --maxmemory-rss 3gb --maxmemory-policy allkeys-lfu --m
   (`NX`/`XX`/`GT`/`LT`), `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `TYPE`, `KEYS`, `SCAN` (`TYPE`),
   `RANDOMKEY`, `RENAME`, `RENAMENX`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`
 * **Prefix-Aware Engine:** `PREFIX.DEL`, `PREFIX.BUMP`, `PREFIX.CONFIG SET/GET/DEL`, `PREFIX.INFO`, `INFO prefixes`
+* **Stale-While-Revalidate (SWR):** `SW.SET` (`SOFT`/`HARD`/`LEASE`), `SW.GET` (`fresh`/`refresh`/`stale`/`miss`)
+* **Tiered Storage:** `--spill-dir`, `INFO tiered` e métricas `crabcache_tiered_*` em `/metrics`
 * **Persistência:** `SAVE`, `BGSAVE`, `LASTSAVE`, `BGREWRITEAOF`, `SHUTDOWN [SAVE|NOSAVE]`
 * **Conexão e servidor:** `PING`, `ECHO`, `SELECT 0`, `QUIT`, `RESET`, `AUTH`, `HELLO 2|3`, `CLIENT`,
   `COMMAND`, `CONFIG GET/SET/RESETSTAT`, `INFO`, `TIME`, `MEMORY USAGE`
