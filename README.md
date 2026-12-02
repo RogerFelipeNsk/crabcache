@@ -17,7 +17,7 @@
 O CrabCache fala RESP2 e RESP3 e pode ser usado com `redis-cli`, `redis-benchmark`,
 `memtier_benchmark` e bibliotecas cliente do Redis, usando os [comandos suportados](#comandos-suportados).
 
-> **Status:** v0.6.0. Projeto educacional. CrabPack v2 adaptativo (Zstd, LZ4 ou plain) e persistência forkless opcional (`.crab` + WAL). Só strings; ainda não é para produção.
+> **Status:** v0.7.0. Projeto educacional. Suporta `String`, `Hash`, `ZSet`, transações (`MULTI`/`EXEC`/`DISCARD`), CrabPack v2 adaptativo (Zstd, LZ4 ou plain), persistência forkless opcional (`.crab` + WAL), TLS/mTLS nativo (`rustls`), `/metrics` Prometheus + `/healthz` e guarda `--maxmemory-rss`. Ainda não é para produção.
 > A versão 0.1 está na tag [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1);
 > veja a errata no [CHANGELOG](CHANGELOG.md) e o guia de [migração](#migrando-da-01).
 
@@ -254,11 +254,18 @@ Toda opção pode vir da linha de comando ou de variável de ambiente (`crabcach
 | Flag | Variável | Padrão | |
 |---|---|---|---|
 | `--bind` | `CRABCACHE_BIND` | `127.0.0.1` | Use `0.0.0.0` só com `--requirepass` ou firewall |
-| `--port` | `CRABCACHE_PORT` | `6379` | |
+| `--port` | `CRABCACHE_PORT` | `6379` | Porta TCP RESP (`0` com `--tls-port > 0` roda só TLS) |
+| `--tls-port` | `CRABCACHE_TLS_PORT` | `0` (desligado) | Porta TLS nativa (`rustls`) |
+| `--tls-cert-file` | `CRABCACHE_TLS_CERT_FILE` | — | Cadeia PEM do certificado do servidor |
+| `--tls-key-file` | `CRABCACHE_TLS_KEY_FILE` | — | Chave privada PEM do servidor |
+| `--tls-ca-cert-file` | `CRABCACHE_TLS_CA_CERT_FILE` | — | CA PEM opcional para exigir mTLS |
+| `--metrics-port` | `CRABCACHE_METRICS_PORT` | `0` (desligado) | Porta HTTP para `/metrics` e `/healthz` |
+| `--metrics-bind` | `CRABCACHE_METRICS_BIND` | `127.0.0.1` | Endereço do listener HTTP de observabilidade |
 | `--threads` | `CRABCACHE_THREADS` | nº de CPUs | Threads de I/O |
 | `--io-conns-per-thread` | `CRABCACHE_IO_CONNS_PER_THREAD` | `32` | Conexões por thread antes de ativar outra; `0` = usar todas sempre |
 | `--shards` | `CRABCACHE_SHARDS` | 64 × threads | |
 | `--maxmemory` | `CRABCACHE_MAXMEMORY` | `0` (sem limite) | Limite dos dados contabilizados; não da RAM total. Ex.: `512mb`, `4gb` |
+| `--maxmemory-rss` | `CRABCACHE_MAXMEMORY_RSS` | `0` (sem limite) | Limite real de RSS físico do processo (`used_memory_rss`). Ex.: `512mb`, `2gb` |
 | `--maxmemory-policy` | `CRABCACHE_MAXMEMORY_POLICY` | `noeviction` | `allkeys-lru`, `allkeys-lfu`, `allkeys-random` |
 | `--maxmemory-samples` | `CRABCACHE_MAXMEMORY_SAMPLES` | `5` | |
 | `--requirepass` | `CRABCACHE_REQUIREPASS` | — | |
@@ -282,12 +289,12 @@ Toda opção pode vir da linha de comando ou de variável de ambiente (`crabcach
 | `--appendonly` | `CRABCACHE_APPENDONLY` | `false` | WAL de cada mutação; também carrega o snapshot no boot |
 | `--appendfsync` | `CRABCACHE_APPENDFSYNC` | `everysec` | `always`, `everysec` ou `no` |
 
-`maxmemory`, `maxmemory-policy`, `maxmemory-samples`, `compression`, `compression-algorithm`,
-`compression-min-idle`, `compression-min-size`, `compression-min-ttl`, `compression-hot-maxmemory`
-`compression-latency-target-us`, `dir`, `dbfilename`, `save`, `appendonly` e `appendfsync` também podem mudar em tempo de execução com `CONFIG SET`. Para usar como cache com limite de memória:
+`maxmemory`, `maxmemory-rss`, `maxmemory-policy`, `maxmemory-samples`, `compression`, `compression-algorithm`,
+`compression-min-idle`, `compression-min-size`, `compression-min-ttl`, `compression-hot-maxmemory`,
+`compression-latency-target-us`, `dir`, `dbfilename`, `save`, `appendonly` e `appendfsync` também podem mudar em tempo de execução com `CONFIG SET`. Para usar como cache com limite de memória e observabilidade:
 
 ```bash
-crabcache --maxmemory 2gb --maxmemory-policy allkeys-lfu
+crabcache --maxmemory 2gb --maxmemory-rss 3gb --maxmemory-policy allkeys-lfu --metrics-port 9121
 ```
 
 ## Comandos suportados
@@ -295,14 +302,19 @@ crabcache --maxmemory 2gb --maxmemory-policy allkeys-lfu
 * **Strings:** `GET`, `SET` (`NX`/`XX`/`GET`/`EX`/`PX`/`EXAT`/`PXAT`/`KEEPTTL`), `SETNX`, `SETEX`,
   `PSETEX`, `GETSET`, `GETDEL`, `GETEX`, `MGET`, `MSET`, `MSETNX`, `INCR`, `DECR`, `INCRBY`, `DECRBY`,
   `APPEND`, `STRLEN`, `GETRANGE`/`SUBSTR`
+* **Hashes:** `HSET`, `HMSET`, `HGET`, `HMGET`, `HDEL`, `HEXISTS`, `HLEN`, `HGETALL` (RESP2/RESP3),
+  `HKEYS`, `HVALS`, `HINCRBY`, `HSCAN`, `HEXPIRE` (`NX`/`XX`/`GT`/`LT`), `HPTTL`
+* **Sorted Sets:** `ZADD` (`NX`/`XX`/`GT`/`LT`/`CH`), `ZREM`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`,
+  `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREMRANGEBYSCORE`, `ZINCRBY`
+* **Transações:** `MULTI`, `EXEC`, `DISCARD` (incluindo `EXECABORT` e descarte em `RESET`/desconexão)
 * **Chaves:** `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `EXPIRE`/`PEXPIRE`/`EXPIREAT`/`PEXPIREAT`
-  (`NX`/`XX`/`GT`/`LT`), `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `TYPE`, `KEYS`, `SCAN`,
+  (`NX`/`XX`/`GT`/`LT`), `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `TYPE`, `KEYS`, `SCAN` (`TYPE`),
   `RANDOMKEY`, `RENAME`, `RENAMENX`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`
+* **Persistência:** `SAVE`, `BGSAVE`, `LASTSAVE`, `BGREWRITEAOF`, `SHUTDOWN [SAVE|NOSAVE]`
 * **Conexão e servidor:** `PING`, `ECHO`, `SELECT 0`, `QUIT`, `RESET`, `AUTH`, `HELLO 2|3`, `CLIENT`,
   `COMMAND`, `CONFIG GET/SET/RESETSTAT`, `INFO`, `TIME`, `MEMORY USAGE`
 
-Ainda não há listas, hashes, sets, sorted sets, transações (`MULTI`), pub/sub, Lua, persistência nem
-replicação.
+Ainda não há listas, sets, streams, `WATCH`, pub/sub, Lua, usuários ACL nem replicação.
 
 ## Como funciona
 

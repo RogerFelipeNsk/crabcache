@@ -5,7 +5,7 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-02
 
 ### Adicionado
 - Armazenamento multi-tipo no `Shard` (`String`, `Hash` e `ZSet`) mantendo `Entry` em 16 bytes e sem `unsafe` novo, com suporte completo a `TYPE`, `WRONGTYPE`, `MEMORY USAGE`, expiração, `SCAN ... TYPE`, `RENAME`, `FLUSHALL` (`used_memory == 0`) e eviction (`maxmemory`).
@@ -13,6 +13,9 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Comandos `ZSET` (`ZADD` com `NX`/`XX`/`GT`/`LT`/`CH`, `ZREM`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`, `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREMRANGEBYSCORE`, `ZINCRBY`) com desempate lexicográfico, `-inf`/`+inf` e rejeição de `NaN`.
 - Transações básicas `MULTI` / `EXEC` / `DISCARD` na sessão (com `EXECABORT` em erro de enfileiramento e descarte em `RESET`/desconexão).
 - Persistência `.crab` v2 (leitura retrocompatível de v1) e WAL estendidos (`HSET`, `HDEL`, `ZADD`, `ZREM`), incluindo pré-imagem forkless de `Hash` e `ZSet` durante `BGSAVE` e gravação no WAL de mutações dentro de `MULTI`/`EXEC`.
+- TLS e mTLS nativos com `rustls` + `tokio-rustls` (backend `ring`, zero OpenSSL, zero `unsafe`) via `--tls-port`, `--tls-cert-file`, `--tls-key-file` e `--tls-ca-cert-file`, com handshake na thread de I/O (timeout de 10 s) e suporte a modo TCP, só TLS (`--port 0 --tls-port > 0`) ou dual-stack.
+- Endpoint HTTP/1.1 mínimo (`--metrics-port`, `--metrics-bind`) expondo `GET /metrics` (formato Prometheus 0.0.4) e `GET /healthz` (`200 ok\n` ou `503` durante carregamento de persistência).
+- Guarda real de RSS (`--maxmemory-rss`, `CRABCACHE_MAXMEMORY_RSS`, `CONFIG GET|SET maxmemory-rss` e campos `maxmemory_rss`/`maxmemory_rss_human` em `INFO memory`) com `cached_rss` atualizado a cada 200 ms fora do hot path.
 
 ## [0.6.0] - 2026-12-01
 

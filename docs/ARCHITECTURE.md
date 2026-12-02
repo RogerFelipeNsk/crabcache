@@ -22,6 +22,16 @@ threads de I/O (1 por núcleo), cada uma com seu runtime tokio e seu kqueue/epol
   eventos. Uma conexão é lida, executada e respondida na mesma thread, sem despertares entre threads.
   No runtime multi-thread usado antes (com roubo de tarefas), a eficiência por núcleo caía 27% com 2
   threads e 55% com 4.
+* **TLS / mTLS nativo (`src/tls.rs`).** Quando `--tls-port > 0`, a validação dos PEMs ocorre antes de
+  abrir sockets e o acceptor usa `tokio-rustls` + `rustls` (provedor `ring`, sem OpenSSL e sem `unsafe`).
+  O listener aceita conexões TCP e/ou TLS em paralelo, respeita `--maxclients` e envia o socket para a
+  thread de I/O atribuída, onde o handshake TLS roda com timeout de 10 s antes do loop genérico
+  `serve<S: AsyncRead + AsyncWrite + Unpin>`. Com `--tls-ca-cert-file`, o servidor exige certificado
+  de cliente assinado por essa CA (mTLS).
+* **Observabilidade HTTP (`src/metrics_http.rs`).** Quando `--metrics-port > 0`, um listener HTTP/1.1
+  mínimo sobre `tokio::net::TcpListener` (sem frameworks HTTP externos, limite de 8 KiB e timeout de 5 s)
+  expõe `GET /healthz` (`200 ok\n`, ou `503` durante carregamento de snapshot/WAL) e `GET /metrics` no
+  formato Prometheus 0.0.4.
 * **Distribuição adaptativa.** A thread principal aceita conexões e entrega cada uma à thread ativa
   menos carregada. Só ficam ativas `ceil(conexões / io-conns-per-thread)` threads (padrão 32). Com carga
   leve, poucas threads bem ocupadas gastam menos CPU com despertares do que muitas threads ociosas.
@@ -127,12 +137,16 @@ muito quentes podem permanecer plain de propósito, e um dicionário aposentado 
 
 ## Limite de memória e eviction
 
-* A memória é estimada por entrada (`alocação + 36 bytes`), contada por shard e publicada num contador
-  global quando o lock do shard é liberado.
-* `noeviction` rejeita escritas com `-OOM` acima de `maxmemory`, como no Redis.
-* `allkeys-lru`, `allkeys-lfu` e `allkeys-random` removem do próprio shard do escritor, amostrando
-  `maxmemory-samples` entradas aleatórias. O LFU usa o contador logarítmico com decaimento do Redis.
-  Se um shard sozinho não cobrir o excesso, um evictor em background varre todos os shards.
+* A memória é estimada por entrada (`alocação + 36 bytes` para Strings; `OBJ_BASE + campo/membro` para
+  `Hash`/`ZSet`), contada por shard e publicada num contador global quando o lock do shard é liberado.
+* **Guarda `--maxmemory-rss`:** `Db` mantém `cached_rss: AtomicU64` atualizado a cada 200 ms em
+  background via `memory_os::resident_size()` (e sob demanda ao configurar `maxmemory-rss`), evitando
+  syscalls de OS no caminho quente de escrita.
+* `noeviction` rejeita escritas que alocam/crescem com `-OOM ... 'maxmemory'` ou `-OOM ... 'maxmemory-rss'`,
+  mantendo leituras, `DEL` e `FLUSH*` liberados.
+* `allkeys-lru`, `allkeys-lfu` e `allkeys-random` removem do próprio shard do escritor (limitado por rodada),
+  amostrando `maxmemory-samples` entradas aleatórias. O LFU usa o contador logarítmico com decaimento do Redis.
+  Se um shard sozinho não cobrir o excesso (ou sob pressão de RSS), um evictor em background varre todos os shards.
 
 ## Testes de compatibilidade
 
