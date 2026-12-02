@@ -17,7 +17,7 @@
 O CrabCache fala RESP2 e RESP3 e pode ser usado com `redis-cli`, `redis-benchmark`,
 `memtier_benchmark` e bibliotecas cliente do Redis, usando os [comandos suportados](#comandos-suportados).
 
-> **Status:** v0.7.0. Projeto educacional. Suporta `String`, `Hash`, `ZSet`, transações (`MULTI`/`EXEC`/`DISCARD`), CrabPack v2 adaptativo (Zstd, LZ4 ou plain), persistência forkless opcional (`.crab` + WAL), TLS/mTLS nativo (`rustls`), `/metrics` Prometheus + `/healthz` e guarda `--maxmemory-rss`. Ainda não é para produção.
+> **Status:** v0.7.0+ (Fase 3A). Projeto educacional. Suporta `String`, `Hash`, `ZSet`, transações (`MULTI`/`EXEC`/`DISCARD`), CrabPack v2 adaptativo (Zstd, LZ4 ou plain), Prefix-Aware Engine (`PREFIX.DEL`/`PREFIX.BUMP` O(1), quotas multi-tenant, `PREFIX.INFO`/`INFO prefixes`), persistência forkless opcional (`.crab` v3 + WAL), TLS/mTLS nativo (`rustls`), `/metrics` Prometheus + `/healthz` e guarda `--maxmemory-rss`. Ainda não é para produção.
 > A versão 0.1 está na tag [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1);
 > veja a errata no [CHANGELOG](CHANGELOG.md) e o guia de [migração](#migrando-da-01).
 
@@ -310,6 +310,7 @@ crabcache --maxmemory 2gb --maxmemory-rss 3gb --maxmemory-policy allkeys-lfu --m
 * **Chaves:** `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `EXPIRE`/`PEXPIRE`/`EXPIREAT`/`PEXPIREAT`
   (`NX`/`XX`/`GT`/`LT`), `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `TYPE`, `KEYS`, `SCAN` (`TYPE`),
   `RANDOMKEY`, `RENAME`, `RENAMENX`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`
+* **Prefix-Aware Engine:** `PREFIX.DEL`, `PREFIX.BUMP`, `PREFIX.CONFIG SET/GET/DEL`, `PREFIX.INFO`, `INFO prefixes`
 * **Persistência:** `SAVE`, `BGSAVE`, `LASTSAVE`, `BGREWRITEAOF`, `SHUTDOWN [SAVE|NOSAVE]`
 * **Conexão e servidor:** `PING`, `ECHO`, `SELECT 0`, `QUIT`, `RESET`, `AUTH`, `HELLO 2|3`, `CLIENT`,
   `COMMAND`, `CONFIG GET/SET/RESETSTAT`, `INFO`, `TIME`, `MEMORY USAGE`

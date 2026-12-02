@@ -5,6 +5,16 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Adicionado
+- **Prefix-Aware Engine (`src/store/prefix.rs`, `src/commands/prefix.rs`):**
+  - `PrefixRegistry` global por prefixo (`MAX_PREFIXES = 4096` com fallback `__other__`), mantendo `generation`, quotas (`maxmemory`, `policy`) e contadores atômicos lock-free (`keys`, `used_memory_bytes`, `hits`, `misses`, `evicted`, `invalidations`).
+  - Invalidação O(1) via `PREFIX.DEL <prefix>` / alias `PREFIX.BUMP <prefix>` usando vetor paralelo lazy `Shard::entry_gen: Option<Chunked<u64>>` (mantendo `Entry` em 16 bytes e zero `unsafe` novo) e `Object::generation`, com limpeza preguiçosa em leituras/consultas e recuperação gradual de RAM em background no `expire_cycle`.
+  - Quotas multi-tenant isoladas (`PREFIX.CONFIG SET|GET|DEL`) com eviction restrita ao prefixo alvo ou rejeição `-OOM prefix '<P>' memory limit exceeded` em `noeviction`.
+  - Observabilidade em tempo real com `PREFIX.INFO [prefix]`, `INFO prefixes` e séries Prometheus `crabcache_prefix_{keys,used_memory_bytes,hits_total,misses_total,evicted_total}` (top 32 prefixos) em `GET /metrics`.
+  - Persistência de invalidações por prefixo em `.crab` v3 (com leitura retrocompatível v1/v2) e opcode `OP_PREFIX_DEL` no WAL.
+
 ## [0.7.0] - 2026-12-02
 
 ### Adicionado

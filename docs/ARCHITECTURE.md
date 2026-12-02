@@ -148,6 +148,12 @@ muito quentes podem permanecer plain de propósito, e um dicionário aposentado 
   amostrando `maxmemory-samples` entradas aleatórias. O LFU usa o contador logarítmico com decaimento do Redis.
   Se um shard sozinho não cobrir o excesso (ou sob pressão de RSS), um evictor em background varre todos os shards.
 
+## Prefix-Aware Engine (`src/store/prefix.rs`)
+
+* **Geração O(1) sem engordar `Entry`:** cada shard mantém um vetor paralelo preguiçoso (`entry_gen: Option<Chunked<u64>>`, alocado somente quando alguma geração > 0 é ativada) para Strings, e um campo `generation: u64` em `Object` (`Hash`/`ZSet`). `Entry` permanece em 16 bytes.
+* **Invalidação instantânea (`PREFIX.DEL` / `PREFIX.BUMP`):** incrementa `PrefixState::generation`, zera `keys` e `used_memory_bytes` do prefixo sob `gen_lock` e registra `OP_PREFIX_DEL` no WAL (e gerações ativas no snapshot `.crab` v3). Leituras comparam `entry_gen < prefix_current_gen` e o sweep cooperativo em `expire_cycle` recupera a RAM em background sem pausar o servidor.
+* **Quotas multi-tenant e observabilidade:** `PREFIX.CONFIG SET <prefix> maxmemory <bytes> [policy ...]` isola a pressão de memória por prefixo (`admit_prefix` / `evict_one_prefix`), sem afetar chaves de outros prefixos. `INFO prefixes`, `PREFIX.INFO` e o endpoint `/metrics` (`crabcache_prefix_*`, top 32 prefixos por memória) expõem as métricas em tempo real.
+
 ## Testes de compatibilidade
 
 `tests/differential.rs` envia sequências aleatórias de comandos (válidos, inválidos, com overflow,
