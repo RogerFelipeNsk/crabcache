@@ -428,7 +428,7 @@ pub fn render_prometheus(shared: &Shared) -> String {
         tiered.promotions,
     );
 
-    let prefixes = shared.db.prefixes.snapshots();
+    let prefixes = shared.db.prefix_snapshots();
     let top = &prefixes[..prefixes.len().min(32)];
     if !top.is_empty() {
         let labels: Vec<String> = top.iter().map(|p| escape_prom_label(&p.name)).collect();

@@ -13,7 +13,7 @@ pub use compress::Codec;
 pub use entry::Entry;
 pub use object::ObjKind;
 pub use object::Object;
-pub use prefix::{PrefixRegistry, PrefixSnapshot};
+pub use prefix::{MAX_PREFIXES, OTHER_BUCKET, PrefixRegistry, PrefixSnapshot};
 pub use shard::{
     Held, ObjAccess, PackCandidate, PackStats, Shard, ShardStats, SnapEntry, SnapKind, SwrMeta,
     SwrState,
@@ -640,9 +640,106 @@ impl Db {
         for i in 0..self.shard_count() {
             self.lock(i).clear();
         }
+        self.prefixes.reset_live_counts();
         if let Some(spill) = &self.spill {
             spill.truncate_all();
         }
+    }
+
+    /// Configures a prefix quota and synchronizes existing shard counters for that prefix.
+    pub fn set_prefix_quota(&self, prefix: &[u8], limit: u64, policy: Option<Policy>) {
+        let state = self.prefixes.set_quota(prefix, limit, policy);
+        let mut total_keys = 0u64;
+        let mut total_bytes = 0u64;
+        for i in 0..self.shard_count() {
+            let (k, b) = self.lock(i).sync_quota_prefix(prefix, Arc::clone(&state));
+            total_keys += k;
+            total_bytes += b;
+        }
+        state.keys.store(total_keys, Relaxed);
+        state.used_memory_bytes.store(total_bytes, Relaxed);
+    }
+
+    /// Aggregates per-prefix stats across all shards on demand (cold path for INFO / `/metrics`).
+    pub fn prefix_snapshots(&self) -> Vec<PrefixSnapshot> {
+        let mut agg: std::collections::HashMap<Box<[u8]>, PrefixSnapshot, RandomState> =
+            std::collections::HashMap::with_hasher(self.hasher.clone());
+        for snap in self.prefixes.meta_snapshots() {
+            agg.insert(snap.name.clone().into_boxed_slice(), snap);
+        }
+        for i in 0..self.shard_count() {
+            let g = self.lock(i);
+            for (name, st) in g.prefix_stats() {
+                let target_key: &[u8] =
+                    if agg.contains_key(name.as_ref()) || agg.len() < MAX_PREFIXES {
+                        name.as_ref()
+                    } else {
+                        OTHER_BUCKET
+                    };
+                let entry = agg
+                    .entry(target_key.into())
+                    .or_insert_with(|| PrefixSnapshot {
+                        name: target_key.to_vec(),
+                        keys: 0,
+                        used_memory_bytes: 0,
+                        hits: 0,
+                        misses: 0,
+                        evicted: 0,
+                        invalidations: 0,
+                        generation: 0,
+                        maxmemory: 0,
+                        policy: Policy::AllKeysLru,
+                    });
+                entry.hits += st.hits;
+                entry.misses += st.misses;
+                entry.evicted += st.evicted;
+                if st.generation >= entry.generation {
+                    entry.keys += st.keys;
+                    entry.used_memory_bytes += st.used_memory_bytes;
+                }
+            }
+        }
+        let mut list: Vec<PrefixSnapshot> = agg.into_values().collect();
+        list.sort_by(|a, b| {
+            b.used_memory_bytes
+                .cmp(&a.used_memory_bytes)
+                .then_with(|| b.keys.cmp(&a.keys))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        list
+    }
+
+    /// Aggregates stats for a single `prefix` across shards.
+    pub fn prefix_snapshot(&self, prefix: &[u8]) -> PrefixSnapshot {
+        let mut snap = self
+            .prefixes
+            .get(prefix)
+            .map(|s| s.meta_snapshot())
+            .unwrap_or_else(|| PrefixSnapshot {
+                name: prefix.to_vec(),
+                keys: 0,
+                used_memory_bytes: 0,
+                hits: 0,
+                misses: 0,
+                evicted: 0,
+                invalidations: 0,
+                generation: 0,
+                maxmemory: 0,
+                policy: Policy::AllKeysLru,
+            });
+        for i in 0..self.shard_count() {
+            let g = self.lock(i);
+            if let Some(st) = g.prefix_stats().get(prefix) {
+                snap.hits += st.hits;
+                snap.misses += st.misses;
+                snap.evicted += st.evicted;
+                if st.generation >= snap.generation {
+                    snap.keys += st.keys;
+                    snap.used_memory_bytes += st.used_memory_bytes;
+                }
+            }
+        }
+        snap
     }
 
     /// Arms every shard. The caller keeps one sender; dropping it (and these clones) ends the snapshot.

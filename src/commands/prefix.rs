@@ -92,7 +92,7 @@ pub fn config(c: &mut Ctx, args: &Args) {
         else {
             return reply::syntax_error(c.out);
         };
-        c.db.prefixes.set_quota(prefix, limit, policy);
+        c.db.set_prefix_quota(prefix, limit, policy);
         return reply::ok(c.out);
     }
 
@@ -109,23 +109,7 @@ pub fn info(c: &mut Ctx, args: &Args) {
     }
     let mut s = String::new();
     if args.len() == 2 {
-        let prefix = args.get(1);
-        let snap =
-            c.db.prefixes
-                .get(prefix)
-                .map(|st| st.snapshot())
-                .unwrap_or_else(|| PrefixSnapshot {
-                    name: prefix.to_vec(),
-                    keys: 0,
-                    used_memory_bytes: 0,
-                    hits: 0,
-                    misses: 0,
-                    evicted: 0,
-                    invalidations: 0,
-                    generation: 0,
-                    maxmemory: 0,
-                    policy: Policy::AllKeysLru,
-                });
+        let snap = c.db.prefix_snapshot(args.get(1));
         s.push_str("# Prefixes\r\n");
         write_prefix_line(&mut s, 0, &snap);
     } else {
@@ -136,7 +120,7 @@ pub fn info(c: &mut Ctx, args: &Args) {
 
 pub(crate) fn format_prefixes_section(c: &Ctx, out: &mut String) {
     out.push_str("# Prefixes\r\n");
-    let snaps = c.db.prefixes.snapshots();
+    let snaps = c.db.prefix_snapshots();
     for (idx, snap) in snaps.iter().take(INFO_MAX_PREFIXES).enumerate() {
         write_prefix_line(out, idx, snap);
     }

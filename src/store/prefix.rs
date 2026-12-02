@@ -1,4 +1,9 @@
-//! Global per-prefix metadata: O(1) invalidation generations, multi-tenant quotas, and stats.
+//! Global per-prefix metadata and sharded counter definitions.
+//!
+//! Hot-path counters (`keys`, `used_memory_bytes`, `hits`, `misses`, `evicted`) live inside each
+//! `Shard` (`ShardPrefixEntry`) so concurrent I/O threads never contend on shared cache lines.
+//! Global `PrefixRegistry` holds only control-plane metadata (`generation`, `invalidations`,
+//! `maxmemory`, `policy`, and active quota byte totals).
 
 use super::Policy;
 use ahash::RandomState;
@@ -14,7 +19,7 @@ use std::sync::atomic::{
 pub const MAX_PREFIXES: usize = 4096;
 /// Safety ceiling including explicitly configured or invalidated prefixes.
 const EXPLICIT_CAP: usize = MAX_PREFIXES + 1024;
-const OTHER_BUCKET: &[u8] = b"__other__";
+pub const OTHER_BUCKET: &[u8] = b"__other__";
 
 fn sub_sat(atom: &AtomicU64, delta: u64) {
     let mut cur = atom.load(Relaxed);
@@ -25,6 +30,19 @@ fn sub_sat(atom: &AtomicU64, delta: u64) {
             Err(actual) => cur = actual,
         }
     }
+}
+
+/// Shard-local prefix counters (protected by the shard's own mutex; zero cross-thread atomics).
+#[derive(Default, Clone)]
+pub struct ShardPrefixEntry {
+    pub keys: u64,
+    pub used_memory_bytes: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub evicted: u64,
+    pub generation: u64,
+    pub checked_epoch: u64,
+    pub global: Option<Arc<PrefixState>>,
 }
 
 pub struct PrefixState {
@@ -68,6 +86,11 @@ impl PrefixState {
 
     pub fn is_other(&self) -> bool {
         self.name.as_ref() == OTHER_BUCKET
+    }
+
+    pub fn reset_counts(&self) {
+        self.keys.store(0, Relaxed);
+        self.used_memory_bytes.store(0, Relaxed);
     }
 
     pub fn on_add(&self, gen_id: u64, mem: usize, any_invalidated: bool) {
@@ -141,14 +164,14 @@ impl PrefixState {
         }
     }
 
-    pub fn snapshot(&self) -> PrefixSnapshot {
+    pub fn meta_snapshot(&self) -> PrefixSnapshot {
         PrefixSnapshot {
             name: self.name.to_vec(),
-            keys: self.keys.load(Relaxed),
-            used_memory_bytes: self.used_memory_bytes.load(Relaxed),
-            hits: self.hits.load(Relaxed),
-            misses: self.misses.load(Relaxed),
-            evicted: self.evicted.load(Relaxed),
+            keys: 0,
+            used_memory_bytes: 0,
+            hits: 0,
+            misses: 0,
+            evicted: 0,
             invalidations: self.invalidations.load(Relaxed),
             generation: self.generation.load(Acquire),
             maxmemory: self.maxmemory.load(Relaxed),
@@ -176,6 +199,7 @@ pub struct PrefixRegistry {
     other: Arc<PrefixState>,
     any_invalidated: AtomicBool,
     any_quota: AtomicBool,
+    epoch: AtomicU64,
 }
 
 impl Default for PrefixRegistry {
@@ -191,38 +215,36 @@ impl PrefixRegistry {
             other: Arc::new(PrefixState::new(OTHER_BUCKET)),
             any_invalidated: AtomicBool::new(false),
             any_quota: AtomicBool::new(false),
+            epoch: AtomicU64::new(0),
         }
     }
 
+    #[inline]
     pub fn any_invalidated(&self) -> bool {
         self.any_invalidated.load(Acquire)
     }
 
+    #[inline]
     pub fn any_quota(&self) -> bool {
         self.any_quota.load(Acquire)
     }
 
+    #[inline]
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Acquire)
+    }
+
     pub fn get(&self, prefix: &[u8]) -> Option<Arc<PrefixState>> {
+        if prefix == OTHER_BUCKET {
+            return Some(Arc::clone(&self.other));
+        }
         self.map.read().get(prefix).cloned()
     }
 
-    pub fn get_or_create(&self, prefix: &[u8]) -> Arc<PrefixState> {
-        if let Some(state) = self.map.read().get(prefix) {
-            return Arc::clone(state);
-        }
-        let mut map = self.map.write();
-        if let Some(state) = map.get(prefix) {
-            return Arc::clone(state);
-        }
-        if map.len() >= MAX_PREFIXES {
+    pub fn get_or_create_explicit(&self, prefix: &[u8]) -> Arc<PrefixState> {
+        if prefix == OTHER_BUCKET {
             return Arc::clone(&self.other);
         }
-        let state = Arc::new(PrefixState::new(prefix));
-        map.insert(prefix.into(), Arc::clone(&state));
-        state
-    }
-
-    pub fn get_or_create_explicit(&self, prefix: &[u8]) -> Arc<PrefixState> {
         if let Some(state) = self.map.read().get(prefix) {
             return Arc::clone(state);
         }
@@ -240,10 +262,17 @@ impl PrefixRegistry {
 
     pub fn bump_generation(&self, prefix: &[u8]) -> u64 {
         let state = self.get_or_create_explicit(prefix);
-        state.bump_generation(&self.any_invalidated)
+        let gen_id = state.bump_generation(&self.any_invalidated);
+        self.epoch.fetch_add(1, AcqRel);
+        gen_id
     }
 
-    pub fn set_quota(&self, prefix: &[u8], maxmemory: u64, policy: Option<Policy>) {
+    pub fn set_quota(
+        &self,
+        prefix: &[u8],
+        maxmemory: u64,
+        policy: Option<Policy>,
+    ) -> Arc<PrefixState> {
         let state = self.get_or_create_explicit(prefix);
         state.maxmemory.store(maxmemory, Relaxed);
         if let Some(p) = policy {
@@ -254,14 +283,26 @@ impl PrefixRegistry {
         } else {
             self.recompute_any_quota();
         }
+        self.epoch.fetch_add(1, AcqRel);
+        state
     }
 
     pub fn clear_quota(&self, prefix: &[u8]) {
         if let Some(state) = self.get(prefix) {
             state.maxmemory.store(0, Relaxed);
             state.policy.store(Policy::AllKeysLru as u8, Relaxed);
+            state.reset_counts();
             self.recompute_any_quota();
+            self.epoch.fetch_add(1, AcqRel);
         }
+    }
+
+    pub fn reset_live_counts(&self) {
+        let map = self.map.read();
+        for s in map.values() {
+            s.reset_counts();
+        }
+        self.other.reset_counts();
     }
 
     fn recompute_any_quota(&self) {
@@ -290,6 +331,9 @@ impl PrefixRegistry {
     }
 
     pub fn restore_generations(&self, gens: &[(Vec<u8>, u64)]) {
+        if gens.is_empty() {
+            return;
+        }
         for (name, gen_id) in gens {
             if name.as_slice() == OTHER_BUCKET {
                 self.other
@@ -299,28 +343,16 @@ impl PrefixRegistry {
                 state.restore_generation(*gen_id, &self.any_invalidated);
             }
         }
+        self.epoch.fetch_add(1, AcqRel);
     }
 
-    pub fn snapshots(&self) -> Vec<PrefixSnapshot> {
+    pub fn meta_snapshots(&self) -> Vec<PrefixSnapshot> {
         let map = self.map.read();
-        let mut list: Vec<PrefixSnapshot> = map.values().map(|s| s.snapshot()).collect();
-        let other = self.other.snapshot();
-        if other.keys > 0
-            || other.used_memory_bytes > 0
-            || other.hits > 0
-            || other.misses > 0
-            || other.evicted > 0
-            || other.invalidations > 0
-            || other.generation > 0
-        {
+        let mut list: Vec<PrefixSnapshot> = map.values().map(|s| s.meta_snapshot()).collect();
+        let other = self.other.meta_snapshot();
+        if other.invalidations > 0 || other.generation > 0 || other.maxmemory > 0 {
             list.push(other);
         }
-        list.sort_by(|a, b| {
-            b.used_memory_bytes
-                .cmp(&a.used_memory_bytes)
-                .then_with(|| b.keys.cmp(&a.keys))
-                .then_with(|| a.name.cmp(&b.name))
-        });
         list
     }
 }
