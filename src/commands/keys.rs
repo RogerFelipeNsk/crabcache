@@ -15,6 +15,11 @@ pub fn del(c: &mut Ctx, args: &Args) {
             drop(g);
             c.shared.persist.note(WalOp::Del { key: key.to_vec() });
             n += 1;
+        } else if g.lookup_spilled(key, c.clock.ms) {
+            g.remove_spilled(key);
+            drop(g);
+            c.shared.persist.note(WalOp::Del { key: key.to_vec() });
+            n += 1;
         } else if g.lookup_object(h, key, c.clock.ms).is_some() {
             g.discard_object(h, key);
             drop(g);
@@ -33,6 +38,12 @@ fn count_existing(c: &mut Ctx, args: &Args, touch: bool) {
             if touch {
                 let p = g.policy();
                 g.touch(i, p, c.clock);
+            }
+            n += 1;
+        } else if g.lookup_spilled(key, c.clock.ms) {
+            if touch {
+                let p = g.policy();
+                g.touch_spilled(key, p, c.clock);
             }
             n += 1;
         } else if let Some(i) = g.lookup_object(h, key, c.clock.ms) {
@@ -100,18 +111,25 @@ fn expire_generic(c: &mut Ctx, args: &Args, millis: bool, absolute: bool, cmd: &
 
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
+    enum Target {
+        Str(usize),
+        Spilled,
+        Obj(usize),
+    }
     let live = if let Some(i) = g.lookup(h, key, c.clock.ms) {
-        Some((true, i))
+        Some(Target::Str(i))
+    } else if g.lookup_spilled(key, c.clock.ms) {
+        Some(Target::Spilled)
     } else {
-        g.lookup_object(h, key, c.clock.ms).map(|i| (false, i))
+        g.lookup_object(h, key, c.clock.ms).map(Target::Obj)
     };
-    let Some((is_string, i)) = live else {
+    let Some(target) = live else {
         return reply::int(c.out, 0);
     };
-    let current = if is_string {
-        g.entry(i).expire_at()
-    } else {
-        g.object_expire_at(i)
+    let current = match target {
+        Target::Str(i) => g.entry(i).expire_at(),
+        Target::Spilled => g.spilled_loc(key).map_or(0, |l| l.expire_at),
+        Target::Obj(i) => g.object_expire_at(i),
     };
     let has_ttl = current != 0;
     let blocked = (nx && has_ttl)
@@ -122,18 +140,30 @@ fn expire_generic(c: &mut Ctx, args: &Args, millis: bool, absolute: bool, cmd: &
         return reply::int(c.out, 0);
     }
     if when <= now {
-        if is_string {
-            g.remove_at(i, h);
-        } else {
-            g.discard_object(h, key);
+        match target {
+            Target::Str(i) => {
+                g.remove_at(i, h);
+            }
+            Target::Spilled => {
+                g.remove_spilled(key);
+            }
+            Target::Obj(_) => {
+                g.discard_object(h, key);
+            }
         }
         drop(g);
         c.shared.persist.note(WalOp::Del { key: key.to_vec() });
     } else {
-        if is_string {
-            g.set_expire(i, h, when as u64);
-        } else {
-            g.set_object_expire(i, h, when as u64);
+        match target {
+            Target::Str(i) => {
+                g.set_expire(i, h, when as u64);
+                g.clear_swr(key);
+            }
+            Target::Spilled => {
+                g.set_spilled_expire(h, key, when as u64);
+                g.clear_swr(key);
+            }
+            Target::Obj(i) => g.set_object_expire(i, h, when as u64),
         }
         drop(g);
         c.shared.persist.note(WalOp::Expire {
@@ -166,6 +196,15 @@ fn expire_of(c: &mut Ctx, key: &[u8]) -> i64 {
     if let Some(i) = g.lookup(h, key, c.clock.ms) {
         let at = g.entry(i).expire_at();
         return if at == 0 { -1 } else { at as i64 };
+    }
+    if g.lookup_spilled(key, c.clock.ms)
+        && let Some(loc) = g.spilled_loc(key)
+    {
+        return if loc.expire_at == 0 {
+            -1
+        } else {
+            loc.expire_at as i64
+        };
     }
     match g.lookup_object(h, key, c.clock.ms) {
         None => -2,
@@ -207,6 +246,7 @@ pub fn persist(c: &mut Ctx, args: &Args) {
     if let Some(i) = g.lookup(h, key, c.clock.ms) {
         if g.entry(i).expire_at() != 0 {
             g.set_expire(i, h, 0);
+            g.clear_swr(key);
             drop(g);
             c.shared.persist.note(WalOp::Expire {
                 key: key.to_vec(),
@@ -215,6 +255,16 @@ pub fn persist(c: &mut Ctx, args: &Args) {
             return reply::int(c.out, 1);
         }
         return reply::int(c.out, 0);
+    }
+    if g.lookup_spilled(key, c.clock.ms) && g.spilled_loc(key).is_some_and(|l| l.expire_at != 0) {
+        g.set_spilled_expire(h, key, 0);
+        g.clear_swr(key);
+        drop(g);
+        c.shared.persist.note(WalOp::Expire {
+            key: key.to_vec(),
+            expire_at: 0,
+        });
+        return reply::int(c.out, 1);
     }
     if let Some(i) = g.lookup_object(h, key, c.clock.ms)
         && g.object_expire_at(i) != 0
@@ -271,6 +321,14 @@ pub fn keys(c: &mut Ctx, args: &Args) {
                 n += 1;
             }
         }
+        if g.has_spilled() {
+            for key in g.spilled_keys_snapshot() {
+                if g.lookup_spilled(&key, now) && (match_all || glob_match(pattern, &key, false)) {
+                    reply::bulk(&mut body, &key);
+                    n += 1;
+                }
+            }
+        }
     }
     reply::array(c.out, n);
     c.out.extend_from_slice(&body);
@@ -320,8 +378,8 @@ pub fn scan(c: &mut Ctx, args: &Args) {
 
     let shards = c.db.shard_count();
     let mut s = (cursor >> 32) as usize;
-    let mut object_phase = (cursor & 0x8000_0000) != 0;
-    let mut pos = (cursor & 0x7FFF_FFFF) as usize;
+    let mut phase = ((cursor >> 30) & 3) as usize;
+    let mut pos = (cursor & 0x3FFF_FFFF) as usize;
     let mut body = Vec::new();
     let mut found = 0;
     let mut visited = 0;
@@ -330,7 +388,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
     };
     while s < shards && visited < count {
         let mut g = c.db.lock(s);
-        if !object_phase {
+        if phase == 0 {
             let n = g.entries().len();
             while pos < n && visited < count {
                 let idx = pos;
@@ -349,11 +407,18 @@ pub fn scan(c: &mut Ctx, args: &Args) {
                 }
             }
             if pos >= n {
-                object_phase = true;
+                phase = if g.object_len() > 0 {
+                    1
+                } else if g.has_spilled() {
+                    2
+                } else {
+                    s += 1;
+                    0
+                };
                 pos = 0;
             }
         }
-        if object_phase && visited < count {
+        if phase == 1 && visited < count {
             let now = c.clock.ms;
             let obj_len = g.object_len();
             while pos < obj_len && visited < count {
@@ -378,17 +443,40 @@ pub fn scan(c: &mut Ctx, args: &Args) {
                 }
             }
             if pos >= obj_len {
+                phase = if g.has_spilled() {
+                    2
+                } else {
+                    s += 1;
+                    0
+                };
+                pos = 0;
+            }
+        }
+        if phase == 2 && visited < count {
+            let sp_keys = g.spilled_keys_snapshot();
+            while pos < sp_keys.len() && visited < count {
+                let key = &sp_keys[pos];
+                pos += 1;
+                visited += 1;
+                if want(&type_filter, b"string")
+                    && g.lookup_spilled(key, c.clock.ms)
+                    && pattern.is_none_or(|p| glob_match(p, key, false))
+                {
+                    reply::bulk(&mut body, key);
+                    found += 1;
+                }
+            }
+            if pos >= sp_keys.len() {
                 s += 1;
                 pos = 0;
-                object_phase = false;
+                phase = 0;
             }
         }
     }
     let next = if s >= shards {
         0
     } else {
-        let flag = if object_phase { 0x8000_0000 } else { 0 };
-        ((s as u64) << 32) | (pos as u64 | flag)
+        ((s as u64) << 32) | ((phase as u64) << 30) | (pos as u64)
     };
     reply::array(c.out, 2);
     reply::bulk_int(c.out, next as i64);
@@ -415,7 +503,12 @@ pub fn randomkey(c: &mut Ctx, _args: &Args) {
                     return reply::bulk(c.out, &key);
                 }
             }
-            if g.random_index().is_none() && g.random_object_index().is_none() {
+            if let Some(key) = g.random_spilled_key()
+                && g.lookup_spilled(&key, c.clock.ms)
+            {
+                return reply::bulk(c.out, &key);
+            }
+            if g.random_index().is_none() && g.random_object_index().is_none() && !g.has_spilled() {
                 break;
             }
         }

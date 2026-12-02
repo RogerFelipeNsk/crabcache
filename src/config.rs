@@ -194,6 +194,18 @@ pub struct Config {
         value_enum
     )]
     pub appendfsync: AppendFsync,
+
+    /// Optional directory for Tiered Storage (RAM -> Disk/NVMe) spill segments. Empty/unset disables spilling.
+    #[arg(long, env = "CRABCACHE_SPILL_DIR")]
+    pub spill_dir: Option<String>,
+
+    /// Maximum disk space used by spill segments (0 = unlimited).
+    #[arg(long, env = "CRABCACHE_SPILL_MAX_BYTES", default_value = "0", value_parser = parse_mem_arg)]
+    pub spill_max_bytes: u64,
+
+    /// Minimum stored payload size in bytes required to spill to disk.
+    #[arg(long, env = "CRABCACHE_SPILL_MIN_SIZE", default_value = "256", value_parser = parse_mem_arg)]
+    pub spill_min_size: u64,
 }
 
 impl Config {

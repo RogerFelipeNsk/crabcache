@@ -7,45 +7,68 @@ use crate::store::{Clock, Db, Entry, OutOfMemory, ShardGuard, entry::ENTRY_OVERH
 use crate::util::{eq_ic, parse_i64};
 
 /// Logical post-state of `key` after a successful mutation. `now_ms` is 0 so this read does not expire it.
-fn capture(c: &Ctx, g: &mut ShardGuard, hash: u64, key: &[u8]) -> WalOp {
-    match g.lookup(hash, key, 0) {
-        Some(i) => {
-            let expire_at = g.entry(i).expire_at();
-            let value =
-                c.db.codec
-                    .with_value(g.entry(i), |v| v.to_vec())
-                    .unwrap_or_default();
-            WalOp::Set {
-                key: key.to_vec(),
-                value,
-                expire_at,
-            }
-        }
-        None => WalOp::Del { key: key.to_vec() },
+pub(super) fn capture(c: &Ctx, g: &mut ShardGuard, hash: u64, key: &[u8]) -> WalOp {
+    if let Some(i) = g.lookup(hash, key, 0) {
+        let expire_at = g.entry(i).expire_at();
+        let value =
+            c.db.codec
+                .with_value(g.entry(i), |v| v.to_vec())
+                .unwrap_or_default();
+        return WalOp::Set {
+            key: key.to_vec(),
+            value,
+            expire_at,
+        };
     }
+    if g.lookup_spilled(key, 0)
+        && let Some(loc) = g.spilled_loc(key).cloned()
+        && let Ok(rec) = g.read_spilled_loc(&loc, key)
+    {
+        let value = match loc.packed {
+            Some(p) => {
+                c.db.codec
+                    .with_packed_value(p, &rec.stored, |v| v.to_vec())
+                    .unwrap_or_default()
+            }
+            None => rec.stored,
+        };
+        return WalOp::Set {
+            key: key.to_vec(),
+            value,
+            expire_at: loc.expire_at,
+        };
+    }
+    WalOp::Del { key: key.to_vec() }
 }
 
-fn commit(c: &Ctx, op: WalOp) {
+pub(super) fn commit(c: &Ctx, op: WalOp) {
     c.shared.persist.note(op);
 }
 
 const MAX_STRING: usize = 512 * 1024 * 1024;
 
-const CORRUPT: &str = "ERR stored value could not be decompressed";
+pub(super) const CORRUPT: &str = "ERR stored value could not be decompressed";
 
 /// Writes the value of `e` as a bulk reply, decompressing it if it is stored packed.
-fn reply_packed(db: &Db, out: &mut Vec<u8>, p: crate::store::entry::Packed, stored: &[u8]) {
+pub(super) fn reply_packed(
+    db: &Db,
+    out: &mut Vec<u8>,
+    p: crate::store::entry::Packed,
+    stored: &[u8],
+) -> bool {
     let start = out.len();
     reply::bulk_header(out, p.original_len as usize);
     if db.codec.append_packed(p, stored, out).is_err() {
         out.truncate(start);
         reply::error(out, CORRUPT);
+        false
     } else {
         out.extend_from_slice(b"\r\n");
+        true
     }
 }
 
-fn reply_value(db: &Db, out: &mut Vec<u8>, e: &Entry) {
+pub(super) fn reply_value(db: &Db, out: &mut Vec<u8>, e: &Entry) {
     if let Some(p) = e.packed() {
         reply_packed(db, out, p, e.stored());
     } else {
@@ -57,7 +80,13 @@ fn reply_value(db: &Db, out: &mut Vec<u8>, e: &Entry) {
 // throughout large decompression/output. Small GETs keep the allocation-free path.
 const UNLOCK_PACKED_ABOVE: usize = 64 * 1024;
 
-fn reply_read_value(db: &Db, out: &mut Vec<u8>, mut g: ShardGuard<'_>, i: usize, clock: Clock) {
+pub(super) fn reply_read_value(
+    db: &Db,
+    out: &mut Vec<u8>,
+    mut g: ShardGuard<'_>,
+    i: usize,
+    clock: Clock,
+) {
     let promote = g.wants_hot_promotion(i);
     let e = g.entry(i);
     if let Some(p) = e
@@ -84,12 +113,12 @@ fn reply_read_value(db: &Db, out: &mut Vec<u8>, mut g: ShardGuard<'_>, i: usize,
     }
 }
 
-fn oom(out: &mut Vec<u8>, err: OutOfMemory) {
+pub(super) fn oom(out: &mut Vec<u8>, err: OutOfMemory) {
     reply::error(out, &err.message());
 }
 
 /// Stores a prebuilt entry, overwriting any existing value. `keep_ttl` keeps the current expiry.
-fn store(g: &mut ShardGuard, h: u64, mut e: Entry, keep_ttl: bool, clock: Clock) {
+pub(super) fn store(g: &mut ShardGuard, h: u64, mut e: Entry, keep_ttl: bool, clock: Clock) {
     match g.lookup(h, e.key(), clock.ms) {
         Some(i) => {
             if keep_ttl {
@@ -101,6 +130,12 @@ fn store(g: &mut ShardGuard, h: u64, mut e: Entry, keep_ttl: bool, clock: Clock)
             g.touch(i, p, clock);
         }
         None => {
+            if g.lookup_spilled(e.key(), clock.ms) {
+                if keep_ttl && let Some(loc) = g.spilled_loc(e.key()) {
+                    e.set_expire_at(loc.expire_at);
+                }
+                g.remove_spilled(e.key());
+            }
             g.discard_object(h, e.key());
             e.meta = g.policy().initial_meta(clock);
             g.insert(h, e, clock.secs);
@@ -187,6 +222,9 @@ fn put(
         if let Some(i) = g.lookup(h, e.key(), clock.ms) {
             g.remove_at(i, h);
         }
+        if g.lookup_spilled(e.key(), clock.ms) {
+            g.remove_spilled(e.key());
+        }
         g.discard_object(h, e.key());
     } else {
         store(g, h, e, keep_ttl, clock);
@@ -198,6 +236,45 @@ fn expire_ms(d: Option<Deadline>) -> u64 {
         Some(Deadline::At(at)) => at,
         _ => 0,
     }
+}
+
+fn reply_spilled_record(
+    db: &Db,
+    out: &mut Vec<u8>,
+    packed: Option<crate::store::entry::Packed>,
+    stored: &[u8],
+) -> bool {
+    if let Some(p) = packed {
+        reply_packed(db, out, p, stored)
+    } else {
+        reply::bulk(out, stored);
+        true
+    }
+}
+
+fn handle_spilled_get(c: &mut Ctx, g: &mut ShardGuard<'_>, h: u64, key: &[u8]) -> bool {
+    if !g.lookup_spilled(key, c.clock.ms) {
+        return false;
+    }
+    let Some(loc) = g.spilled_loc(key).cloned() else {
+        return false;
+    };
+    let Ok(rec) = g.read_spilled_loc(&loc, key) else {
+        reply::error(c.out, CORRUPT);
+        return true;
+    };
+    g.stats.hits += 1;
+    g.record_prefix_hit(key);
+    let p = g.policy();
+    g.touch_spilled(key, p, c.clock);
+    let ok = reply_spilled_record(c.db, c.out, loc.packed, &rec.stored);
+    if ok {
+        let est_mem = key.len() + rec.stored.len() + ENTRY_OVERHEAD + 20;
+        if g.can_promote_spilled(key, est_mem) {
+            g.promote_spilled(h, key, rec, c.clock);
+        }
+    }
+    true
 }
 
 pub fn get(c: &mut Ctx, args: &Args) {
@@ -212,6 +289,9 @@ pub fn get(c: &mut Ctx, args: &Args) {
             reply_read_value(c.db, c.out, g, i, c.clock);
         }
         None => {
+            if g.has_spilled() && handle_spilled_get(c, &mut g, h, key) {
+                return;
+            }
             g.stats.misses += 1;
             g.record_prefix_miss(key);
             if g.lookup_object(h, key, c.clock.ms).is_some() {
@@ -269,17 +349,26 @@ pub fn set(c: &mut Ctx, args: &Args) {
     }
     if nx || xx || get {
         let existing = g.lookup(h, key, c.clock.ms);
-        let other = existing.is_none() && g.lookup_object(h, key, c.clock.ms).is_some();
+        let spilled = existing.is_none() && g.lookup_spilled(key, c.clock.ms);
+        let other = existing.is_none() && !spilled && g.lookup_object(h, key, c.clock.ms).is_some();
         if get && other {
             return reply::wrong_type(c.out);
         }
         if get {
-            match existing {
-                Some(i) => reply_value(c.db, c.out, g.entry(i)),
-                None => reply::null(c.out, c.session.resp3),
+            if let Some(i) = existing {
+                reply_value(c.db, c.out, g.entry(i));
+            } else if spilled
+                && let Some(loc) = g.spilled_loc(key).cloned()
+                && let Ok(rec) = g.read_spilled_loc(&loc, key)
+            {
+                reply_spilled_record(c.db, c.out, loc.packed, &rec.stored);
+            } else {
+                reply::null(c.out, c.session.resp3);
             }
         }
-        if (nx && (existing.is_some() || other)) || (xx && existing.is_none() && !other) {
+        if (nx && (existing.is_some() || spilled || other))
+            || (xx && existing.is_none() && !spilled && !other)
+        {
             if !get {
                 reply::null(c.out, c.session.resp3);
             }
@@ -305,7 +394,10 @@ pub fn setnx(c: &mut Ctx, args: &Args) {
     if let Err(err) = g.admit(e.mem_usage(), c.clock) {
         return oom(c.out, err);
     }
-    if g.lookup(h, key, c.clock.ms).is_some() || g.lookup_object(h, key, c.clock.ms).is_some() {
+    if g.lookup(h, key, c.clock.ms).is_some()
+        || g.lookup_spilled(key, c.clock.ms)
+        || g.lookup_object(h, key, c.clock.ms).is_some()
+    {
         reply::int(c.out, 0);
     } else {
         store(&mut g, h, e, false, c.clock);
@@ -357,10 +449,16 @@ pub fn getset(c: &mut Ctx, args: &Args) {
     match g.lookup(h, key, c.clock.ms) {
         Some(i) => reply_value(c.db, c.out, g.entry(i)),
         None => {
-            if g.lookup_object(h, key, c.clock.ms).is_some() {
+            if g.lookup_spilled(key, c.clock.ms)
+                && let Some(loc) = g.spilled_loc(key).cloned()
+                && let Ok(rec) = g.read_spilled_loc(&loc, key)
+            {
+                reply_spilled_record(c.db, c.out, loc.packed, &rec.stored);
+            } else if g.lookup_object(h, key, c.clock.ms).is_some() {
                 return reply::wrong_type(c.out);
+            } else {
+                reply::null(c.out, c.session.resp3);
             }
-            reply::null(c.out, c.session.resp3);
         }
     }
     store(&mut g, h, e, false, c.clock);
@@ -382,6 +480,18 @@ pub fn getdel(c: &mut Ctx, args: &Args) {
             reply_value(c.db, c.out, &e);
         }
         None => {
+            if g.lookup_spilled(key, c.clock.ms)
+                && let Some(loc) = g.spilled_loc(key).cloned()
+                && let Ok(rec) = g.read_spilled_loc(&loc, key)
+            {
+                g.stats.hits += 1;
+                g.record_prefix_hit(key);
+                g.remove_spilled(key);
+                drop(g);
+                commit(c, WalOp::Del { key: key.to_vec() });
+                reply_spilled_record(c.db, c.out, loc.packed, &rec.stored);
+                return;
+            }
             g.stats.misses += 1;
             g.record_prefix_miss(key);
             if g.lookup_object(h, key, c.clock.ms).is_some() {
@@ -415,14 +525,16 @@ pub fn getex(c: &mut Ctx, args: &Args) {
     // Redis order: syntax errors, then a missing key replies nil, then the expiry is validated.
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
-    let Some(i) = g.lookup(h, key, c.clock.ms) else {
+    let in_ram = g.lookup(h, key, c.clock.ms);
+    let in_disk = in_ram.is_none() && g.lookup_spilled(key, c.clock.ms);
+    if in_ram.is_none() && !in_disk {
         g.stats.misses += 1;
         g.record_prefix_miss(key);
         if g.lookup_object(h, key, c.clock.ms).is_some() {
             return reply::wrong_type(c.out);
         }
         return reply::null(c.out, c.session.resp3);
-    };
+    }
     let at = match expire {
         Some((unit, arg)) => match deadline(unit, arg, c.clock.ms, "getex", c.out) {
             Some(at) => Some(at),
@@ -432,27 +544,57 @@ pub fn getex(c: &mut Ctx, args: &Args) {
     };
     g.stats.hits += 1;
     g.record_prefix_hit(key);
-    g.record_access(i, c.clock.secs);
-    reply_value(c.db, c.out, g.entry(i));
-    let changed = match at {
-        Some(Deadline::Past) => {
-            g.remove_at(i, h);
-            true
+    if let Some(i) = in_ram {
+        g.record_access(i, c.clock.secs);
+        reply_value(c.db, c.out, g.entry(i));
+        let changed = match at {
+            Some(Deadline::Past) => {
+                g.remove_at(i, h);
+                true
+            }
+            Some(Deadline::At(at)) => {
+                g.set_expire(i, h, at);
+                g.clear_swr(key);
+                true
+            }
+            None if persist => {
+                g.set_expire(i, h, 0);
+                g.clear_swr(key);
+                true
+            }
+            None => false,
+        };
+        if changed {
+            let op = capture(c, &mut g, h, key);
+            drop(g);
+            commit(c, op);
         }
-        Some(Deadline::At(at)) => {
-            g.set_expire(i, h, at);
-            true
+    } else if let Some(loc) = g.spilled_loc(key).cloned()
+        && let Ok(rec) = g.read_spilled_loc(&loc, key)
+    {
+        reply_spilled_record(c.db, c.out, loc.packed, &rec.stored);
+        let changed = match at {
+            Some(Deadline::Past) => {
+                g.remove_spilled(key);
+                true
+            }
+            Some(Deadline::At(at)) => {
+                g.set_spilled_expire(h, key, at);
+                g.clear_swr(key);
+                true
+            }
+            None if persist => {
+                g.set_spilled_expire(h, key, 0);
+                g.clear_swr(key);
+                true
+            }
+            None => false,
+        };
+        if changed {
+            let op = capture(c, &mut g, h, key);
+            drop(g);
+            commit(c, op);
         }
-        None if persist => {
-            g.set_expire(i, h, 0);
-            true
-        }
-        None => false,
-    };
-    if changed {
-        let op = capture(c, &mut g, h, key);
-        drop(g);
-        commit(c, op);
     }
 }
 
@@ -469,6 +611,9 @@ pub fn mget(c: &mut Ctx, args: &Args) {
                 reply_read_value(c.db, c.out, g, i, c.clock);
             }
             None => {
+                if g.has_spilled() && handle_spilled_get(c, &mut g, h, key) {
+                    continue;
+                }
                 g.stats.misses += 1;
                 g.record_prefix_miss(key);
                 reply::null(c.out, c.session.resp3);
@@ -556,6 +701,7 @@ pub fn msetnx(c: &mut Ctx, args: &Args) {
         let any_exists = located.iter().enumerate().any(|(n, &(gi, h))| {
             let key = args.get(1 + 2 * n);
             guards[gi].lookup(h, key, c.clock.ms).is_some()
+                || guards[gi].lookup_spilled(key, c.clock.ms)
                 || guards[gi].lookup_object(h, key, c.clock.ms).is_some()
         });
         if any_exists {
@@ -600,6 +746,37 @@ fn incr_by(c: &mut Ctx, key: &[u8], delta: i64) {
             reply::int(c.out, new);
         }
         None => {
+            if g.lookup_spilled(key, c.clock.ms)
+                && let Some(loc) = g.spilled_loc(key).cloned()
+            {
+                let Ok(rec) = g.read_spilled_loc(&loc, key) else {
+                    return reply::error(c.out, CORRUPT);
+                };
+                let parsed = match loc.packed {
+                    Some(p) => c.db.codec.with_packed_value(p, &rec.stored, parse_i64),
+                    None => Ok(parse_i64(&rec.stored)),
+                };
+                let cur = match parsed {
+                    Ok(Some(cur)) => cur,
+                    Ok(None) => return reply::not_integer(c.out),
+                    Err(_) => return reply::error(c.out, CORRUPT),
+                };
+                let Some(new) = cur.checked_add(delta) else {
+                    return reply::error(c.out, "ERR increment or decrement would overflow");
+                };
+                let expire_at = loc.expire_at;
+                g.remove_spilled(key);
+                let meta = g.policy().initial_meta(c.clock);
+                g.insert(
+                    h,
+                    Entry::new(key, buf.format(new).as_bytes(), expire_at, meta),
+                    c.clock.secs,
+                );
+                let op = capture(c, &mut g, h, key);
+                drop(g);
+                commit(c, op);
+                return reply::int(c.out, new);
+            }
             if g.lookup_object(h, key, c.clock.ms).is_some() {
                 return reply::wrong_type(c.out);
             }
@@ -675,6 +852,47 @@ pub fn append(c: &mut Ctx, args: &Args) {
             reply::int(c.out, v.len() as i64);
         }
         None => {
+            if g.lookup_spilled(key, c.clock.ms)
+                && let Some(loc) = g.spilled_loc(key).cloned()
+            {
+                let old_len = loc
+                    .packed
+                    .map_or(loc.stored_len as usize, |p| p.original_len as usize);
+                if old_len + add.len() > MAX_STRING {
+                    return reply::error(
+                        c.out,
+                        "ERR string exceeds maximum allowed size (proto-max-bulk-len)",
+                    );
+                }
+                let Ok(rec) = g.read_spilled_loc(&loc, key) else {
+                    return reply::error(c.out, CORRUPT);
+                };
+                let joined = match loc.packed {
+                    Some(p) => c.db.codec.with_packed_value(p, &rec.stored, |old| {
+                        let mut v = Vec::with_capacity(old.len() + add.len());
+                        v.extend_from_slice(old);
+                        v.extend_from_slice(add);
+                        v
+                    }),
+                    None => {
+                        let mut v = Vec::with_capacity(rec.stored.len() + add.len());
+                        v.extend_from_slice(&rec.stored);
+                        v.extend_from_slice(add);
+                        Ok(v)
+                    }
+                };
+                let Ok(v) = joined else {
+                    return reply::error(c.out, CORRUPT);
+                };
+                let expire_at = loc.expire_at;
+                g.remove_spilled(key);
+                let meta = g.policy().initial_meta(c.clock);
+                g.insert(h, Entry::new(key, &v, expire_at, meta), c.clock.secs);
+                let op = capture(c, &mut g, h, key);
+                drop(g);
+                commit(c, op);
+                return reply::int(c.out, v.len() as i64);
+            }
             if g.lookup_object(h, key, c.clock.ms).is_some() {
                 return reply::wrong_type(c.out);
             }
@@ -691,16 +909,19 @@ pub fn append(c: &mut Ctx, args: &Args) {
 pub fn strlen(c: &mut Ctx, args: &Args) {
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
-    if g.lookup(h, key, c.clock.ms).is_none() {
-        if g.lookup_object(h, key, c.clock.ms).is_some() {
-            return reply::wrong_type(c.out);
-        }
-        return reply::int(c.out, 0);
+    if let Some(i) = g.lookup(h, key, c.clock.ms) {
+        return reply::int(c.out, g.entry(i).value_len() as i64);
     }
-    let n = g
-        .lookup(h, key, c.clock.ms)
-        .map_or(0, |i| g.entry(i).value_len());
-    reply::int(c.out, n as i64);
+    if g.lookup_spilled(key, c.clock.ms)
+        && let Some(loc) = g.spilled_loc(key)
+    {
+        let n = loc.packed.map_or(loc.stored_len, |p| p.original_len);
+        return reply::int(c.out, i64::from(n));
+    }
+    if g.lookup_object(h, key, c.clock.ms).is_some() {
+        return reply::wrong_type(c.out);
+    }
+    reply::int(c.out, 0);
 }
 
 pub fn getrange(c: &mut Ctx, args: &Args) {
@@ -709,13 +930,24 @@ pub fn getrange(c: &mut Ctx, args: &Args) {
     };
     let key = args.get(1);
     let (mut g, h) = c.db.lock_key(key);
-    let Some(i) = g.lookup(h, key, c.clock.ms) else {
+    let ram = g.lookup(h, key, c.clock.ms);
+    let spilled_loc = if ram.is_none() && g.lookup_spilled(key, c.clock.ms) {
+        g.spilled_loc(key).cloned()
+    } else {
+        None
+    };
+    if ram.is_none() && spilled_loc.is_none() {
         if g.lookup_object(h, key, c.clock.ms).is_some() {
             return reply::wrong_type(c.out);
         }
         return reply::bulk(c.out, b"");
+    }
+    let len = if let Some(i) = ram {
+        g.entry(i).value_len() as i64
+    } else {
+        let loc = spilled_loc.as_ref().unwrap();
+        i64::from(loc.packed.map_or(loc.stored_len, |p| p.original_len))
     };
-    let len = g.entry(i).value_len() as i64;
     if start < 0 && end < 0 && start > end {
         return reply::bulk(c.out, b"");
     }
@@ -734,28 +966,47 @@ pub fn getrange(c: &mut Ctx, args: &Args) {
         return reply::bulk(c.out, b"");
     }
     let range = start as usize..=end as usize;
-    g.record_access(i, c.clock.secs);
-    if let Some(p) = g
-        .entry(i)
-        .packed()
-        .filter(|p| p.original_len as usize >= UNLOCK_PACKED_ABOVE)
-    {
-        let stored = g.entry(i).stored().to_vec();
-        drop(g);
+    if let Some(i) = ram {
+        g.record_access(i, c.clock.secs);
+        if let Some(p) = g
+            .entry(i)
+            .packed()
+            .filter(|p| p.original_len as usize >= UNLOCK_PACKED_ABOVE)
+        {
+            let stored = g.entry(i).stored().to_vec();
+            drop(g);
+            if c.db
+                .codec
+                .with_packed_value(p, &stored, |v| reply::bulk(c.out, &v[range]))
+                .is_err()
+            {
+                reply::error(c.out, CORRUPT);
+            }
+            return;
+        }
         if c.db
             .codec
-            .with_packed_value(p, &stored, |v| reply::bulk(c.out, &v[range]))
+            .with_value(g.entry(i), |v| reply::bulk(c.out, &v[range]))
             .is_err()
         {
             reply::error(c.out, CORRUPT);
         }
-        return;
-    }
-    if c.db
-        .codec
-        .with_value(g.entry(i), |v| reply::bulk(c.out, &v[range]))
-        .is_err()
-    {
-        reply::error(c.out, CORRUPT);
+    } else if let Some(loc) = spilled_loc {
+        let Ok(rec) = g.read_spilled_loc(&loc, key) else {
+            return reply::error(c.out, CORRUPT);
+        };
+        drop(g);
+        match loc.packed {
+            Some(p) => {
+                if c.db
+                    .codec
+                    .with_packed_value(p, &rec.stored, |v| reply::bulk(c.out, &v[range]))
+                    .is_err()
+                {
+                    reply::error(c.out, CORRUPT);
+                }
+            }
+            None => reply::bulk(c.out, &rec.stored[range]),
+        }
     }
 }

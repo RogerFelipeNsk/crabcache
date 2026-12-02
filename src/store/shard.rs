@@ -10,6 +10,7 @@ use super::compress::{DictRegistry, prefix_of};
 use super::entry::{Entry, LZ4_DICT_ID, Packed};
 use super::object::{ObjKind, Object};
 use super::prefix::{PrefixRegistry, PrefixState};
+use super::spill::{SPILL_INDEX_OVERHEAD, SpillLoc, SpillRecord, SpillStore, SpillWritten};
 use super::{Clock, Policy};
 use ahash::RandomState;
 use hashbrown::HashTable;
@@ -17,6 +18,22 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+
+/// Stale-While-Revalidate metadata attached lazily per key (`SW.SET` / `SW.GET`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwrMeta {
+    pub soft_expire_at: u64,
+    pub lease_ms: u64,
+    pub refresh_lease_until: u64,
+}
+
+/// Logical SWR state transitions decided atomically under the shard lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwrState {
+    Fresh,
+    Refresh,
+    Stale,
+}
 
 /// Previous image of one key, published while a forkless snapshot is in progress.
 pub struct SnapEntry {
@@ -69,6 +86,8 @@ struct SnapTrack {
     visited: HashSet<u64>,
     cursor: usize,
     obj_cursor: usize,
+    spilled_keys: Vec<Box<[u8]>>,
+    spilled_cursor: usize,
     tx: Sender<SnapEntry>,
 }
 
@@ -149,6 +168,14 @@ pub struct Shard {
     registry: Arc<DictRegistry>,
     prefixes: Arc<PrefixRegistry>,
     prefix_cache: HashMap<Box<[u8]>, Arc<PrefixState>, RandomState>,
+    /// Lazy SWR metadata per key (zero heap allocations when SWR is unused).
+    swr_meta: HashMap<Box<[u8]>, SwrMeta, RandomState>,
+    /// Tiered Storage: disk-spilled string entries indexed lightly in RAM (`None` when disabled).
+    spilled: HashMap<Box<[u8]>, SpillLoc, RandomState>,
+    /// Per-dictionary references held by spilled entries so `DictRegistry` never reclaims active disk dicts.
+    spilled_dict_usage: HashMap<u32, (usize, u64, u64)>,
+    spilled_expiries: BinaryHeap<Reverse<(u64, Box<[u8]>)>>,
+    spill: Option<Arc<SpillStore>>,
     sweep_cursor: usize,
     sweep_obj_cursor: usize,
     hasher: RandomState,
@@ -203,6 +230,16 @@ impl Shard {
         registry: Arc<DictRegistry>,
         prefixes: Arc<PrefixRegistry>,
     ) -> Self {
+        Self::with_tiered(hasher, seed, registry, prefixes, None)
+    }
+
+    pub fn with_tiered(
+        hasher: RandomState,
+        seed: u64,
+        registry: Arc<DictRegistry>,
+        prefixes: Arc<PrefixRegistry>,
+        spill: Option<Arc<SpillStore>>,
+    ) -> Self {
         Self {
             access_secs: None,
             entry_gen: None,
@@ -219,6 +256,11 @@ impl Shard {
             registry,
             prefixes,
             prefix_cache: HashMap::with_hasher(hasher.clone()),
+            swr_meta: HashMap::with_hasher(hasher.clone()),
+            spilled: HashMap::with_hasher(hasher.clone()),
+            spilled_dict_usage: HashMap::new(),
+            spilled_expiries: BinaryHeap::new(),
+            spill,
             sweep_cursor: 0,
             sweep_obj_cursor: 0,
             hasher,
@@ -230,10 +272,17 @@ impl Shard {
 
     /// Arms logical copy-on-write. Later mutations of keys not yet exported send their pre-image.
     pub fn arm_snapshot(&mut self, tx: Sender<SnapEntry>) {
+        let spilled_keys = if self.spilled.is_empty() {
+            Vec::new()
+        } else {
+            self.spilled.keys().cloned().collect()
+        };
         self.snap = Some(SnapTrack {
             visited: HashSet::new(),
             cursor: 0,
             obj_cursor: 0,
+            spilled_keys,
+            spilled_cursor: 0,
             tx,
         });
     }
@@ -280,7 +329,62 @@ impl Shard {
             }
             self.snap.as_mut().unwrap().obj_cursor += 1;
         }
+        while sent < limit {
+            let track = self.snap.as_mut().unwrap();
+            if track.spilled_cursor >= track.spilled_keys.len() {
+                break;
+            }
+            let key = track.spilled_keys[track.spilled_cursor].clone();
+            track.spilled_cursor += 1;
+            let hash = self.hasher.hash_one(&key);
+            if !self.snap.as_mut().unwrap().visited.insert(hash) {
+                continue;
+            }
+            if !self.lookup_spilled(&key, at_ms) {
+                continue;
+            }
+            let Some(loc) = self.spilled.get(&key).cloned() else {
+                continue;
+            };
+            if let Ok(rec) = self.read_spilled_loc(&loc, &key) {
+                let image = SnapEntry {
+                    key: key.to_vec(),
+                    stored: rec.stored,
+                    expire_at: loc.expire_at,
+                    meta: loc.meta,
+                    packed: loc.packed,
+                    kind: SnapKind::String,
+                };
+                let _ = self.snap.as_ref().unwrap().tx.send(image);
+                sent += 1;
+            }
+        }
         sent
+    }
+
+    fn snap_observe_spilled(&mut self, hash: u64, key: &[u8]) {
+        let Some(track) = self.snap.as_mut() else {
+            return;
+        };
+        if !track.visited.insert(hash) {
+            return;
+        }
+        let Some(loc) = self.spilled.get(key).cloned() else {
+            return;
+        };
+        if let Ok(rec) = self.read_spilled_loc(&loc, key) {
+            let image = SnapEntry {
+                key: key.to_vec(),
+                stored: rec.stored,
+                expire_at: loc.expire_at,
+                meta: loc.meta,
+                packed: loc.packed,
+                kind: SnapKind::String,
+            };
+            if let Some(track) = self.snap.as_ref() {
+                let _ = track.tx.send(image);
+            }
+        }
     }
 
     fn snap_observe_object(&mut self, hash: u64, index: Option<usize>) {
@@ -317,11 +421,11 @@ impl Shard {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len() + self.objects.len()
+        self.entries.len() + self.objects.len() + self.spilled.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.objects.is_empty()
+        self.entries.is_empty() && self.objects.is_empty() && self.spilled.is_empty()
     }
 
     /// Estimated memory used by the entries of this shard.
@@ -481,7 +585,336 @@ impl Shard {
                 live += 1;
             }
         }
+        if !self.spilled.is_empty() {
+            let keys: Vec<Box<[u8]>> = self.spilled.keys().cloned().collect();
+            for k in keys {
+                if !self.is_spilled_key_invalidated(&k) {
+                    live += 1;
+                }
+            }
+        }
         live
+    }
+
+    // --- SWR helpers ---
+
+    pub fn set_swr(&mut self, key: &[u8], meta: SwrMeta) {
+        self.swr_meta.insert(key.into(), meta);
+    }
+
+    pub fn clear_swr(&mut self, key: &[u8]) {
+        if !self.swr_meta.is_empty() {
+            self.swr_meta.remove(key);
+        }
+    }
+
+    /// Evaluates SWR state and atomically claims the single refresh lease if within `[soft, hard)`.
+    pub fn check_swr_and_grant_lease(&mut self, key: &[u8], now_ms: u64) -> SwrState {
+        let Some(meta) = self.swr_meta.get_mut(key) else {
+            return SwrState::Fresh;
+        };
+        if now_ms < meta.soft_expire_at {
+            return SwrState::Fresh;
+        }
+        if now_ms >= meta.refresh_lease_until {
+            meta.refresh_lease_until = now_ms.saturating_add(meta.lease_ms);
+            SwrState::Refresh
+        } else {
+            SwrState::Stale
+        }
+    }
+
+    // --- Tiered Storage helpers ---
+
+    pub fn spill_store(&self) -> Option<&Arc<SpillStore>> {
+        self.spill.as_ref()
+    }
+
+    pub fn has_spilled(&self) -> bool {
+        !self.spilled.is_empty()
+    }
+
+    pub fn spilled_keys_snapshot(&self) -> Vec<Box<[u8]>> {
+        self.spilled.keys().cloned().collect()
+    }
+
+    pub fn spilled_loc(&self, key: &[u8]) -> Option<&SpillLoc> {
+        self.spilled.get(key)
+    }
+
+    fn is_spilled_key_invalidated(&mut self, key: &[u8]) -> bool {
+        if !self.prefixes.any_invalidated() {
+            return false;
+        }
+        let Some(gen_id) = self.spilled.get(key).map(|l| l.generation) else {
+            return false;
+        };
+        let cur = self.prefix_state(key).generation();
+        gen_id < cur
+    }
+
+    /// Checks whether `key` has a live (unexpired, non-invalidated) entry on disk.
+    /// Removes stale/expired spilled entries lazily when encountered.
+    pub fn lookup_spilled(&mut self, key: &[u8], now_ms: u64) -> bool {
+        let Some(loc) = self.spilled.get(key) else {
+            return false;
+        };
+        let expire_at = loc.expire_at;
+        if expire_at != 0 && now_ms != 0 && expire_at <= now_ms {
+            self.remove_spilled(key);
+            self.stats.expired += 1;
+            return false;
+        }
+        if self.is_spilled_key_invalidated(key) {
+            self.remove_spilled(key);
+            return false;
+        }
+        true
+    }
+
+    pub fn read_spilled_loc(&self, loc: &SpillLoc, key: &[u8]) -> Result<SpillRecord, String> {
+        let spill = self
+            .spill
+            .as_ref()
+            .ok_or_else(|| "spill store disabled".to_string())?;
+        spill.read_record(loc, key)
+    }
+
+    pub fn touch_spilled(&mut self, key: &[u8], policy: Policy, clock: Clock) {
+        let new_meta = match policy {
+            Policy::AllKeysLfu => {
+                let cur = self.spilled.get(key).map_or(0, |l| l.meta);
+                let r = self.next_f64();
+                let counter = lfu_incr(lfu_decayed(cur, clock), r);
+                (lfu_minutes(clock) << 8) | counter
+            }
+            _ => clock.secs,
+        };
+        if let Some(loc) = self.spilled.get_mut(key) {
+            loc.meta = new_meta;
+        }
+    }
+
+    pub fn set_spilled_expire(&mut self, hash: u64, key: &[u8], at: u64) {
+        self.snap_observe_spilled(hash, key);
+        let Some(old) = self.spilled.get(key).map(|l| l.expire_at) else {
+            return;
+        };
+        match (old != 0, at != 0) {
+            (false, true) => self.ttl_keys += 1,
+            (true, false) => self.ttl_keys -= 1,
+            _ => {}
+        }
+        if let Some(loc) = self.spilled.get_mut(key) {
+            loc.expire_at = at;
+        }
+        if at != 0 && at != old {
+            self.spilled_expiries.push(Reverse((at, key.into())));
+        }
+    }
+
+    pub fn remove_spilled(&mut self, key: &[u8]) -> Option<SpillLoc> {
+        let hash = self.hasher.hash_one(key);
+        self.snap_observe_spilled(hash, key);
+        let loc = self.spilled.remove(key)?;
+        if !self.swr_meta.is_empty() {
+            self.swr_meta.remove(key);
+        }
+        self.remove_spilled_accounting(key, &loc);
+        Some(loc)
+    }
+
+    fn remove_spilled_accounting(&mut self, key: &[u8], loc: &SpillLoc) {
+        self.used = self.used.saturating_sub(loc.index_mem);
+        let any_inv = self.prefixes.any_invalidated();
+        self.prefix_state(key)
+            .on_sub(loc.generation, loc.index_mem, any_inv);
+        if loc.expire_at != 0 {
+            self.ttl_keys = self.ttl_keys.saturating_sub(1);
+        }
+        if let Some(p) = loc.packed
+            && p.dict != LZ4_DICT_ID
+        {
+            if let Some(usage) = self.spilled_dict_usage.get_mut(&p.dict) {
+                usage.0 = usage.0.saturating_sub(1);
+                usage.1 = usage.1.saturating_sub(u64::from(p.original_len));
+                usage.2 = usage.2.saturating_sub(u64::from(loc.stored_len));
+                if usage.0 == 0 {
+                    self.spilled_dict_usage.remove(&p.dict);
+                }
+            }
+            self.registry.dec_ref(
+                p.dict,
+                1,
+                u64::from(p.original_len),
+                u64::from(loc.stored_len),
+            );
+        }
+        if let Some(spill) = &self.spill {
+            spill.on_remove(loc.segment_id, loc.stored_len, loc.frame_bytes);
+        }
+    }
+
+    /// Promotes a spilled entry back into RAM while preserving `swr_meta`, TTL, and Zstd dict refs.
+    pub fn promote_spilled(
+        &mut self,
+        hash: u64,
+        key: &[u8],
+        rec: SpillRecord,
+        clock: Clock,
+    ) -> Option<usize> {
+        let loc = self.spilled.remove(key)?;
+        let entry = match loc.packed {
+            Some(p) => Entry::new_packed(key, &rec.stored, loc.expire_at, loc.meta, p),
+            None => Entry::new(key, &rec.stored, loc.expire_at, loc.meta),
+        };
+        // Insert into RAM *first* so any Zstd dict refcount stays >= 1 across the transition.
+        let idx = self.insert(hash, entry, clock.secs);
+        self.remove_spilled_accounting(key, &loc);
+        if let Some(spill) = &self.spill {
+            spill
+                .stats
+                .promotions
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Some(idx)
+    }
+
+    fn spill_entry_at(&mut self, i: usize, hash: u64, written: SpillWritten) {
+        self.snap_observe(hash, Some(i));
+        let last = self.entries.len() - 1;
+        self.forget_hot(i);
+        for (index, _) in &mut self.hot_promoted {
+            if *index == last {
+                *index = i;
+            }
+        }
+        match self.index.find_entry(hash, |&j| j as usize == i) {
+            Ok(slot) => {
+                slot.remove();
+            }
+            Err(_) => unreachable!("entry {i} missing from index"),
+        }
+        if i != last {
+            let moved = self.hasher.hash_one(self.entries[last].key());
+            if let Some(slot) = self.index.find_mut(moved, |&j| j as usize == last) {
+                *slot = i as u32;
+            }
+        }
+        let e = self.entries.swap_remove(i);
+        if let Some(clocks) = &mut self.access_secs {
+            clocks.swap_remove(i);
+        }
+        let gen_id = self
+            .entry_gen
+            .as_mut()
+            .map_or(0, |gens| gens.swap_remove(i));
+        if let Some(track) = self.snap.as_mut()
+            && i < track.cursor
+        {
+            track.cursor = i;
+        }
+        if i < self.sweep_cursor {
+            self.sweep_cursor = i;
+        }
+
+        let entry_mem = e.mem_usage();
+        let index_mem = SPILL_INDEX_OVERHEAD + e.key().len();
+        self.used = self.used.saturating_sub(entry_mem) + index_mem;
+
+        if let Some(p) = e.packed() {
+            let orig = u64::from(p.original_len);
+            let stored = e.stored().len() as u64;
+            self.pack.keys = self.pack.keys.saturating_sub(1);
+            if p.dict == LZ4_DICT_ID {
+                self.pack.lz4_keys = self.pack.lz4_keys.saturating_sub(1);
+            } else {
+                self.pack.zstd_keys = self.pack.zstd_keys.saturating_sub(1);
+                if let Some(usage) = self.dict_usage.get_mut(&p.dict) {
+                    usage.0 = usage.0.saturating_sub(1);
+                    usage.1 = usage.1.saturating_sub(orig);
+                    usage.2 = usage.2.saturating_sub(stored);
+                    if usage.0 == 0 {
+                        self.dict_usage.remove(&p.dict);
+                    }
+                }
+                let sp_usage = self.spilled_dict_usage.entry(p.dict).or_insert((0, 0, 0));
+                sp_usage.0 += 1;
+                sp_usage.1 += orig;
+                sp_usage.2 += stored;
+            }
+            self.pack.original_bytes = self.pack.original_bytes.saturating_sub(orig);
+            self.pack.stored_bytes = self.pack.stored_bytes.saturating_sub(stored);
+        }
+
+        let any_inv = self.prefixes.any_invalidated();
+        self.prefix_state(e.key())
+            .on_adjust(gen_id, entry_mem, index_mem, any_inv);
+
+        let expire_at = e.expire_at();
+        let stored_len = e.stored().len() as u32;
+        let key_box: Box<[u8]> = e.key().into();
+        if expire_at != 0 {
+            self.spilled_expiries
+                .push(Reverse((expire_at, key_box.clone())));
+        }
+        self.spilled.insert(
+            key_box,
+            SpillLoc {
+                segment_id: written.segment_id,
+                offset: written.offset,
+                frame_bytes: written.frame_bytes,
+                stored_len,
+                expire_at,
+                meta: e.meta,
+                packed: e.packed(),
+                generation: gen_id,
+                index_mem,
+            },
+        );
+    }
+
+    pub fn compact_spilled_segment(&mut self, target_seg_id: u64, budget: usize) -> usize {
+        let Some(spill) = self.spill.clone() else {
+            return 0;
+        };
+        let keys: Vec<(Box<[u8]>, SpillLoc)> = self
+            .spilled
+            .iter()
+            .filter(|(_, loc)| loc.segment_id == target_seg_id)
+            .take(budget)
+            .map(|(k, l)| (k.clone(), l.clone()))
+            .collect();
+        let mut moved = 0;
+        for (key, old_loc) in keys {
+            let Ok(rec) = spill.read_record(&old_loc, &key) else {
+                continue;
+            };
+            if let Ok(Some(written)) =
+                spill.write_record(&key, &rec.stored, old_loc.expire_at, old_loc.packed)
+            {
+                if let Some(loc) = self.spilled.get_mut(&key) {
+                    loc.segment_id = written.segment_id;
+                    loc.offset = written.offset;
+                    loc.frame_bytes = written.frame_bytes;
+                }
+                spill.on_remove(old_loc.segment_id, old_loc.stored_len, old_loc.frame_bytes);
+                spill
+                    .stats
+                    .compactions
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    pub fn random_spilled_key(&mut self) -> Option<Box<[u8]>> {
+        if self.spilled.is_empty() {
+            return None;
+        }
+        let target = (self.next_u64() % self.spilled.len() as u64) as usize;
+        self.spilled.keys().nth(target).cloned()
     }
 
     pub fn record_prefix_hit(&mut self, key: &[u8]) {
@@ -692,6 +1125,9 @@ impl Shard {
     pub fn replace(&mut self, i: usize, hash: u64, entry: Entry) -> Entry {
         self.snap_observe(hash, Some(i));
         self.forget_hot(i);
+        if !self.swr_meta.is_empty() {
+            self.swr_meta.remove(entry.key());
+        }
         if self.prefixes.any_invalidated() {
             self.enable_gen_tracking();
         }
@@ -719,6 +1155,9 @@ impl Shard {
         let hash = self.hasher.hash_one(self.entries[i].key());
         self.snap_observe(hash, Some(i));
         self.forget_hot(i);
+        if !self.swr_meta.is_empty() {
+            self.swr_meta.remove(self.entries[i].key());
+        }
         self.record_access(i, now_secs);
         let before_mem = self.entries[i].mem_usage();
         let before = Footprint::of(&self.entries[i]);
@@ -799,6 +1238,9 @@ impl Shard {
             }
         }
         let e = self.entries.swap_remove(i);
+        if !self.swr_meta.is_empty() {
+            self.swr_meta.remove(e.key());
+        }
         if let Some(clocks) = &mut self.access_secs {
             clocks.swap_remove(i);
         }
@@ -864,6 +1306,22 @@ impl Shard {
         for (dict, (keys, orig, stored)) in self.dict_usage.drain() {
             self.registry.dec_ref(dict, keys, orig, stored);
         }
+        for (key, loc) in self.spilled.drain() {
+            let state = if let Some(s) = self.prefix_cache.get(prefix_of(&key)) {
+                Arc::clone(s)
+            } else {
+                self.prefixes.get_or_create(prefix_of(&key))
+            };
+            state.on_sub(loc.generation, loc.index_mem, any_inv);
+            if let Some(spill) = &self.spill {
+                spill.on_remove(loc.segment_id, loc.stored_len, loc.frame_bytes);
+            }
+        }
+        for (dict, (keys, orig, stored)) in self.spilled_dict_usage.drain() {
+            self.registry.dec_ref(dict, keys, orig, stored);
+        }
+        self.swr_meta.clear();
+        self.spilled_expiries = BinaryHeap::new();
         self.hot_promoted = Vec::new();
         self.entries.clear();
         self.objects.clear();
@@ -1006,11 +1464,23 @@ impl Shard {
             }
             processed += 1;
         }
+        while processed < budget {
+            match self.spilled_expiries.peek() {
+                Some(Reverse((t, _))) if *t <= now_ms => {}
+                _ => break,
+            }
+            let Reverse((t, key)) = self.spilled_expiries.pop().unwrap();
+            if self.spilled.get(&key).is_some_and(|l| l.expire_at == t) {
+                self.remove_spilled(&key);
+                self.stats.expired += 1;
+            }
+            processed += 1;
+        }
         processed
     }
 
-    /// Cooperatively removes entries and objects whose prefix generation is behind the current one.
-    /// Returns true if at least one stale entry was removed (so the caller can continue draining).
+    /// Cooperatively removes entries, objects, and spilled entries whose prefix generation is behind
+    /// the current one. Returns true if at least one stale entry was removed.
     pub fn sweep_invalidated(&mut self, budget: usize) -> bool {
         if !self.prefixes.any_invalidated() {
             return false;
@@ -1040,6 +1510,20 @@ impl Shard {
                 self.sweep_cursor = 0;
                 self.sweep_obj_cursor = 0;
                 break;
+            }
+        }
+        if !self.spilled.is_empty() && scanned < budget {
+            let candidates: Vec<Box<[u8]>> = self
+                .spilled
+                .keys()
+                .take(budget - scanned)
+                .cloned()
+                .collect();
+            for key in candidates {
+                if self.is_spilled_key_invalidated(&key) {
+                    self.remove_spilled(&key);
+                    removed += 1;
+                }
             }
         }
         removed > 0
@@ -1091,6 +1575,19 @@ impl Shard {
             self.remove_object_at(victim, h);
         } else {
             let h = self.hash_of(self.entries[victim].key());
+            if let Some(spill) = self.spill.clone()
+                && !self.entries[victim].is_expired(clock.ms)
+                && !self.is_entry_invalidated(victim)
+                && let Ok(Some(written)) = spill.write_record(
+                    self.entries[victim].key(),
+                    self.entries[victim].stored(),
+                    self.entries[victim].expire_at(),
+                    self.entries[victim].packed(),
+                )
+            {
+                self.spill_entry_at(victim, h, written);
+                return true;
+            }
             self.remove_at(victim, h);
         }
         if was_live {
@@ -1267,7 +1764,7 @@ impl Shard {
     }
 
     pub fn value_kind(&mut self, hash: u64, key: &[u8], now_ms: u64) -> Option<&'static str> {
-        if self.lookup(hash, key, now_ms).is_some() {
+        if self.lookup(hash, key, now_ms).is_some() || self.lookup_spilled(key, now_ms) {
             return Some("string");
         }
         let i = self.lookup_object(hash, key, now_ms)?;
@@ -1329,6 +1826,18 @@ impl Shard {
         if let Some(i) = self.lookup(hash, key, now_ms) {
             return Some(Held::Str(self.remove_at(i, hash)));
         }
+        if self.lookup_spilled(key, now_ms) {
+            let loc = self.spilled.get(key)?.clone();
+            if let Ok(rec) = self.read_spilled_loc(&loc, key) {
+                let entry = match loc.packed {
+                    Some(p) => Entry::new_packed(key, &rec.stored, loc.expire_at, loc.meta, p),
+                    None => Entry::new(key, &rec.stored, loc.expire_at, loc.meta),
+                };
+                self.remove_spilled(key);
+                return Some(Held::Str(entry));
+            }
+            return None;
+        }
         let i = self.lookup_object(hash, key, now_ms)?;
         Some(Held::Obj(self.remove_object_at(i, hash)))
     }
@@ -1370,7 +1879,9 @@ impl Shard {
         kind: ObjKind,
         f: impl FnOnce(&mut Object) -> T,
     ) -> Result<Option<T>, TypeMismatch> {
-        if self.lookup(hash, key, access.now_ms).is_some() {
+        if self.lookup(hash, key, access.now_ms).is_some()
+            || self.lookup_spilled(key, access.now_ms)
+        {
             return Err(TypeMismatch);
         }
         if let Some(i) = self.find_object(hash, key) {

@@ -773,6 +773,20 @@ pub fn info(c: &mut Ctx, args: &Args) {
         super::prefix::format_prefixes_section(c, &mut s);
         s.push_str("\r\n");
     }
+    if show("tiered") {
+        let sp = c.db.spill_snapshot();
+        let _ = write!(
+            s,
+            "# Tiered\r\ntiered_enabled:{}\r\ntiered_spilled_keys:{}\r\ntiered_spilled_bytes:{}\r\ntiered_spill_writes:{}\r\ntiered_spill_reads:{}\r\ntiered_promotions:{}\r\ntiered_disk_bytes:{}\r\n\r\n",
+            u8::from(sp.enabled),
+            sp.spilled_keys,
+            sp.spilled_bytes,
+            sp.spill_writes,
+            sp.spill_reads,
+            sp.promotions,
+            sp.disk_bytes,
+        );
+    }
     if show("keyspace") {
         s.push_str("# Keyspace\r\n");
         if keys > 0 {
@@ -800,6 +814,10 @@ pub fn memory(c: &mut Ctx, args: &Args) {
                 c.out,
                 (g.entry(i).mem_usage() + if g.tracks_access() { 4 } else { 0 }) as i64,
             );
+        } else if g.lookup_spilled(key, c.clock.ms)
+            && let Some(loc) = g.spilled_loc(key)
+        {
+            reply::int(c.out, loc.index_mem as i64);
         } else if let Some(i) = g.lookup_object(h, key, c.clock.ms) {
             reply::int(c.out, g.object_mem(i) as i64);
         } else {

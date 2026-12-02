@@ -390,6 +390,44 @@ pub fn render_prometheus(shared: &Shared) -> String {
         p.aof_size(),
     );
 
+    let tiered = shared.db.spill_snapshot();
+    gauge_u64(
+        &mut out,
+        "crabcache_tiered_spilled_keys",
+        "Number of keys currently spilled to disk.",
+        tiered.spilled_keys,
+    );
+    gauge_u64(
+        &mut out,
+        "crabcache_tiered_spilled_bytes",
+        "Total logical stored payload bytes currently on disk.",
+        tiered.spilled_bytes,
+    );
+    gauge_u64(
+        &mut out,
+        "crabcache_tiered_disk_bytes",
+        "Current size of on-disk spill segment files in bytes.",
+        tiered.disk_bytes,
+    );
+    counter(
+        &mut out,
+        "crabcache_tiered_spill_writes_total",
+        "Total spill writes to disk segments.",
+        tiered.spill_writes,
+    );
+    counter(
+        &mut out,
+        "crabcache_tiered_spill_reads_total",
+        "Total spill reads from disk segments.",
+        tiered.spill_reads,
+    );
+    counter(
+        &mut out,
+        "crabcache_tiered_promotions_total",
+        "Total spilled keys promoted back to RAM.",
+        tiered.promotions,
+    );
+
     let prefixes = shared.db.prefixes.snapshots();
     let top = &prefixes[..prefixes.len().min(32)];
     if !top.is_empty() {

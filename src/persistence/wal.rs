@@ -6,7 +6,7 @@
 
 use super::crc::crc32c;
 use crate::config::AppendFsync;
-use crate::store::Db;
+use crate::store::{Db, Entry};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ const OP_HDEL: u8 = 7;
 const OP_ZADD: u8 = 8;
 const OP_ZREM: u8 = 9;
 const OP_PREFIX_DEL: u8 = 10;
+const OP_SW_SET: u8 = 11;
 
 #[derive(Clone, Debug)]
 pub enum WalOp {
@@ -66,6 +67,13 @@ pub enum WalOp {
     },
     PrefixDel {
         prefix: Vec<u8>,
+    },
+    SwSet {
+        key: Vec<u8>,
+        value: Vec<u8>,
+        soft_expire_at: u64,
+        hard_expire_at: u64,
+        lease_ms: u64,
     },
 }
 
@@ -486,6 +494,38 @@ fn apply_op(db: &Db, op: WalOp) {
         WalOp::PrefixDel { prefix } => {
             db.prefixes.bump_generation(&prefix);
         }
+        WalOp::SwSet {
+            key,
+            value,
+            soft_expire_at,
+            hard_expire_at,
+            lease_ms,
+        } => {
+            if hard_expire_at != 0 && hard_expire_at <= clock.ms {
+                return;
+            }
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            g.remove_spilled(&key);
+            g.discard_object(hash, &key);
+            let entry = Entry::new(&key, &value, hard_expire_at, g.policy().initial_meta(clock));
+            match g.lookup(hash, &key, 0) {
+                Some(i) => {
+                    g.replace(i, hash, entry);
+                }
+                None => {
+                    g.insert(hash, entry, clock.secs);
+                }
+            }
+            g.set_swr(
+                &key,
+                crate::store::SwrMeta {
+                    soft_expire_at,
+                    lease_ms,
+                    refresh_lease_until: 0,
+                },
+            );
+        }
     }
 }
 
@@ -618,6 +658,20 @@ fn encode_op(out: &mut Vec<u8>, op: &WalOp) {
             out.push(OP_PREFIX_DEL);
             put_bytes(out, prefix);
         }
+        WalOp::SwSet {
+            key,
+            value,
+            soft_expire_at,
+            hard_expire_at,
+            lease_ms,
+        } => {
+            out.push(OP_SW_SET);
+            put_bytes(out, key);
+            put_bytes(out, value);
+            out.extend_from_slice(&soft_expire_at.to_le_bytes());
+            out.extend_from_slice(&hard_expire_at.to_le_bytes());
+            out.extend_from_slice(&lease_ms.to_le_bytes());
+        }
     }
 }
 
@@ -693,6 +747,20 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
         OP_PREFIX_DEL => Ok(WalOp::PrefixDel {
             prefix: take_bytes(&mut body)?,
         }),
+        OP_SW_SET => {
+            let key = take_bytes(&mut body)?;
+            let value = take_bytes(&mut body)?;
+            let soft_expire_at = take_u64(&mut body)?;
+            let hard_expire_at = take_u64(&mut body)?;
+            let lease_ms = take_u64(&mut body)?;
+            Ok(WalOp::SwSet {
+                key,
+                value,
+                soft_expire_at,
+                hard_expire_at,
+                lease_ms,
+            })
+        }
         other => Err(format!("wal unknown op {other}")),
     }
 }

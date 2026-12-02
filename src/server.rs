@@ -73,7 +73,7 @@ pub struct Server {
 impl Server {
     pub async fn bind(config: Config) -> io::Result<Self> {
         let tls_acceptor = tls::build_tls_acceptor(&config).map_err(io::Error::other)?;
-        let shared = Arc::new(Shared::new(config.clone()));
+        let shared = Arc::new(Shared::try_new(config.clone())?);
         shared.persist.load(&shared.db).map_err(io::Error::other)?;
         let bind_tcp = config.port > 0 || config.tls_port == 0;
         let listener = if bind_tcp {
@@ -617,6 +617,7 @@ pub fn log_startup(
         compression_min_size = config.compression_min_size,
         compression_max_bytes_per_tick = config.compression_max_bytes_per_tick,
         compression_time_budget_ms = config.compression_time_budget_ms,
+        spill_dir = ?config.spill_dir,
         "crabcache ready"
     );
     let public_tcp = tcp_addr.is_some_and(|a| !a.ip().is_loopback());

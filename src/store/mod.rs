@@ -7,6 +7,7 @@ pub mod entry;
 pub mod object;
 pub mod prefix;
 pub mod shard;
+pub mod spill;
 
 pub use compress::Codec;
 pub use entry::Entry;
@@ -14,8 +15,10 @@ pub use object::ObjKind;
 pub use object::Object;
 pub use prefix::{PrefixRegistry, PrefixSnapshot};
 pub use shard::{
-    Held, ObjAccess, PackCandidate, PackStats, Shard, ShardStats, SnapEntry, SnapKind,
+    Held, ObjAccess, PackCandidate, PackStats, Shard, ShardStats, SnapEntry, SnapKind, SwrMeta,
+    SwrState,
 };
+pub use spill::{SpillLoc, SpillSnapshot, SpillStore};
 
 use ahash::RandomState;
 use parking_lot::{Mutex, MutexGuard};
@@ -119,6 +122,8 @@ pub struct Db {
     pub codec: Codec,
     /// Global prefix generations, quotas, and per-prefix stats.
     pub prefixes: Arc<PrefixRegistry>,
+    /// Optional Tiered Storage spill store (RAM -> Disk/NVMe). `None` when disabled.
+    pub spill: Option<Arc<SpillStore>>,
     sample_rng: AtomicU64,
 }
 
@@ -145,6 +150,16 @@ pub struct PackWork {
 impl Db {
     /// `shards` is rounded up to a power of two.
     pub fn new(shards: usize, maxmemory: u64, policy: Policy, samples: usize) -> Self {
+        Self::with_spill(shards, maxmemory, policy, samples, None)
+    }
+
+    pub fn with_spill(
+        shards: usize,
+        maxmemory: u64,
+        policy: Policy,
+        samples: usize,
+        spill: Option<Arc<SpillStore>>,
+    ) -> Self {
         let n = shards.clamp(1, 1 << 16).next_power_of_two();
         let hasher = RandomState::new();
         let codec = Codec::new(false, 60, 64);
@@ -152,11 +167,12 @@ impl Db {
         let prefixes = Arc::new(PrefixRegistry::new());
         let shards = (0..n)
             .map(|i| {
-                Padded(Mutex::new(Shard::with_stores(
+                Padded(Mutex::new(Shard::with_tiered(
                     hasher.clone(),
                     0x9E37_79B9_7F4A_7C15 ^ (i as u64 + 1),
                     registry.clone(),
                     Arc::clone(&prefixes),
+                    spill.clone(),
                 )))
             })
             .collect();
@@ -174,6 +190,7 @@ impl Db {
             evict_notify: Notify::new(),
             codec,
             prefixes,
+            spill,
             sample_rng: AtomicU64::new(0x2545_F491_4F6C_DD1D),
         }
     }
@@ -612,9 +629,19 @@ impl Db {
         }
     }
 
+    pub fn spill_snapshot(&self) -> SpillSnapshot {
+        self.spill
+            .as_ref()
+            .map(|s| s.snapshot())
+            .unwrap_or_default()
+    }
+
     pub fn flush(&self) {
         for i in 0..self.shard_count() {
             self.lock(i).clear();
+        }
+        if let Some(spill) = &self.spill {
+            spill.truncate_all();
         }
     }
 
@@ -653,6 +680,15 @@ impl Db {
                 more |= g.sweep_invalidated(budget_per_shard);
             }
             g.maintain();
+        }
+        if let Some(spill) = &self.spill
+            && let Some(seg_id) = spill.next_fragmented_segment()
+        {
+            for i in 0..self.shard_count() {
+                self.lock(i)
+                    .compact_spilled_segment(seg_id, budget_per_shard);
+            }
+            let _ = spill.next_fragmented_segment();
         }
         more
     }
@@ -848,6 +884,34 @@ impl ShardGuard<'_> {
 
     pub fn policy(&self) -> Policy {
         self.db.policy()
+    }
+
+    /// True when RAM headroom allows promoting a spilled entry of size `entry_mem` back to RAM.
+    pub fn can_promote_spilled(&self, key: &[u8], entry_mem: usize) -> bool {
+        let max = self.db.maxmemory();
+        let max_rss = self.db.maxmemory_rss();
+        if max != 0 && self.effective_used() + entry_mem as i64 > max as i64 {
+            return false;
+        }
+        if max_rss != 0 && self.db.cached_rss() > max_rss {
+            return false;
+        }
+        if self.db.prefixes.any_quota() {
+            let p = compress::prefix_of(key);
+            if let Some(st) = self.db.prefixes.get(p) {
+                let pmax = st.maxmemory.load(Relaxed);
+                if pmax != 0
+                    && st
+                        .used_memory_bytes
+                        .load(Relaxed)
+                        .saturating_add(entry_mem as u64)
+                        > pmax
+                {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 

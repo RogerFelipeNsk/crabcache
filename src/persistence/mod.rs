@@ -3,7 +3,7 @@
 //! Both are off unless `--save` or `--appendonly` is set, so a default process stays ephemeral.
 //! Saves never call `fork()`.
 
-mod crc;
+pub(crate) mod crc;
 mod snapshot;
 mod wal;
 

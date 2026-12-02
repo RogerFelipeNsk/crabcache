@@ -8,12 +8,15 @@ mod keys;
 mod prefix;
 mod server;
 mod strings;
+mod swr;
 mod zsets;
 
 use crate::config::Config;
 use crate::persistence::Persist;
 use crate::protocol::{Args, reply};
-use crate::store::{Clock, Db};
+use crate::store::{Clock, Db, SpillStore};
+use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// State shared by all connections.
@@ -26,11 +29,24 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(config: Config) -> Self {
-        let db = Db::new(
+        Self::try_new(config).expect("failed to initialize shared state")
+    }
+
+    pub fn try_new(config: Config) -> io::Result<Self> {
+        let spill = match config.spill_dir.as_deref() {
+            Some(dir) if !dir.trim().is_empty() => Some(Arc::new(SpillStore::open(
+                dir,
+                config.spill_max_bytes,
+                config.spill_min_size as usize,
+            )?)),
+            _ => None,
+        };
+        let db = Db::with_spill(
             config.shard_count(),
             config.maxmemory,
             config.maxmemory_policy,
             config.maxmemory_samples,
+            spill,
         );
         db.set_maxmemory_rss(config.maxmemory_rss);
         db.codec.set_enabled(config.compression);
@@ -50,12 +66,12 @@ impl Shared {
         db.codec
             .set_latency_target_us(config.compression_latency_target_us);
         let persist = Persist::from_config(&config);
-        Self {
+        Ok(Self {
             db,
             config,
             stats: Stats::default(),
             persist,
-        }
+        })
     }
 }
 
@@ -302,6 +318,8 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"PREFIX.BUMP" => (prefix::del, 2, "prefix.bump"),
         b"PREFIX.CONFIG" => (prefix::config, -3, "prefix.config"),
         b"PREFIX.INFO" => (prefix::info, -1, "prefix.info"),
+        b"SW.SET" => (swr::sw_set, -7, "sw.set"),
+        b"SW.GET" => (swr::sw_get, 2, "sw.get"),
         _ => return None,
     })
 }
