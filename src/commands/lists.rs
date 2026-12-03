@@ -1,6 +1,6 @@
 //! List commands, including non-blocking shard-lock-free `BLPOP`/`BRPOP`.
 
-use super::{BlockListReq, Ctx, Session, Shared};
+use super::{BlockListReq, BlockReq, Ctx, Session, Shared};
 use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
 use crate::store::{Clock, Db, ObjAccess, OutOfMemory, ShardGuard};
@@ -332,11 +332,11 @@ fn bpop_generic(c: &mut Ctx, args: &Args, left: bool) {
             if c.session.in_exec {
                 reply::null_array(c.out, c.session.resp3);
             } else {
-                c.block = Some(BlockListReq {
+                c.block = Some(BlockReq::List(BlockListReq {
                     keys,
                     left,
                     timeout,
-                });
+                }));
             }
         }
     }

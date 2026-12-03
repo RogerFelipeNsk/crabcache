@@ -454,7 +454,14 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             stream.write_all(&out).await?;
                             out.clear();
                         }
-                        commands::wait_block_list(shared, &session, req, &mut out).await;
+                        match req {
+                            commands::BlockReq::List(r) => {
+                                commands::wait_block_list(shared, &session, r, &mut out).await;
+                            }
+                            commands::BlockReq::Stream(r) => {
+                                commands::wait_block_stream(shared, &session, r, &mut out).await;
+                            }
+                        }
                         stream.write_all(&out).await?;
                         out.clear();
                         continue;

@@ -10,11 +10,13 @@ mod lua;
 mod prefix;
 mod server;
 mod sets;
+mod streams;
 mod strings;
 mod swr;
 mod zsets;
 
 pub use lists::wait_block_list;
+pub use streams::{BlockStreamReq, wait_block_stream};
 
 use crate::config::Config;
 use crate::lua::LuaEngine;
@@ -154,6 +156,12 @@ pub struct BlockListReq {
     pub timeout: Option<std::time::Duration>,
 }
 
+/// Deferred blocking request returned by `BLPOP`/`BRPOP` or `XREAD`/`XREADGROUP`.
+pub enum BlockReq {
+    List(BlockListReq),
+    Stream(BlockStreamReq),
+}
+
 /// Everything a command handler needs.
 pub struct Ctx<'a> {
     pub shared: &'a Shared,
@@ -161,7 +169,7 @@ pub struct Ctx<'a> {
     pub session: &'a mut Session,
     pub clock: Clock,
     pub out: &'a mut Vec<u8>,
-    pub block: Option<BlockListReq>,
+    pub block: Option<BlockReq>,
 }
 
 /// Arity as in the Redis command table: `n` exact, `-n` at least n (both counting the command name).
@@ -179,7 +187,7 @@ pub fn execute(
     args: &Args,
     clock: Clock,
     out: &mut Vec<u8>,
-) -> Option<BlockListReq> {
+) -> Option<BlockReq> {
     let name = args.get(0);
     let mut upper = [0u8; 24];
     let cmd: &[u8] = if name.len() <= upper.len() {
@@ -372,6 +380,19 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"EVAL_RO" => (lua::eval_ro, -3, "eval_ro"),
         b"EVALSHA_RO" => (lua::evalsha_ro, -3, "evalsha_ro"),
         b"SCRIPT" => (lua::script, -2, "script"),
+        b"XADD" => (streams::xadd, -5, "xadd"),
+        b"XLEN" => (streams::xlen, 2, "xlen"),
+        b"XRANGE" => (streams::xrange, -4, "xrange"),
+        b"XREVRANGE" => (streams::xrevrange, -4, "xrevrange"),
+        b"XDEL" => (streams::xdel, -3, "xdel"),
+        b"XTRIM" => (streams::xtrim, -4, "xtrim"),
+        b"XREAD" => (streams::xread, -4, "xread"),
+        b"XGROUP" => (streams::xgroup, -2, "xgroup"),
+        b"XREADGROUP" => (streams::xreadgroup, -7, "xreadgroup"),
+        b"XACK" => (streams::xack, -4, "xack"),
+        b"XPENDING" => (streams::xpending, -3, "xpending"),
+        b"XCLAIM" => (streams::xclaim, -6, "xclaim"),
+        b"XINFO" => (streams::xinfo, -3, "xinfo"),
         _ => return None,
     })
 }

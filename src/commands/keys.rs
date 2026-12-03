@@ -288,6 +288,7 @@ pub fn type_(c: &mut Ctx, args: &Args) {
         Some("zset") => b"zset",
         Some("list") => b"list",
         Some("set") => b"set",
+        Some("stream") => b"stream",
         Some(_) => b"string",
         None => b"none",
     };
@@ -370,7 +371,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
             let name = v.to_ascii_lowercase();
             if !matches!(
                 name.as_slice(),
-                b"string" | b"hash" | b"zset" | b"list" | b"set"
+                b"string" | b"hash" | b"zset" | b"list" | b"set" | b"stream"
             ) {
                 return reply::error(c.out, "ERR unknown type name");
             }
@@ -439,6 +440,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
                     ObjKind::ZSet => b"zset",
                     ObjKind::List => b"list",
                     ObjKind::Set => b"set",
+                    ObjKind::Stream => b"stream",
                 };
                 let key = g.object_key(idx);
                 if want(&type_filter, name)
@@ -527,7 +529,7 @@ fn rename_generic(c: &mut Ctx, args: &Args, nx: bool) {
     let (src, dst) = (args.get(1), args.get(2));
     let (hs, hd) = (c.db.hash(src), c.db.hash(dst));
     let (ss, sd) = (c.db.shard_index(hs), c.db.shard_index(hd));
-    let result: Result<Option<bool>, &str> = if ss == sd {
+    let result: Result<Option<Option<ObjKind>>, &str> = if ss == sd {
         let mut g = c.db.lock(ss);
         rename_same_shard(&mut g, (src, hs), (dst, hd), c.clock, nx)
     } else {
@@ -542,13 +544,15 @@ fn rename_generic(c: &mut Ctx, args: &Args, nx: bool) {
     };
     match result {
         Err(e) => reply::error(c.out, e),
-        Ok(Some(is_list)) => {
+        Ok(Some(kind)) => {
             c.shared.persist.note(WalOp::Rename {
                 from: src.to_vec(),
                 to: dst.to_vec(),
             });
-            if is_list {
-                c.db.list_waiters.notify(dst, usize::MAX);
+            match kind {
+                Some(ObjKind::List) => c.db.list_waiters.notify(dst, usize::MAX),
+                Some(ObjKind::Stream) => c.db.stream_waiters.notify_all(dst),
+                _ => {}
             }
             if nx {
                 reply::int(c.out, 1);
@@ -560,8 +564,11 @@ fn rename_generic(c: &mut Ctx, args: &Args, nx: bool) {
     }
 }
 
-fn is_held_list(held: &crate::store::Held) -> bool {
-    matches!(held, crate::store::Held::Obj(o) if o.kind() == ObjKind::List)
+fn held_obj_kind(held: &crate::store::Held) -> Option<ObjKind> {
+    match held {
+        crate::store::Held::Obj(o) => Some(o.kind()),
+        crate::store::Held::Str(_) => None,
+    }
 }
 
 fn rename_same_shard(
@@ -570,12 +577,12 @@ fn rename_same_shard(
     (dst, hd): (&[u8], u64),
     clock: Clock,
     nx: bool,
-) -> Result<Option<bool>, &'static str> {
+) -> Result<Option<Option<ObjKind>>, &'static str> {
     if g.value_kind(hs, src, clock.ms).is_none() {
         return Err("ERR no such key");
     }
     if src == dst {
-        return Ok(if nx { None } else { Some(false) });
+        return Ok(if nx { None } else { Some(None) });
     }
     if g.value_kind(hd, dst, clock.ms).is_some() {
         if nx {
@@ -586,9 +593,9 @@ fn rename_same_shard(
     let Some(held) = g.take_key(hs, src, clock.ms) else {
         return Err("ERR no such key");
     };
-    let is_list = is_held_list(&held);
+    let kind = held_obj_kind(&held);
     g.put_held(hd, held.with_key(dst), clock.secs);
-    Ok(Some(is_list))
+    Ok(Some(kind))
 }
 
 fn rename_across(
@@ -598,7 +605,7 @@ fn rename_across(
     (dst, hd): (&[u8], u64),
     clock: Clock,
     nx: bool,
-) -> Result<Option<bool>, &'static str> {
+) -> Result<Option<Option<ObjKind>>, &'static str> {
     if gs.value_kind(hs, src, clock.ms).is_none() {
         return Err("ERR no such key");
     }
@@ -611,9 +618,9 @@ fn rename_across(
     let Some(held) = gs.take_key(hs, src, clock.ms) else {
         return Err("ERR no such key");
     };
-    let is_list = is_held_list(&held);
+    let kind = held_obj_kind(&held);
     gd.put_held(hd, held.with_key(dst), clock.secs);
-    Ok(Some(is_list))
+    Ok(Some(kind))
 }
 
 pub fn rename(c: &mut Ctx, args: &Args) {

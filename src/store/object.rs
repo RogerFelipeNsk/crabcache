@@ -2,6 +2,7 @@
 //! the string fast path keeps its layout. Each object owns its key, key-level deadline, eviction
 //! metadata, and a logical byte count that the shard adds to `used`.
 
+use super::stream::{StreamObj, StreamSnap};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -16,6 +17,7 @@ pub enum ObjKind {
     ZSet,
     List,
     Set,
+    Stream,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,6 +112,7 @@ enum Body {
     ZSet(ZSetObj),
     List(ListObj),
     Set(SetObj),
+    Stream(StreamObj),
 }
 
 pub struct Object {
@@ -194,12 +197,24 @@ impl Object {
         }
     }
 
+    pub fn new_stream(key: &[u8], meta: u32) -> Self {
+        Self {
+            mem: OBJ_BASE + key.len(),
+            key: key.into(),
+            expire_at: 0,
+            meta,
+            generation: 0,
+            body: Body::Stream(StreamObj::new()),
+        }
+    }
+
     pub fn kind(&self) -> ObjKind {
         match self.body {
             Body::Hash(_) => ObjKind::Hash,
             Body::ZSet(_) => ObjKind::ZSet,
             Body::List(_) => ObjKind::List,
             Body::Set(_) => ObjKind::Set,
+            Body::Stream(_) => ObjKind::Stream,
         }
     }
 
@@ -223,6 +238,7 @@ impl Object {
             Body::ZSet(z) => z.scores.is_empty(),
             Body::List(l) => l.items.is_empty(),
             Body::Set(s) => s.members.is_empty(),
+            Body::Stream(s) => !s.initialized,
         }
     }
 
@@ -281,6 +297,37 @@ impl Object {
             Body::Set(s) => s,
             _ => unreachable!("set operation on non-set object"),
         }
+    }
+
+    pub fn stream(&self) -> &StreamObj {
+        match &self.body {
+            Body::Stream(s) => s,
+            _ => unreachable!("stream operation on non-stream object"),
+        }
+    }
+
+    pub fn with_stream_mut<T>(&mut self, f: impl FnOnce(&mut StreamObj) -> T) -> T {
+        let out = match &mut self.body {
+            Body::Stream(s) => f(s),
+            _ => unreachable!("stream operation on non-stream object"),
+        };
+        let data_mem = match &self.body {
+            Body::Stream(s) => s.data_mem(),
+            _ => 0,
+        };
+        self.mem = OBJ_BASE + self.key.len() + data_mem;
+        out
+    }
+
+    pub fn stream_snapshot(&self) -> StreamSnap {
+        let Body::Stream(s) = &self.body else {
+            return StreamObj::new().snapshot();
+        };
+        s.snapshot()
+    }
+
+    pub fn restore_stream(&mut self, snap: &StreamSnap) {
+        self.with_stream_mut(|s| s.restore(snap));
     }
 
     fn remove_field_raw(&mut self, field: &[u8]) -> Option<Field> {
