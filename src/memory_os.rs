@@ -16,10 +16,10 @@ pub fn resident_size() -> u64 {
 
 #[cfg(target_os = "linux")]
 fn os_resident_size() -> u64 {
-    if let Ok(text) = std::fs::read_to_string("/proc/self/status") {
-        if let Some(bytes) = parse_status_vm_rss(&text) {
-            return bytes;
-        }
+    if let Ok(text) = std::fs::read_to_string("/proc/self/status")
+        && let Some(bytes) = parse_status_vm_rss(&text)
+    {
+        return bytes;
     }
     linux_statm_rss().unwrap_or(0)
 }
