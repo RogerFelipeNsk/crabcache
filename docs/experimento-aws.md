@@ -205,3 +205,30 @@ Ao executar este plano, siga rigorosamente estas etapas e travas de segurança:
 - O simulador em EC2 representa fielmente concorrência, reutilização de conexões e *connection storms*, mas não substitui 100% o escalonamento interno gerenciado do serviço AWS Lambda — por isso existe a validação complementar **E8** com Lambdas reais.
 - Resultados de 100 para 1.000 workers não devem ser extrapolados linearmente sem observar gargalos de rede/CPU/file descriptors.
 - Todo número publicado no `REPORT.md` deve vir diretamente do `raw.json` preservado, com mediana e faixa `[mín–máx]`.
+
+---
+
+## 11. Guia de Dimensionamento e Custo (Quando Usar Cache + Redis vs CrabCache)
+
+> Números baseados nos resultados medidos no experimento AWS (`benchmarks/aws_experiment/results/2026-12-03_032305Z/REPORT.md`) e preços on-demand em `us-east-1` (Graviton3 ARM64).
+
+### Quando NÃO precisa de cache vs quando ele se torna necessário
+
+- **Não coloque cache ainda** se sua carga de leitura for baixa/moderada (**< 300–500 req/s**), o banco estiver abaixo de ~40% de CPU e um P99 de 10–30 ms atender o SLA. Cache introduz custo fixo, invalidação e um componente a mais para operar.
+- **Ponto de inflexão (quando o cache se paga sozinho):** no cenário `E3` na AWS, o **PostgreSQL 16 (`m7g.xlarge`, 4 vCPU, 16 GiB, ~$119/mês)** atingiu saturação total de CPU (~400–500% em 4 vCPUs) entre **5.800 e 6.700 QPS** — o que equivale a ~**2.000 req/s** com 3 leituras por usuário. Em vez de subir o banco para `m7g.4xlarge` (~$476/mês) ou pagar Read Replicas, uma camada de cache absorve **95%–99%** das leituras e eleva o teto para **60k–170k+ req/s** com P99 < 2 ms.
+
+### Dimensionamento de RAM e Custo: Redis 8 vs CrabCache + CrabPack
+
+Três fatores medidos no Linux (EC2) reduzem o tamanho de instância necessário no CrabCache:
+1. **Compressão real de `VmRSS` no Linux (`E5`):** sobre `494,7 MiB` de JSON, Redis consumiu **`607,7 MiB`** (`1,23×`), enquanto CrabCache + CrabPack (`auto`) consumiu **`59,0 MiB`** (**−90,3%**). Para planejamento conservador de produção (dados menos uniformes que JSON sintético), a tabela abaixo usa **2,5× de compressão conservadora**.
+2. **Persistência Forkless (`E6`):** no Redis, `BGSAVE` com `fork()` CoW dobrou o pico de RSS (`647 → 1.248 MiB`, `+600,7 MiB`), exigindo ~`2,5×` o payload bruto em RAM; no CrabCache, o overhead foi de apenas `+19,2 MiB`.
+3. **Multi-core sem Cluster (`E1`):** 1 nó `c7g.xlarge` de Redis satura em ~`180k ops/s` (1 vCPU); acima disso exige Redis Cluster (mínimo 3 nós), enquanto o CrabCache entregou até `519k ops/s` num único nó.
+
+| Cenário de Produção (com `BGSAVE` ligado) | **Redis 8** (RAM necessária + Instância) | **CrabCache + CrabPack** *(conservador 2,5×)* | Economia Mensal |
+|---|---|---|---|
+| **Base de `3 GiB` JSON** *(~100k ops/s)* | Normal `3,7 GiB` · Pico `BGSAVE` **`~7,4 GiB`** → **`r7g.large` (16 GiB)** (~**$78/mês** EC2 · ~$131/mês ElastiCache) | Normal `~1,4 GiB` · Pico `BGSAVE` **`~1,8 GiB`** → **`c7g.large` (4 GiB, 2 vCPU)** (~**$53/mês**) ou **`t4g.medium` (4 GiB)** (~**$25/mês** em carga moderada) | **−32% a −68%** *(16 GB → 4 GB)* |
+| **Base de `10 GiB` JSON** *(~300k ops/s)* | Normal `12,3 GiB` · Pico `BGSAVE` **`~25 GiB`** + >180k ops/s → **3 nós `r7g.large` Cluster** (~**$234/mês** EC2 · ~$393/mês ElastiCache) | Normal `~4,5 GiB` · Pico `BGSAVE` **`~5,5 GiB`** + 4 vCPUs (até 500k ops/s) → **1 nó `c7g.xlarge` (8 GiB)** (~**$105/mês**) | **−55% a −73%** *(3×16 GB → 1×8 GB)* |
+| **Base de `25 GiB` JSON** *(quente + frio)* | Pico `BGSAVE` **`~60 GiB`** → **`r7g.2xlarge` (64 GiB)** (~**$312/mês**) | Com CrabPack (`~11 GiB`) → **`r7g.large` (16 GiB, ~$78/mês)** — ou com **`--spill-dir` NVMe** em **`c7g.xlarge` (8 GiB, ~$105/mês)** | **−66% a −75%** |
+
+### Custo indireto evitado no PostgreSQL (Anti-Stampede `E4`)
+No pico das 8h com `1.000` workers simultâneos, o Redis deixou passar **3.089 queries** no PostgreSQL contra **40 queries** no CrabCache com `SW.SET`/`SW.GET` (**−98,7%**), evitando o superdimensionamento do banco primário só para absorver ondas de expiração de cache.
