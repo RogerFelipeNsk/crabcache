@@ -385,6 +385,20 @@ impl Replication {
         self.master_offset.load(Acquire)
     }
 
+    /// Returns the replication offset relevant to this node's current role:
+    /// `applied_offset` when acting as a replica, `master_offset` when primary.
+    pub fn offset(&self) -> u64 {
+        if self.is_replica() {
+            self.upstream.lock().applied_offset
+        } else {
+            self.master_offset.load(Acquire)
+        }
+    }
+
+    pub fn is_link_up(&self) -> bool {
+        self.upstream.lock().link_up
+    }
+
     pub fn repl_id(&self) -> String {
         self.repl_id.read().clone()
     }

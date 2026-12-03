@@ -94,6 +94,7 @@ pub struct Server {
     tls_listener: Option<TcpListener>,
     tls_acceptor: Option<TlsAcceptor>,
     metrics_listener: Option<TcpListener>,
+    bus_listener: Option<TcpListener>,
     shared: Arc<Shared>,
 }
 
@@ -125,20 +126,33 @@ impl Server {
         } else {
             None
         };
-        if let Some(l) = &listener
+        let actual_client_port = if let Some(l) = &listener
             && let Ok(addr) = l.local_addr()
         {
             shared.repl.set_listening_port(addr.port());
+            addr.port()
         } else if let Some(l) = &tls_listener
             && let Ok(addr) = l.local_addr()
         {
             shared.repl.set_listening_port(addr.port());
-        }
+            addr.port()
+        } else {
+            config.port
+        };
+        let bus_listener = if config.cluster_enabled {
+            let (bl, bus_port) =
+                crate::cluster::bus::bind_bus_listener(&config, actual_client_port).await?;
+            shared.cluster.set_ports(actual_client_port, bus_port);
+            Some(bl)
+        } else {
+            None
+        };
         Ok(Self {
             listener,
             tls_listener,
             tls_acceptor,
             metrics_listener,
+            bus_listener,
             shared,
         })
     }
@@ -180,6 +194,7 @@ impl Server {
             tls_listener,
             tls_acceptor,
             metrics_listener,
+            bus_listener,
             shared,
         } = self;
         let (stop_tx, stop_rx) = watch::channel(false);
@@ -211,6 +226,13 @@ impl Server {
             Arc::clone(&shared),
             stop_rx.clone(),
         ));
+        let cluster_bus = bus_listener.map(|bl| {
+            tokio::spawn(crate::cluster::bus::cluster_bus_task(
+                bl,
+                Arc::clone(&shared),
+                stop_rx.clone(),
+            ))
+        });
         let metrics =
             metrics_listener.map(|l| tokio::spawn(metrics_http::serve(l, Arc::clone(&shared))));
         let autosave_shared = Arc::clone(&shared);
@@ -259,6 +281,9 @@ impl Server {
         rss.abort();
         autosave.abort();
         repl_sup.abort();
+        if let Some(cb) = cluster_bus {
+            cb.abort();
+        }
         if let Some(m) = metrics {
             m.abort();
         }
@@ -543,6 +568,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             commands::BlockReq::Wait(r) => {
                                 commands::wait_block_wait(shared, r, &mut out).await;
+                            }
+                            commands::BlockReq::Migrate(r) => {
+                                commands::wait_block_migrate(shared, r, &mut out).await;
                             }
                         }
                         stream.write_all(&out).await?;

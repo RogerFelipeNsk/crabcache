@@ -245,6 +245,32 @@ pub struct Config {
     /// Circular in-memory replication WAL backlog size (for partial resync).
     #[arg(long, env = "CRABCACHE_REPL_BACKLOG_SIZE", default_value = "16mb", value_parser = parse_mem_arg)]
     pub repl_backlog_size: u64,
+
+    /// Enable Redis Cluster compatible distributed sharding (16,384 hash slots).
+    #[arg(
+        long,
+        env = "CRABCACHE_CLUSTER_ENABLED",
+        default_value_t = false,
+        action = clap::ArgAction::Set
+    )]
+    pub cluster_enabled: bool,
+
+    /// Cluster node failure detection timeout in milliseconds.
+    #[arg(
+        long,
+        env = "CRABCACHE_CLUSTER_NODE_TIMEOUT",
+        default_value_t = 15_000,
+        value_parser = clap::value_parser!(u64).range(100..)
+    )]
+    pub cluster_node_timeout: u64,
+
+    /// Public IP announced by this node in cluster gossip and MOVED/ASK redirects.
+    #[arg(long, env = "CRABCACHE_CLUSTER_ANNOUNCE_IP")]
+    pub cluster_announce_ip: Option<String>,
+
+    /// Cluster bus TCP port (defaults to `port + 10000`).
+    #[arg(long, env = "CRABCACHE_CLUSTER_BUS_PORT")]
+    pub cluster_bus_port: Option<u16>,
 }
 
 impl Config {

@@ -497,6 +497,29 @@ const COMMANDS: &[CmdDef] = &[
     ),
     def(b"XCLAIM", "xclaim", cat::WRITE | cat::STREAM, KeySpec::Arg1),
     def(b"XINFO", "xinfo", cat::READ | cat::STREAM, KeySpec::Arg2),
+    // Cluster & migration
+    def(
+        b"CLUSTER",
+        "cluster",
+        cat::ADMIN | cat::DANGEROUS,
+        KeySpec::None,
+    ),
+    def(b"ASKING", "asking", cat::CONNECTION, KeySpec::None),
+    def(b"READONLY", "readonly", cat::CONNECTION, KeySpec::None),
+    def(b"READWRITE", "readwrite", cat::CONNECTION, KeySpec::None),
+    def(
+        b"MIGRATE",
+        "migrate",
+        cat::ADMIN | cat::DANGEROUS,
+        KeySpec::None,
+    ),
+    def(b"DUMP", "dump", cat::READ | cat::KEYSPACE, KeySpec::Arg1),
+    def(
+        b"RESTORE",
+        "restore",
+        cat::WRITE | cat::KEYSPACE | cat::DANGEROUS,
+        KeySpec::Arg1,
+    ),
 ];
 
 const fn build_all_mask() -> CmdMask {
@@ -551,9 +574,22 @@ fn command_index_ci(name: &str) -> Option<usize> {
     command_index_upper(upper.as_bytes())
 }
 
+/// Visits every key argument of `cmd_upper` using the shared ACL key-extraction rules.
+/// Returns `false` immediately if `f` returns `false`.
+pub fn visit_command_keys<'a, F: FnMut(&'a [u8]) -> bool>(
+    cmd_upper: &[u8],
+    args: &Args<'a>,
+    f: F,
+) -> bool {
+    let Some(idx) = command_index_upper(cmd_upper) else {
+        return true;
+    };
+    visit_keys(COMMANDS[idx].keys, args, f)
+}
+
 /// Visits every key argument extracted for `cmd`. Stops early and returns `false` if `f` returns
 /// `false`.
-fn visit_keys<F: FnMut(&[u8]) -> bool>(spec: KeySpec, args: &Args, mut f: F) -> bool {
+fn visit_keys<'a, F: FnMut(&'a [u8]) -> bool>(spec: KeySpec, args: &Args<'a>, mut f: F) -> bool {
     match spec {
         KeySpec::None => true,
         KeySpec::Arg1 => args.len() < 2 || f(args.get(1)),
@@ -631,8 +667,8 @@ fn visit_keys<F: FnMut(&[u8]) -> bool>(spec: KeySpec, args: &Args, mut f: F) -> 
     }
 }
 
-fn visit_stream_read_keys<F: FnMut(&[u8]) -> bool>(
-    args: &Args,
+fn visit_stream_read_keys<'a, F: FnMut(&'a [u8]) -> bool>(
+    args: &Args<'a>,
     mut i: usize,
     allow_noack: bool,
     mut f: F,

@@ -58,6 +58,8 @@ pub fn reset(c: &mut Ctx, _args: &Args) {
     c.session.clear_pubsub();
     c.session.name = None;
     c.session.resp3 = false;
+    c.session.asking = false;
+    c.session.read_only = false;
     c.session.username = "default".to_string();
     c.session.authenticated = c.shared.acl.can_auto_auth_default();
     reply::simple(c.out, b"RESET");
@@ -165,7 +167,12 @@ pub fn hello(c: &mut Ctx, args: &Args) {
     } else {
         "master"
     };
-    for (k, v) in [("mode", "standalone"), ("role", role)] {
+    let mode = if c.shared.cluster.is_enabled() {
+        "cluster"
+    } else {
+        "standalone"
+    };
+    for (k, v) in [("mode", mode), ("role", role)] {
         reply::bulk(c.out, k.as_bytes());
         reply::bulk(c.out, v.as_bytes());
     }
@@ -343,6 +350,33 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
             "repl-backlog-size",
             c.shared.repl.backlog_size().to_string(),
         ),
+        (
+            "cluster-enabled",
+            if c.shared.cluster.is_enabled() {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        ),
+        (
+            "cluster-node-timeout",
+            c.shared.cluster.node_timeout_ms().to_string(),
+        ),
+        (
+            "cluster-require-full-coverage",
+            if c.shared.cluster.require_full_coverage() {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        ),
+        (
+            "cluster-announce-ip",
+            c.shared.cluster.announce_ip().to_string(),
+        ),
+        ("cluster-bus-port", c.shared.cluster.bus_port().to_string()),
     ]
 }
 
@@ -391,6 +425,8 @@ pub fn config(c: &mut Ctx, args: &Args) {
                 LuaTimeLimit(u64),
                 ReplicaReadOnly(bool),
                 ReplBacklogSize(usize),
+                ClusterNodeTimeout(u64),
+                ClusterRequireFullCoverage(bool),
             }
             // Validate everything before applying anything, like Redis.
             let mut updates = Vec::new();
@@ -553,6 +589,19 @@ pub fn config(c: &mut Ctx, args: &Args) {
                         }
                         None => return reply::error(c.out, &bad()),
                     },
+                    b"cluster-node-timeout" => match parse_i64(v).filter(|&n| n >= 100) {
+                        Some(n) => updates.push(Update::ClusterNodeTimeout(n as u64)),
+                        None => return reply::error(c.out, &bad()),
+                    },
+                    b"cluster-require-full-coverage" => match v.to_ascii_lowercase().as_slice() {
+                        b"yes" | b"true" | b"1" => {
+                            updates.push(Update::ClusterRequireFullCoverage(true))
+                        }
+                        b"no" | b"false" | b"0" => {
+                            updates.push(Update::ClusterRequireFullCoverage(false))
+                        }
+                        _ => return reply::error(c.out, &bad()),
+                    },
                     _ => {
                         return reply::error(
                             c.out,
@@ -592,6 +641,10 @@ pub fn config(c: &mut Ctx, args: &Args) {
                     Update::LuaTimeLimit(ms) => c.shared.lua.time_limit_ms.store(ms, Relaxed),
                     Update::ReplicaReadOnly(on) => c.shared.repl.set_read_only(on),
                     Update::ReplBacklogSize(sz) => c.shared.repl.set_backlog_size(sz),
+                    Update::ClusterNodeTimeout(ms) => c.shared.cluster.set_node_timeout_ms(ms),
+                    Update::ClusterRequireFullCoverage(on) => {
+                        c.shared.cluster.set_require_full_coverage(on)
+                    }
                 }
             }
             reply::ok(c.out);
@@ -694,9 +747,14 @@ pub fn info(c: &mut Ctx, args: &Args) {
     let mut s = String::new();
     if show("server") {
         let up = c.db.uptime_secs();
+        let mode = if c.shared.cluster.is_enabled() {
+            "cluster"
+        } else {
+            "standalone"
+        };
         let _ = write!(
             s,
-            "# Server\r\nredis_version:7.4.0\r\ncrabcache_version:{}\r\nredis_mode:standalone\r\nos:{} {}\r\narch_bits:64\r\nprocess_id:{}\r\ntcp_port:{}\r\nuptime_in_seconds:{up}\r\nuptime_in_days:{}\r\nio_threads_active:{}\r\n\r\n",
+            "# Server\r\nredis_version:7.4.0\r\ncrabcache_version:{}\r\nredis_mode:{mode}\r\nos:{} {}\r\narch_bits:64\r\nprocess_id:{}\r\ntcp_port:{}\r\nuptime_in_seconds:{up}\r\nuptime_in_days:{}\r\nio_threads_active:{}\r\n\r\n",
             crate::VERSION,
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -870,6 +928,13 @@ pub fn info(c: &mut Ctx, args: &Args) {
     if show("replication") {
         c.shared.repl.format_info(&mut s);
         s.push_str("\r\n");
+    }
+    if show("cluster") {
+        let _ = write!(
+            s,
+            "# Cluster\r\ncluster_enabled:{}\r\n\r\n",
+            u8::from(c.shared.cluster.is_enabled())
+        );
     }
     if show("keyspace") {
         s.push_str("# Keyspace\r\n");

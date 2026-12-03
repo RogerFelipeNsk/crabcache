@@ -4,6 +4,7 @@
 //! differential test suite checks this against a real Redis.
 
 mod acl;
+mod cluster;
 mod hashes;
 mod keys;
 mod lists;
@@ -18,11 +19,13 @@ mod strings;
 mod swr;
 mod zsets;
 
+pub use cluster::{BlockMigrateReq, wait_block_migrate};
 pub use lists::wait_block_list;
 pub use replication::{BlockWaitReq, wait_block_wait};
 pub use streams::{BlockStreamReq, wait_block_stream};
 
 use crate::acl::{AccessError, AclRegistry};
+use crate::cluster::{ClusterState, RouteDecision, slot::key_slot};
 use crate::config::Config;
 use crate::lua::LuaEngine;
 use crate::persistence::Persist;
@@ -45,6 +48,7 @@ pub struct Shared {
     pub lua: LuaEngine,
     pub pubsub: PubSub,
     pub acl: AclRegistry,
+    pub cluster: Arc<ClusterState>,
 }
 
 impl Shared {
@@ -98,6 +102,7 @@ impl Shared {
         persist.set_replication(Arc::clone(&repl));
         let lua = LuaEngine::new(config.lua_time_limit);
         let acl = AclRegistry::new(config.requirepass.as_deref());
+        let cluster = Arc::new(ClusterState::from_config(&config));
         Ok(Self {
             db,
             config,
@@ -107,6 +112,7 @@ impl Shared {
             lua,
             pubsub: PubSub::new(),
             acl,
+            cluster,
         })
     }
 }
@@ -149,6 +155,10 @@ pub struct Session {
     pub(crate) repl_port: Option<u16>,
     /// Set by `REPLSYNC <repl_id> <offset>` to hand the socket over to replication streaming.
     pub(crate) pending_replsync: Option<(String, i64)>,
+    /// Set by `ASKING` for the immediately following command in Cluster Mode.
+    pub(crate) asking: bool,
+    /// Set by `READONLY` on a cluster replica connection to allow reading master slots.
+    pub(crate) read_only: bool,
 }
 
 struct Txn {
@@ -178,6 +188,8 @@ impl Session {
             pending_pubsub: None,
             repl_port: None,
             pending_replsync: None,
+            asking: false,
+            read_only: false,
         }
     }
 
@@ -273,11 +285,12 @@ pub struct BlockListReq {
     pub timeout: Option<std::time::Duration>,
 }
 
-/// Deferred blocking request returned by `BLPOP`/`BRPOP`, `XREAD`/`XREADGROUP`, or `WAIT`.
+/// Deferred blocking request returned by `BLPOP`/`BRPOP`, `XREAD`/`XREADGROUP`, `WAIT`, or `MIGRATE`.
 pub enum BlockReq {
     List(BlockListReq),
     Stream(BlockStreamReq),
     Wait(BlockWaitReq),
+    Migrate(BlockMigrateReq),
 }
 
 /// Everything a command handler needs.
@@ -397,9 +410,17 @@ pub fn execute(
         return None;
     }
     if !check_acl(c, cmd, lname, args) {
+        if cmd != b"ASKING" {
+            c.session.asking = false;
+        }
+        return None;
+    }
+    if c.shared.cluster.is_enabled() && !check_cluster_route(c, cmd, args) {
+        c.session.asking = false;
         return None;
     }
     if c.shared.repl.is_read_only_replica() && is_write_command(cmd, args) {
+        c.session.asking = false;
         reply::error(
             c.out,
             "READONLY You can't write against a read only replica.",
@@ -408,7 +429,91 @@ pub fn execute(
     }
     let _repl_write_guard = c.shared.repl.enter_write();
     handler(c, args);
+    if cmd != b"ASKING" {
+        c.session.asking = false;
+    }
     ctx.block
+}
+
+fn check_cluster_route(c: &mut Ctx, cmd: &[u8], args: &Args) -> bool {
+    let mut first_key: Option<&[u8]> = None;
+    let mut first_slot: u16 = 0;
+    let mut extra_keys: Vec<&[u8]> = Vec::new();
+    let mut cross_slot = false;
+
+    crate::acl::visit_command_keys(cmd, args, |k| {
+        let s = key_slot(k);
+        match first_key {
+            None => {
+                first_key = Some(k);
+                first_slot = s;
+            }
+            Some(_) => {
+                if s != first_slot {
+                    cross_slot = true;
+                    return false;
+                }
+                extra_keys.push(k);
+            }
+        }
+        true
+    });
+
+    let Some(fk) = first_key else {
+        return true;
+    };
+    if cross_slot {
+        reply::error(
+            c.out,
+            "CROSSSLOT Keys in request don't hash to the same slot",
+        );
+        return false;
+    }
+
+    match c.shared.cluster.route_slot(
+        first_slot,
+        is_write_command(cmd, args),
+        c.session.read_only,
+        c.session.asking,
+    ) {
+        RouteDecision::Local => true,
+        RouteDecision::ClusterDown => {
+            reply::error(c.out, "CLUSTERDOWN Hash slot not served");
+            false
+        }
+        RouteDecision::Moved { slot, ip, port } => {
+            reply::error(c.out, &format!("MOVED {slot} {ip}:{port}"));
+            false
+        }
+        RouteDecision::CheckMigrating { slot, ip, port } => {
+            if all_keys_exist(c.db, fk, &extra_keys, c.clock.ms) {
+                true
+            } else {
+                reply::error(c.out, &format!("ASK {slot} {ip}:{port}"));
+                false
+            }
+        }
+        RouteDecision::CheckImporting {
+            slot,
+            owner_ip,
+            owner_port,
+        } => {
+            if all_keys_exist(c.db, fk, &extra_keys, c.clock.ms) {
+                true
+            } else {
+                reply::error(c.out, &format!("MOVED {slot} {owner_ip}:{owner_port}"));
+                false
+            }
+        }
+    }
+}
+
+fn all_keys_exist(db: &Db, first: &[u8], rest: &[&[u8]], now_ms: u64) -> bool {
+    let exists = |k: &[u8]| {
+        let (mut g, h) = db.lock_key(k);
+        g.value_kind(h, k, now_ms).is_some()
+    };
+    exists(first) && rest.iter().all(|k| exists(k))
 }
 
 fn is_write_command(cmd: &[u8], args: &Args) -> bool {
@@ -421,7 +526,7 @@ fn is_write_command(cmd: &[u8], args: &Args) -> bool {
         | b"LPUSH" | b"RPUSH" | b"LPOP" | b"RPOP" | b"LSET" | b"LREM" | b"LTRIM" | b"BLPOP"
         | b"BRPOP" | b"SADD" | b"SREM" | b"SPOP" | b"XADD" | b"XDEL" | b"XTRIM" | b"XGROUP"
         | b"XREADGROUP" | b"XACK" | b"XCLAIM" | b"PREFIX.DEL" | b"PREFIX.BUMP" | b"SW.SET"
-        | b"EVAL" | b"EVALSHA" => true,
+        | b"EVAL" | b"EVALSHA" | b"RESTORE" => true,
         b"PREFIX.CONFIG" => args
             .len()
             .ge(&2)
@@ -582,6 +687,13 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"WAIT" => (replication::wait, 3, "wait"),
         b"REPLCONF" => (replication::replconf, -3, "replconf"),
         b"REPLSYNC" => (replication::replsync, 3, "replsync"),
+        b"CLUSTER" => (cluster::cluster, -2, "cluster"),
+        b"ASKING" => (cluster::asking, 1, "asking"),
+        b"READONLY" => (cluster::readonly, 1, "readonly"),
+        b"READWRITE" => (cluster::readwrite, 1, "readwrite"),
+        b"DUMP" => (cluster::dump, 2, "dump"),
+        b"RESTORE" => (cluster::restore, -4, "restore"),
+        b"MIGRATE" => (cluster::migrate, -6, "migrate"),
         _ => return None,
     })
 }
