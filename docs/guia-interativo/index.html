@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CrabCache — Guia Interativo (Módulo 1: Fundamentos)</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="crab-badge">🦀</span>
+      <div>
+        <h1>CrabCache <span class="tag">Guia Interativo</span></h1>
+        <p class="subtitle">Módulo 1 — Do Provisionamento às Operações Básicas (v0.12.0)</p>
+      </div>
+    </div>
+    <div class="topbar-stats">
+      <div class="stat-pill">
+        <span class="label">Status</span>
+        <strong id="hdr-status" class="status-off">Parado</strong>
+      </div>
+      <div class="stat-pill">
+        <span class="label">Chaves</span>
+        <strong id="hdr-keys">0</strong>
+      </div>
+      <div class="stat-pill">
+        <span class="label">used_memory</span>
+        <strong id="hdr-mem">0 B</strong>
+      </div>
+      <div class="stat-pill">
+        <span class="label">Shards</span>
+        <strong id="hdr-shards">0</strong>
+      </div>
+    </div>
+  </header>
+
+  <nav class="stepper" aria-label="Etapas do Guia">
+    <button class="step-btn active" data-step="0">
+      <span class="step-num">1</span>
+      <span>Provisionar &amp; Boot</span>
+    </button>
+    <button class="step-btn" data-step="1">
+      <span class="step-num">2</span>
+      <span>Conexão &amp; RESP</span>
+    </button>
+    <button class="step-btn" data-step="2">
+      <span class="step-num">3</span>
+      <span>Escrita (SET)</span>
+    </button>
+    <button class="step-btn" data-step="3">
+      <span class="step-num">4</span>
+      <span>Leitura, DEL &amp; TTL</span>
+    </button>
+    <button class="step-btn" data-step="4">
+      <span class="step-num">5</span>
+      <span>PREFIX.DEL vs SCAN</span>
+    </button>
+    <button class="step-btn" data-step="5">
+      <span class="step-num">6</span>
+      <span>Console Livre</span>
+    </button>
+  </nav>
+
+  <main class="layout">
+    <!-- Left column: Didactic explanation & controls for the active stage -->
+    <section class="panel panel-guide">
+      <div id="stage-content"></div>
+
+      <div class="stage-nav">
+        <button id="btn-prev" class="btn btn-secondary">← Etapa Anterior</button>
+        <span id="stage-indicator" class="stage-indicator">Etapa 1 de 6</span>
+        <button id="btn-next" class="btn btn-primary">Próxima Etapa →</button>
+      </div>
+    </section>
+
+    <!-- Right column: Live interactive engine visualizer -->
+    <section class="panel panel-viz">
+      <div class="viz-header">
+        <h2>Raio-X do Servidor em Tempo Real</h2>
+        <span id="viz-hint" class="badge-soft">Clique nos controles à esquerda para interagir</span>
+      </div>
+
+      <!-- Architecture strip: Network + IO Threads -->
+      <div class="viz-card">
+        <div class="viz-card-title">
+          <span>Camada de Rede &amp; Threads de I/O (<em>thread-per-core</em>)</span>
+          <span class="mono small" id="viz-net-info">socket fechado</span>
+        </div>
+        <div id="io-threads-grid" class="io-grid">
+          <div class="empty-state">Inicie o CrabCache na Etapa 1 para ver as threads de I/O e o socket TCP (backlog 4096).</div>
+        </div>
+      </div>
+
+      <!-- Shards Grid -->
+      <div class="viz-card">
+        <div class="viz-card-title">
+          <span>Shards Independentes (Visualização de 16 buckets representativos)</span>
+          <span class="mono small" id="viz-shard-info">0 / 0 ativos</span>
+        </div>
+        <div id="shards-grid" class="shards-grid"></div>
+      </div>
+
+      <!-- Memory Layout Comparison / Active Entry Inspector -->
+      <div class="viz-card">
+        <div class="viz-card-title">
+          <span>Anatomia da Memória — Última Operação</span>
+          <span class="mono small" id="viz-op-latency">—</span>
+        </div>
+        <div id="memory-inspector" class="mem-inspector">
+          <div class="empty-state">Execute um <code>SET</code>, <code>GET</code>, <code>DEL</code> ou <code>PREFIX.DEL</code> para inspecionar a <code>Entry</code> de 16 bytes e a alocação contígua.</div>
+        </div>
+      </div>
+
+      <!-- Prefix Registry + Live Keys Table -->
+      <div class="viz-split">
+        <div class="viz-card">
+          <div class="viz-card-title">
+            <span>PrefixRegistry (Gerações O(1))</span>
+          </div>
+          <div id="prefix-table" class="mini-table">
+            <div class="empty-state">Nenhum prefixo registrado ainda.</div>
+          </div>
+        </div>
+
+        <div class="viz-card">
+          <div class="viz-card-title">
+            <span>Chaves em RAM (clique para GET / DEL)</span>
+          </div>
+          <div id="keys-list" class="keys-list">
+            <div class="empty-state">Banco vazio.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Event Log -->
+      <div class="viz-card">
+        <div class="viz-card-title">
+          <span>Linha do Tempo Interna (Log Passo a Passo)</span>
+          <button id="btn-clear-log" class="btn-link">Limpar</button>
+        </div>
+        <div id="event-log" class="event-log"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>CrabCache v0.12.0 · Guia Didático Interativo (Módulo 1)</span>
+    <span>Funciona 100% offline no navegador · Sem dependências externas</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -30,8 +30,7 @@ e descomprimir custa CPU. Veja [CPU, latência e memória](#cpu-latência-e-mem�
 A opção vem desligada; ative por flag, variável de ambiente ou `CONFIG SET`; veja [como usar](#ativando-o-crabpack).
 <!-- crabpack-memory-summary:end -->
 
-**Tutorial completo:** siga o [guia manual de CrabCache e CrabPack](docs/TUTORIAL.md),
-do primeiro `PING` à compressão de 5.000 JSONs, com validação dos valores, TTL e memória.
+**Guia interativo no navegador:** [explore o CrabCache passo a passo (Shards, Memória, TTL e `PREFIX.DEL`)](https://rogerfelipensk.github.io/crabcache/) · Veja também o [guia didático em texto](docs/guia-didatico/01-fundamentos-e-operacoes-basicas.md) e o [tutorial manual completo](docs/TUTORIAL.md).
 
 ## Desempenho
 
