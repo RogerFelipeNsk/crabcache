@@ -17,7 +17,7 @@
 O CrabCache fala RESP2 e RESP3 e pode ser usado com `redis-cli`, `redis-benchmark`,
 `memtier_benchmark` e bibliotecas cliente do Redis, usando os [comandos suportados](#comandos-suportados).
 
-> **Status:** v0.8.0. Projeto educacional. Suporta `String`, `Hash`, `ZSet`, transações (`MULTI`/`EXEC`/`DISCARD`), CrabPack v2 adaptativo (Zstd, LZ4 ou plain), Prefix-Aware Engine (`PREFIX.DEL`/`PREFIX.BUMP` O(1), quotas multi-tenant, `PREFIX.INFO`/`INFO prefixes`), proteção contra *Cache Stampede* via Stale-While-Revalidate (`SW.SET`/`SW.GET`), Tiered Storage RAM → CrabPack → NVMe/Disco (`--spill-dir`, `INFO tiered`), persistência forkless opcional (`.crab` v3 + WAL), TLS/mTLS nativo (`rustls`), `/metrics` Prometheus + `/healthz` e guarda `--maxmemory-rss`. Ainda não é para produção.
+> **Status:** v0.12.0. Projeto educacional com paridade avançada de protocolo Redis: `String`, `Hash`, `ZSet`, `List`, `Set`, `Stream` (Consumer Groups + `BLOCK`), transações (`MULTI`/`EXEC`/`DISCARD`/`WATCH`/`UNWATCH`), `PUB/SUB`, `Lua 5.1` sandboxed (`EVAL`/`EVALSHA`), ACLs multi-usuário, replicação Primary → Replica 100% *forkless*, Cluster Mode (16.384 slots, gossip, migração online e failover automático), CrabPack v2 adaptativo (Zstd/LZ4/Plain), Prefix-Aware Engine (`PREFIX.DEL` O(1), quotas multi-tenant), Stale-While-Revalidate (`SW.SET`/`SW.GET`), Tiered Storage RAM → NVMe (`--spill-dir`), persistência *forkless* (`.crab` + WAL), TLS/mTLS nativo (`rustls`), `/metrics` Prometheus + `/healthz` e guarda `--maxmemory-rss`. Ainda não é para produção.
 > A versão 0.1 está na tag [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1);
 > veja a errata no [CHANGELOG](CHANGELOG.md) e o guia de [migração](#migrando-da-01).
 
@@ -291,6 +291,14 @@ Toda opção pode vir da linha de comando ou de variável de ambiente (`crabcach
 | `--spill-dir` | `CRABCACHE_SPILL_DIR` | vazio (desligado) | Diretório de segmentos append-only do Tiered Storage (RAM → Disco/NVMe) |
 | `--spill-max-bytes` | `CRABCACHE_SPILL_MAX_BYTES` | `0` (ilimitado) | Teto máximo de disco para spill segments |
 | `--spill-min-size` | `CRABCACHE_SPILL_MIN_SIZE` | `256` | Tamanho mínimo (em bytes armazenados) para fazer spill para disco |
+| `--tcp-backlog` | `CRABCACHE_TCP_BACKLOG` | `4096` | Backlog de `listen()` para TCP, TLS e métricas (mín. `128`) |
+| `--aof-compact-on-save` | `CRABCACHE_AOF_COMPACT_ON_SAVE` | `true` | Compacta o WAL automaticamente após `SAVE`/`BGSAVE` |
+| `--lua-time-limit` | `CRABCACHE_LUA_TIME_LIMIT` | `5000` | Limite de execução (ms) por script Lua sandboxed |
+| `--replicaof` | `CRABCACHE_REPLICAOF` | — | Inicia como réplica de `host:port` (replicação *forkless*) |
+| `--replica-read-only` | `CRABCACHE_REPLICA_READ_ONLY` | `true` | Bloqueia escritas em réplicas com `-READONLY` |
+| `--repl-backlog-size` | `CRABCACHE_REPL_BACKLOG_SIZE` | `1mb` | Tamanho do backlog circular de WAL para ressincronização parcial |
+| `--cluster-enabled` | `CRABCACHE_CLUSTER_ENABLED` | `false` | Habilita Cluster Mode (16.384 slots CRC16, gossip e failover) |
+| `--cluster-node-timeout` | `CRABCACHE_CLUSTER_NODE_TIMEOUT` | `15000` | Timeout (ms) para detecção de falha e failover automático no cluster |
 
 `maxmemory`, `maxmemory-rss`, `maxmemory-policy`, `maxmemory-samples`, `compression`, `compression-algorithm`,
 `compression-min-idle`, `compression-min-size`, `compression-min-ttl`, `compression-hot-maxmemory`,
@@ -309,7 +317,18 @@ crabcache --maxmemory 2gb --maxmemory-rss 3gb --maxmemory-policy allkeys-lfu --m
   `HKEYS`, `HVALS`, `HINCRBY`, `HSCAN`, `HEXPIRE` (`NX`/`XX`/`GT`/`LT`), `HPTTL`
 * **Sorted Sets:** `ZADD` (`NX`/`XX`/`GT`/`LT`/`CH`), `ZREM`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZCARD`,
   `ZRANGE`, `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREMRANGEBYSCORE`, `ZINCRBY`
-* **Transações:** `MULTI`, `EXEC`, `DISCARD` (incluindo `EXECABORT` e descarte em `RESET`/desconexão)
+* **Lists:** `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LRANGE`, `LINDEX`, `LSET`, `LREM`, `LTRIM`,
+  `LPOS`, `LMOVE`, `BLPOP`, `BRPOP`
+* **Sets:** `SADD`, `SREM`, `SISMEMBER`, `SMISMEMBER`, `SMEMBERS`, `SCARD`, `SPOP`, `SRANDMEMBER`,
+  `SUNION`, `SINTER`, `SDIFF`, `SUNIONSTORE`, `SINTERSTORE`, `SDIFFSTORE`, `SMOVE`, `SSCAN`
+* **Streams:** `XADD` (`MAXLEN`/`MINID`), `XLEN`, `XRANGE`, `XREVRANGE`, `XDEL`, `XTRIM`,
+  `XREAD` (`BLOCK`), `XGROUP`, `XREADGROUP`, `XACK`, `XPENDING`, `XCLAIM`, `XINFO`
+* **Pub/Sub:** `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH`, `PUBSUB`
+* **Lua 5.1 Sandboxed:** `EVAL`, `EVALSHA`, `EVAL_RO`, `EVALSHA_RO`, `SCRIPT LOAD|EXISTS|FLUSH` (`cjson`)
+* **Transações:** `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` (incluindo `EXECABORT` e descarte em `RESET`/desconexão)
+* **ACLs:** `ACL SETUSER|DELUSER|LIST|GETUSER|WHOAMI|CAT`, `AUTH <user> <pass>` (isolamento `~prefix:*` inclusive dentro de Lua)
+* **Replicação Forkless:** `REPLICAOF`, `REPLICAOF NO ONE`, `WAIT`, `INFO replication`
+* **Cluster Mode:** `CLUSTER NODES|SLOTS|SHARDS|INFO|MYID|MEET|ADDSLOTS|ADDSLOTSRANGE|DELSLOTS|REPLICATE|SETSLOT|FAILOVER|KEYSLOT|COUNTKEYSINSLOT|GETKEYSINSLOT`, `ASKING`, `MIGRATE`
 * **Chaves:** `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `EXPIRE`/`PEXPIRE`/`EXPIREAT`/`PEXPIREAT`
   (`NX`/`XX`/`GT`/`LT`), `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `TYPE`, `KEYS`, `SCAN` (`TYPE`),
   `RANDOMKEY`, `RENAME`, `RENAMENX`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`
@@ -320,7 +339,7 @@ crabcache --maxmemory 2gb --maxmemory-rss 3gb --maxmemory-policy allkeys-lfu --m
 * **Conexão e servidor:** `PING`, `ECHO`, `SELECT 0`, `QUIT`, `RESET`, `AUTH`, `HELLO 2|3`, `CLIENT`,
   `COMMAND`, `CONFIG GET/SET/RESETSTAT`, `INFO`, `TIME`, `MEMORY USAGE`
 
-Ainda não há listas, sets, streams, `WATCH`, pub/sub, Lua, usuários ACL nem replicação.
+Relatório completo de validação (168 testes, chaos de cluster de 6 nós, cross-feature ACL+Lua+Replicação, benchmark vs Redis 8.10.2 e soak de 30s) em [docs/validation/2026-12-03-full-parity/REPORT.md](docs/validation/2026-12-03-full-parity/REPORT.md).
 
 ## Como funciona
 

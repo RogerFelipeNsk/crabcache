@@ -5,6 +5,43 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-03
+
+> Esta release consolida quatro grandes blocos de funcionalidades de paridade Redis (Fases 4 a 7), mantendo `Entry` em 16 bytes, zero `unsafe` novo e arquitetura 100% *forkless*.
+
+### Adicionado
+- **Lists & Sets (`src/commands/lists.rs`, `src/commands/sets.rs`):**
+  - `LIST` (`LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LRANGE`, `LINDEX`, `LSET`, `LREM`, `LTRIM`, `LPOS`, `LMOVE`) e bloqueantes assíncronos (`BLPOP`, `BRPOP` com timeout fracionário e fila FIFO de waiters).
+  - `SET` (`SADD`, `SREM`, `SISMEMBER`, `SMISMEMBER`, `SMEMBERS`, `SCARD`, `SPOP`, `SRANDMEMBER`, `SUNION`, `SINTER`, `SDIFF`, `SUNIONSTORE`, `SINTERSTORE`, `SDIFFSTORE`, `SMOVE`, `SSCAN`).
+  - Persistência completa de `List` e `Set` em `.crab` e WAL, com validação diferencial byte a byte contra Redis 8.10.2.
+- **Pub/Sub & Transações Otimistas `WATCH`/`UNWATCH` (`src/pubsub.rs`, `src/commands/pubsub.rs`):**
+  - `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH`, `PUBSUB CHANNELS|NUMSUB|NUMPAT`, com push frames RESP3 e desconexão protetiva de *slow consumers*.
+  - `WATCH` / `UNWATCH` com versionamento *lazy* por chave no shard, abortando `EXEC` com resposta nula (`nil`) em conflito concorrente e limpando estado em `DISCARD`/`RESET`/desconexão.
+- **Lua 5.1 Sandboxed (`src/lua.rs`, `src/commands/lua.rs`):**
+  - `EVAL`, `EVALSHA`, `EVAL_RO`, `EVALSHA_RO` e `SCRIPT LOAD|EXISTS|FLUSH` via `mlua` (`lua51` vendored) com módulo `cjson`, `redis.call` / `redis.pcall` e timeout cooperativo `--lua-time-limit` (`CRABCACHE_LUA_TIME_LIMIT`, padrão `5000 ms`).
+  - Sem acesso a `io`, `os`, `package`, `debug` ou `dofile`; comandos de escrita bloqueados em `*_RO` e todas as chamadas internas sujeitas às regras de ACL da sessão.
+- **Streams & Consumer Groups (`src/store/stream.rs`, `src/commands/streams.rs`):**
+  - `XADD` (auto-ID `*` e `MAXLEN`/`MINID`), `XLEN`, `XRANGE`, `XREVRANGE`, `XDEL`, `XTRIM`, `XREAD` (incluindo `BLOCK` assíncrono), `XGROUP CREATE|DESTROY|DELCONSUMER|SETID`, `XREADGROUP`, `XACK`, `XPENDING`, `XCLAIM` e `XINFO STREAM|GROUPS|CONSUMERS`.
+  - Persistência integral de entradas, consumer groups e PEL em `.crab` e WAL.
+- **ACLs Multi-Usuário (`src/acl.rs`, `src/commands/acl.rs`):**
+  - `ACL SETUSER`, `ACL DELUSER`, `ACL LIST`, `ACL GETUSER`, `ACL WHOAMI`, `ACL CAT` e `AUTH <user> <pass>` (mantendo compatibilidade retroativa com `--requirepass` / usuário `default`).
+  - Isolamento por padrões de chave (`~tenant:*`), categorias (`+@read`, `-@dangerous`) e comandos individuais, aplicado inclusive dentro de `EVAL`/`redis.call` e replicado com segurança.
+- **Replicação Primary → Replica 100% Forkless (`src/replication/mod.rs`, `src/commands/replication.rs`):**
+  - Sincronização inicial via streaming direto de snapshot `.crab` (já comprimido com CrabPack, sem `fork()`) e ressincronização parcial via backlog circular de WAL (`--repl-backlog-size`).
+  - Comandos `REPLICAOF <host> <port>` / `REPLICAOF NO ONE`, `WAIT <numreplicas> <timeout>`, `INFO replication`, modo somente leitura `-READONLY` (`--replica-read-only`) e flags `--replicaof`.
+- **Cluster Mode — Sharding, Gossip, Migração Online e Failover (`src/cluster/`, `src/commands/cluster.rs`):**
+  - 16.384 slots CRC16-CCITT com suporte a `{hash_tag}`, redirecionamento `MOVED`/`ASK`/`ASKING` e validação `CROSSSLOT`.
+  - Comandos `CLUSTER NODES`, `CLUSTER SLOTS`, `CLUSTER SHARDS`, `CLUSTER INFO`, `CLUSTER MYID`, `CLUSTER MEET`, `CLUSTER ADDSLOTS`/`ADDSLOTSRANGE`, `CLUSTER DELSLOTS`, `CLUSTER REPLICATE`, `CLUSTER SETSLOT`, `CLUSTER FAILOVER`, `CLUSTER KEYSLOT`, `CLUSTER COUNTKEYSINSLOT`, `CLUSTER GETKEYSINSLOT` e migração online `MIGRATE`.
+  - Bus de gossip dedicado (porta `+10000`), detecção de falhas (`PFAIL`/`FAIL`), eleição por maioria e promoção automática de réplica (`--cluster-enabled`, `--cluster-node-timeout`, `--cluster-announce-ip`, `--cluster-announce-port`, `--cluster-announce-bus-port`).
+
+### Validado
+- Relatório completo de evidências auditáveis com hashes SHA-256 em [docs/validation/2026-12-03-full-parity/REPORT.md](docs/validation/2026-12-03-full-parity/REPORT.md):
+  - **168/168** testes `--release` passando (incluindo diferencial 100 seeds vs Redis 8.10.2 com 0 divergências).
+  - **Chaos de Cluster (6 nós, 3P + 3R):** convergência em `43,58 ms`, migração online de slot, `SIGKILL` no Primary 1 com failover automático em `1.215,39 ms` e `1.000/1.000` chaves íntegras nos 6 tipos.
+  - **Benchmark vs Redis 8.10.2 (3 rodadas alternadas):** até `4,10M ops/s` em `GET_P64` (`1,93x` Redis) e `3,38M ops/s` em `SET_P64` (`1,99x` Redis); `LUA_EVALSHA_P16` em `209,6k ops/s` (`0,52x` Redis, registrado de forma transparente como ponto futuro de otimização).
+  - **Soak test 30s:** `1.096.649` operações, `0` divergências, `0` bytes retidos após `FLUSHALL` e RSS final de `14,83 MiB`.
+  - **Notas da release:** [docs/releases/v0.12.0.md](docs/releases/v0.12.0.md).
+
 ## [0.8.1] - 2026-12-03
 
 ### Adicionado
