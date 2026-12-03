@@ -68,7 +68,7 @@ fn hset_generic(c: &mut Ctx, args: &Args, ok_reply: bool) {
         return oom(c, err);
     }
     let acc = access(&g, c, true);
-    let log_wal = c.shared.persist.aof_enabled();
+    let log_wal = c.shared.persist.wants_wal();
     let result = g.with_hash(h, key, acc, |obj| {
         let mut added = 0i64;
         let mut logged = if log_wal {

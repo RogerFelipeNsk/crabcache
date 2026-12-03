@@ -37,7 +37,7 @@ pub fn sadd(c: &mut Ctx, args: &Args) {
         return oom(c, err);
     }
     let acc = access(&g, c.clock, true);
-    let log_wal = c.shared.persist.aof_enabled();
+    let log_wal = c.shared.persist.wants_wal();
     let result = g.with_set(h, key, acc, |obj| {
         let mut added_count = 0i64;
         let mut added_wal = Vec::new();

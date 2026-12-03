@@ -4,17 +4,19 @@
 //! Saves never call `fork()`.
 
 pub(crate) mod crc;
-mod snapshot;
-mod wal;
+pub(crate) mod snapshot;
+pub(crate) mod wal;
 
 use crate::config::{AppendFsync, Config};
+use crate::replication::Replication;
 use crate::store::Db;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU64,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 pub use wal::WalOp;
@@ -24,6 +26,7 @@ pub struct Persist {
     filename: RwLock<String>,
     save_rules: RwLock<Vec<(u64, u64)>>,
     appendonly: AtomicBool,
+    repl_active: AtomicBool,
     aof_compact_on_save: AtomicBool,
     fsync: AtomicU8,
     epoch: AtomicU64,
@@ -41,6 +44,8 @@ pub struct Persist {
     shutdown_save: AtomicBool,
     pub wake: Notify,
     wal: Mutex<Option<wal::Wal>>,
+    snap_gate: Mutex<()>,
+    repl: OnceLock<Arc<Replication>>,
 }
 
 impl Persist {
@@ -50,6 +55,7 @@ impl Persist {
             filename: RwLock::new(config.dbfilename.clone()),
             save_rules: RwLock::new(parse_save(&config.save).unwrap_or_default()),
             appendonly: AtomicBool::new(config.appendonly),
+            repl_active: AtomicBool::new(false),
             aof_compact_on_save: AtomicBool::new(config.aof_compact_on_save),
             fsync: AtomicU8::new(config.appendfsync as u8),
             epoch: AtomicU64::new(0),
@@ -65,6 +71,8 @@ impl Persist {
             shutdown_save: AtomicBool::new(false),
             wake: Notify::new(),
             wal: Mutex::new(None),
+            snap_gate: Mutex::new(()),
+            repl: OnceLock::new(),
         };
         if config.appendonly {
             persist.open_wal();
@@ -105,13 +113,41 @@ impl Persist {
             return;
         }
         self.changes.fetch_add(1, Relaxed);
-        if !self.appendonly.load(Relaxed) {
+        let aof = self.appendonly.load(Relaxed);
+        let repl_on = self.repl_active.load(Acquire) && Replication::is_write_eligible();
+        if !aof && !repl_on {
             return;
         }
         let epoch = self.epoch.load(Acquire);
-        if let Some(wal) = self.wal.lock().as_ref() {
-            wal.log(epoch, &op);
+        let frame = wal::encode_frame(epoch, &op);
+        if repl_on && let Some(repl) = self.repl.get() {
+            repl.publish_frame(&frame);
         }
+        if aof && let Some(wal) = self.wal.lock().as_ref() {
+            wal.log_frame(frame);
+        }
+    }
+
+    pub fn set_replication(&self, repl: Arc<Replication>) {
+        let _ = self.repl.set(repl);
+    }
+
+    pub fn set_repl_active(&self, on: bool) {
+        self.repl_active.store(on, Release);
+    }
+
+    /// True when either AOF or replication backlog needs logical WAL operations.
+    #[inline]
+    pub fn wants_wal(&self) -> bool {
+        self.appendonly.load(Relaxed) || self.repl_active.load(Acquire)
+    }
+
+    pub fn next_epoch(&self) -> u64 {
+        self.epoch.fetch_add(1, AcqRel) + 1
+    }
+
+    pub fn lock_snap_gate(&self) -> MutexGuard<'_, ()> {
+        self.snap_gate.lock()
     }
 
     pub fn note_change(&self) {
@@ -360,6 +396,7 @@ impl Persist {
     }
 
     fn write_snapshot(&self, db: &Db) -> Result<(), String> {
+        let _snap_gate = self.snap_gate.lock();
         let started = std::time::Instant::now();
         let epoch = self.epoch.fetch_add(1, AcqRel) + 1;
         let path = self.snapshot_path();

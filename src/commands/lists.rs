@@ -45,7 +45,7 @@ fn push_generic(c: &mut Ctx, args: &Args, left: bool) {
         return oom(c, err);
     }
     let acc = access(&g, c.clock, true);
-    let log_wal = c.shared.persist.aof_enabled();
+    let log_wal = c.shared.persist.wants_wal();
     let result = g.with_list(h, key, acc, |obj| {
         let mut len = 0usize;
         for elem in args.iter().skip(2) {
@@ -372,6 +372,7 @@ enum PopBlock {
 
 /// Checks each key in order under a single shard lock at a time, returning the popped `(key, val)`.
 fn try_pop_blocking(shared: &Shared, keys: &[Vec<u8>], left: bool, clock: Clock) -> PopBlock {
+    let _repl_guard = shared.repl.enter_write();
     for key in keys {
         let (mut g, h) = shared.db.lock_key(key);
         let acc = access(&g, clock, false);
