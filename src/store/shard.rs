@@ -11,6 +11,7 @@ use super::entry::{Entry, LZ4_DICT_ID, Packed};
 use super::object::{ObjKind, Object};
 use super::prefix::{MAX_PREFIXES, OTHER_BUCKET, PrefixRegistry, PrefixState, ShardPrefixEntry};
 use super::spill::{SPILL_INDEX_OVERHEAD, SpillLoc, SpillRecord, SpillStore, SpillWritten};
+use super::stream::StreamSnap;
 use super::{Clock, Policy};
 use ahash::RandomState;
 use hashbrown::HashTable;
@@ -55,6 +56,7 @@ pub enum SnapKind {
     ZSet(Vec<(Vec<u8>, u64)>),
     List(Vec<Vec<u8>>),
     Set(Vec<Vec<u8>>),
+    Stream(StreamSnap),
 }
 
 /// A key lifted out of a shard so RENAME can put it back under a new name.
@@ -212,6 +214,7 @@ fn snap_object(o: &Object) -> SnapEntry {
         ObjKind::ZSet => SnapKind::ZSet(o.zset_members()),
         ObjKind::List => SnapKind::List(o.list_elements()),
         ObjKind::Set => SnapKind::Set(o.set_members()),
+        ObjKind::Stream => SnapKind::Stream(o.stream_snapshot()),
     };
     SnapEntry {
         key: o.key().to_vec(),
@@ -2033,6 +2036,7 @@ impl Shard {
             ObjKind::ZSet => "zset",
             ObjKind::List => "list",
             ObjKind::Set => "set",
+            ObjKind::Stream => "stream",
         })
     }
 
@@ -2159,6 +2163,16 @@ impl Shard {
         self.with_kind(hash, key, access, ObjKind::Set, f)
     }
 
+    pub fn with_stream<T>(
+        &mut self,
+        hash: u64,
+        key: &[u8],
+        access: ObjAccess,
+        f: impl FnOnce(&mut Object) -> T,
+    ) -> Result<Option<T>, TypeMismatch> {
+        self.with_kind(hash, key, access, ObjKind::Stream, f)
+    }
+
     fn with_kind<T>(
         &mut self,
         hash: u64,
@@ -2211,6 +2225,7 @@ impl Shard {
             ObjKind::ZSet => Object::new_zset(key, access.meta),
             ObjKind::List => Object::new_list(key, access.meta),
             ObjKind::Set => Object::new_set(key, access.meta),
+            ObjKind::Stream => Object::new_stream(key, access.meta),
         };
         let out = f(&mut obj);
         if !obj.is_empty() {

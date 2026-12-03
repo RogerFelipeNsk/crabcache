@@ -489,7 +489,8 @@ fn is_write_command(cmd: &[u8], args: &Args) -> bool {
         | b"RENAME" | b"RENAMENX" | b"FLUSHDB" | b"FLUSHALL" | b"HSET" | b"HMSET" | b"HDEL"
         | b"HINCRBY" | b"HEXPIRE" | b"ZADD" | b"ZREM" | b"ZREMRANGEBYSCORE" | b"ZINCRBY"
         | b"LPUSH" | b"RPUSH" | b"LPOP" | b"RPOP" | b"LSET" | b"LREM" | b"LTRIM" | b"BLPOP"
-        | b"BRPOP" | b"SADD" | b"SREM" | b"SPOP" | b"PREFIX.DEL" | b"PREFIX.BUMP"
+        | b"BRPOP" | b"SADD" | b"SREM" | b"SPOP" | b"XADD" | b"XDEL" | b"XTRIM" | b"XGROUP"
+        | b"XACK" | b"XCLAIM" | b"XREADGROUP" | b"PREFIX.DEL" | b"PREFIX.BUMP"
         | b"PREFIX.CONFIG" | b"SW.SET" | b"PUBLISH" => true,
         b"CONFIG" => args
             .len()

@@ -8,6 +8,7 @@ pub mod object;
 pub mod prefix;
 pub mod shard;
 pub mod spill;
+pub mod stream;
 
 pub use compress::Codec;
 pub use entry::Entry;
@@ -19,6 +20,7 @@ pub use shard::{
     SwrState,
 };
 pub use spill::{SpillLoc, SpillSnapshot, SpillStore};
+pub use stream::{StreamGroupSnap, StreamId, StreamObj, StreamSnap};
 
 use ahash::RandomState;
 use parking_lot::{Mutex, MutexGuard};
@@ -189,6 +191,24 @@ impl ListWaiters {
             notify.notify_one();
         }
     }
+
+    /// Wakes all live waiters queued on `key`.
+    pub fn notify_all(&self, key: &[u8]) {
+        let mut to_wake = Vec::new();
+        {
+            let mut map = self.bucket(key).lock();
+            if let Some(mut queue) = map.remove(key) {
+                while let Some((_, weak)) = queue.pop_front() {
+                    if let Some(notify) = weak.upgrade() {
+                        to_wake.push(notify);
+                    }
+                }
+            }
+        }
+        for notify in to_wake {
+            notify.notify_one();
+        }
+    }
 }
 
 pub struct Db {
@@ -206,6 +226,8 @@ pub struct Db {
     pub evict_notify: Notify,
     /// Waiters blocked on `BLPOP` / `BRPOP`.
     pub list_waiters: ListWaiters,
+    /// Waiters blocked on `XREAD` / `XREADGROUP`.
+    pub stream_waiters: ListWaiters,
     /// CrabPack value compression (disabled until configured).
     pub codec: Codec,
     /// Global prefix generations, quotas, and per-prefix stats.
@@ -270,6 +292,7 @@ impl Db {
             })
             .collect();
         let list_waiters = ListWaiters::new(hasher.clone());
+        let stream_waiters = ListWaiters::new(hasher.clone());
         Self {
             shards,
             hasher,
@@ -283,6 +306,7 @@ impl Db {
             start: Instant::now(),
             evict_notify: Notify::new(),
             list_waiters,
+            stream_waiters,
             codec,
             prefixes,
             spill,

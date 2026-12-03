@@ -9,7 +9,7 @@
 use super::crc::Crc32c;
 use crate::store::compress::StoredDict;
 use crate::store::entry::Packed;
-use crate::store::{Db, Entry, ObjAccess, SnapEntry, SnapKind};
+use crate::store::{Db, Entry, ObjAccess, SnapEntry, SnapKind, StreamGroupSnap, StreamSnap};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -155,6 +155,32 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
         let tag = take_u8(&mut buf)?;
         if tag == 0 {
             break;
+        }
+        if tag == 6 {
+            let key = take_bytes(&mut buf)?;
+            let expire_at = take_u64(&mut buf)?;
+            let meta = take_u32(&mut buf)?;
+            let snap = read_stream_snap(&mut buf)?;
+            seen_entries += 1;
+            if expire_at != 0 && expire_at <= now {
+                continue;
+            }
+            let hash = db.hash(&key);
+            let clock = db.clock();
+            let mut guard = db.lock(db.shard_index(hash));
+            let access = ObjAccess {
+                now_ms: 0,
+                meta,
+                policy: guard.policy(),
+                clock,
+                create: true,
+            };
+            let _ = guard.with_stream(hash, &key, access, |obj| {
+                obj.restore_stream(&snap);
+                obj.expire_at = expire_at;
+            });
+            keys += 1;
+            continue;
         }
         if matches!(tag, 2..=5) {
             let key = take_bytes(&mut buf)?;
@@ -401,6 +427,15 @@ fn write_file(
                 keys += 1;
                 continue;
             }
+            SnapKind::Stream(snap) => {
+                write(&mut file, &mut crc, &[6])?;
+                put_bytes(&mut file, &mut crc, &entry.key)?;
+                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
+                write_stream_snap(&mut file, &mut crc, snap)?;
+                keys += 1;
+                continue;
+            }
             SnapKind::String => {}
         }
         write(&mut file, &mut crc, &[1])?;
@@ -503,4 +538,118 @@ fn take_bytes(buf: &mut &[u8]) -> Result<Vec<u8>, String> {
     let out = buf[..n].to_vec();
     *buf = &buf[n..];
     Ok(out)
+}
+
+fn put_u32(file: &mut impl Write, crc: &mut Crc32c, v: u32) -> Result<(), String> {
+    let bytes = v.to_le_bytes();
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    crc.update(&bytes);
+    Ok(())
+}
+
+fn put_u64(file: &mut impl Write, crc: &mut Crc32c, v: u64) -> Result<(), String> {
+    let bytes = v.to_le_bytes();
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    crc.update(&bytes);
+    Ok(())
+}
+
+fn write_stream_snap(
+    file: &mut impl Write,
+    crc: &mut Crc32c,
+    snap: &StreamSnap,
+) -> Result<(), String> {
+    put_u64(file, crc, snap.last_generated_id.0)?;
+    put_u64(file, crc, snap.last_generated_id.1)?;
+    put_u64(file, crc, snap.max_deleted_entry_id.0)?;
+    put_u64(file, crc, snap.max_deleted_entry_id.1)?;
+    put_u64(file, crc, snap.recorded_first_entry_id.0)?;
+    put_u64(file, crc, snap.recorded_first_entry_id.1)?;
+    put_u64(file, crc, snap.entries_added)?;
+    put_u32(file, crc, snap.entries.len() as u32)?;
+    for (id, fields) in &snap.entries {
+        put_u64(file, crc, id.0)?;
+        put_u64(file, crc, id.1)?;
+        put_u32(file, crc, fields.len() as u32)?;
+        for (f, v) in fields {
+            put_bytes(file, crc, f)?;
+            put_bytes(file, crc, v)?;
+        }
+    }
+    put_u32(file, crc, snap.groups.len() as u32)?;
+    for g in &snap.groups {
+        put_bytes(file, crc, &g.name)?;
+        put_u64(file, crc, g.last_delivered_id.0)?;
+        put_u64(file, crc, g.last_delivered_id.1)?;
+        put_u64(file, crc, g.entries_read)?;
+        put_u32(file, crc, g.consumers.len() as u32)?;
+        for (cname, seen, active) in &g.consumers {
+            put_bytes(file, crc, cname)?;
+            put_u64(file, crc, *seen)?;
+            put_u64(file, crc, *active)?;
+        }
+        put_u32(file, crc, g.pel.len() as u32)?;
+        for (id, cname, dtime, dcount) in &g.pel {
+            put_u64(file, crc, id.0)?;
+            put_u64(file, crc, id.1)?;
+            put_bytes(file, crc, cname)?;
+            put_u64(file, crc, *dtime)?;
+            put_u64(file, crc, *dcount)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_stream_snap(buf: &mut &[u8]) -> Result<StreamSnap, String> {
+    let last_generated_id = (take_u64(buf)?, take_u64(buf)?);
+    let max_deleted_entry_id = (take_u64(buf)?, take_u64(buf)?);
+    let recorded_first_entry_id = (take_u64(buf)?, take_u64(buf)?);
+    let entries_added = take_u64(buf)?;
+    let num_entries = take_u32(buf)? as usize;
+    let mut entries = Vec::with_capacity(num_entries);
+    for _ in 0..num_entries {
+        let id = (take_u64(buf)?, take_u64(buf)?);
+        let nf = take_u32(buf)? as usize;
+        let mut fields = Vec::with_capacity(nf);
+        for _ in 0..nf {
+            fields.push((take_bytes(buf)?, take_bytes(buf)?));
+        }
+        entries.push((id, fields));
+    }
+    let num_groups = take_u32(buf)? as usize;
+    let mut groups = Vec::with_capacity(num_groups);
+    for _ in 0..num_groups {
+        let name = take_bytes(buf)?;
+        let last_delivered_id = (take_u64(buf)?, take_u64(buf)?);
+        let entries_read = take_u64(buf)?;
+        let nc = take_u32(buf)? as usize;
+        let mut consumers = Vec::with_capacity(nc);
+        for _ in 0..nc {
+            consumers.push((take_bytes(buf)?, take_u64(buf)?, take_u64(buf)?));
+        }
+        let np = take_u32(buf)? as usize;
+        let mut pel = Vec::with_capacity(np);
+        for _ in 0..np {
+            let id = (take_u64(buf)?, take_u64(buf)?);
+            let cname = take_bytes(buf)?;
+            let dtime = take_u64(buf)?;
+            let dcount = take_u64(buf)?;
+            pel.push((id, cname, dtime, dcount));
+        }
+        groups.push(StreamGroupSnap {
+            name,
+            last_delivered_id,
+            entries_read,
+            consumers,
+            pel,
+        });
+    }
+    Ok(StreamSnap {
+        last_generated_id,
+        max_deleted_entry_id,
+        recorded_first_entry_id,
+        entries_added,
+        entries,
+        groups,
+    })
 }

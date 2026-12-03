@@ -34,6 +34,17 @@ const OP_LREM: u8 = 15;
 const OP_LTRIM: u8 = 16;
 const OP_SADD: u8 = 17;
 const OP_SREM: u8 = 18;
+const OP_XADD: u8 = 19;
+const OP_XDEL: u8 = 20;
+const OP_XTRIM: u8 = 21;
+const OP_XGROUP_CREATE: u8 = 22;
+const OP_XGROUP_SETID: u8 = 23;
+const OP_XGROUP_DESTROY: u8 = 24;
+const OP_XGROUP_CREATECONSUMER: u8 = 25;
+const OP_XGROUP_DELCONSUMER: u8 = 26;
+const OP_XREADGROUP: u8 = 27;
+const OP_XACK: u8 = 28;
+const OP_XCLAIM: u8 = 29;
 
 #[derive(Clone, Debug)]
 pub enum WalOp {
@@ -114,6 +125,68 @@ pub enum WalOp {
     SetRem {
         key: Vec<u8>,
         members: Vec<Vec<u8>>,
+    },
+    StreamAdd {
+        key: Vec<u8>,
+        id: (u64, u64),
+        fields: Vec<(Vec<u8>, Vec<u8>)>,
+        maxlen: Option<usize>,
+    },
+    StreamDel {
+        key: Vec<u8>,
+        ids: Vec<(u64, u64)>,
+    },
+    StreamTrim {
+        key: Vec<u8>,
+        maxlen: usize,
+    },
+    StreamGroupCreate {
+        key: Vec<u8>,
+        group: Vec<u8>,
+        last_delivered_id: (u64, u64),
+        mkstream: bool,
+    },
+    StreamGroupSetId {
+        key: Vec<u8>,
+        group: Vec<u8>,
+        last_delivered_id: (u64, u64),
+    },
+    StreamGroupDestroy {
+        key: Vec<u8>,
+        group: Vec<u8>,
+    },
+    StreamGroupCreateConsumer {
+        key: Vec<u8>,
+        group: Vec<u8>,
+        consumer: Vec<u8>,
+        now_ms: u64,
+    },
+    StreamGroupDelConsumer {
+        key: Vec<u8>,
+        group: Vec<u8>,
+        consumer: Vec<u8>,
+    },
+    StreamGroupRead {
+        key: Vec<u8>,
+        group: Vec<u8>,
+        consumer: Vec<u8>,
+        ids: Vec<(u64, u64)>,
+        last_delivered_id: (u64, u64),
+        noack: bool,
+        now_ms: u64,
+    },
+    StreamAck {
+        key: Vec<u8>,
+        group: Vec<u8>,
+        ids: Vec<(u64, u64)>,
+    },
+    StreamClaim {
+        key: Vec<u8>,
+        group: Vec<u8>,
+        consumer: Vec<u8>,
+        updates: Vec<((u64, u64), u64, u64)>,
+        deletes: Vec<(u64, u64)>,
+        now_ms: u64,
     },
 }
 
@@ -648,6 +721,154 @@ fn apply_op(db: &Db, op: WalOp) {
                 }
             });
         }
+        WalOp::StreamAdd {
+            key,
+            id,
+            fields,
+            maxlen,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, true);
+            let boxed = fields
+                .into_iter()
+                .map(|(f, v)| (f.into_boxed_slice(), v.into_boxed_slice()))
+                .collect();
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| s.xadd_exact(id, boxed, maxlen));
+            });
+        }
+        WalOp::StreamDel { key, ids } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| s.xdel(&ids));
+            });
+        }
+        WalOp::StreamTrim { key, maxlen } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| s.xtrim_maxlen(maxlen));
+            });
+        }
+        WalOp::StreamGroupCreate {
+            key,
+            group,
+            last_delivered_id,
+            mkstream,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, mkstream);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| {
+                    let _ = s.xgroup_create(
+                        &group,
+                        crate::store::stream::GroupStartId::Id(last_delivered_id),
+                    );
+                });
+            });
+        }
+        WalOp::StreamGroupSetId {
+            key,
+            group,
+            last_delivered_id,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| {
+                    let _ = s.xgroup_setid(
+                        &group,
+                        crate::store::stream::GroupStartId::Id(last_delivered_id),
+                    );
+                });
+            });
+        }
+        WalOp::StreamGroupDestroy { key, group } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| s.xgroup_destroy(&group));
+            });
+        }
+        WalOp::StreamGroupCreateConsumer {
+            key,
+            group,
+            consumer,
+            now_ms,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| {
+                    let _ = s.xgroup_createconsumer(&group, &consumer, now_ms);
+                });
+            });
+        }
+        WalOp::StreamGroupDelConsumer {
+            key,
+            group,
+            consumer,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| {
+                    let _ = s.xgroup_delconsumer(&group, &consumer);
+                });
+            });
+        }
+        WalOp::StreamGroupRead {
+            key,
+            group,
+            consumer,
+            ids,
+            last_delivered_id,
+            noack,
+            now_ms,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| {
+                    s.replay_group_read(&group, &consumer, &ids, last_delivered_id, noack, now_ms);
+                });
+            });
+        }
+        WalOp::StreamAck { key, group, ids } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| s.xack(&group, &ids));
+            });
+        }
+        WalOp::StreamClaim {
+            key,
+            group,
+            consumer,
+            updates,
+            deletes,
+            now_ms,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_stream(hash, &key, access, |obj| {
+                obj.with_stream_mut(|s| {
+                    s.replay_claim(&group, &consumer, &updates, &deletes, now_ms);
+                });
+            });
+        }
     }
 }
 
@@ -855,6 +1076,153 @@ fn encode_op(out: &mut Vec<u8>, op: &WalOp) {
                 put_bytes(out, member);
             }
         }
+        WalOp::StreamAdd {
+            key,
+            id,
+            fields,
+            maxlen,
+        } => {
+            out.push(OP_XADD);
+            put_bytes(out, key);
+            out.extend_from_slice(&id.0.to_le_bytes());
+            out.extend_from_slice(&id.1.to_le_bytes());
+            match maxlen {
+                Some(m) => {
+                    out.push(1);
+                    out.extend_from_slice(&(*m as u64).to_le_bytes());
+                }
+                None => out.push(0),
+            }
+            out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+            for (f, v) in fields {
+                put_bytes(out, f);
+                put_bytes(out, v);
+            }
+        }
+        WalOp::StreamDel { key, ids } => {
+            out.push(OP_XDEL);
+            put_bytes(out, key);
+            out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+            for id in ids {
+                out.extend_from_slice(&id.0.to_le_bytes());
+                out.extend_from_slice(&id.1.to_le_bytes());
+            }
+        }
+        WalOp::StreamTrim { key, maxlen } => {
+            out.push(OP_XTRIM);
+            put_bytes(out, key);
+            out.extend_from_slice(&(*maxlen as u64).to_le_bytes());
+        }
+        WalOp::StreamGroupCreate {
+            key,
+            group,
+            last_delivered_id,
+            mkstream,
+        } => {
+            out.push(OP_XGROUP_CREATE);
+            put_bytes(out, key);
+            put_bytes(out, group);
+            out.extend_from_slice(&last_delivered_id.0.to_le_bytes());
+            out.extend_from_slice(&last_delivered_id.1.to_le_bytes());
+            out.push(u8::from(*mkstream));
+        }
+        WalOp::StreamGroupSetId {
+            key,
+            group,
+            last_delivered_id,
+        } => {
+            out.push(OP_XGROUP_SETID);
+            put_bytes(out, key);
+            put_bytes(out, group);
+            out.extend_from_slice(&last_delivered_id.0.to_le_bytes());
+            out.extend_from_slice(&last_delivered_id.1.to_le_bytes());
+        }
+        WalOp::StreamGroupDestroy { key, group } => {
+            out.push(OP_XGROUP_DESTROY);
+            put_bytes(out, key);
+            put_bytes(out, group);
+        }
+        WalOp::StreamGroupCreateConsumer {
+            key,
+            group,
+            consumer,
+            now_ms,
+        } => {
+            out.push(OP_XGROUP_CREATECONSUMER);
+            put_bytes(out, key);
+            put_bytes(out, group);
+            put_bytes(out, consumer);
+            out.extend_from_slice(&now_ms.to_le_bytes());
+        }
+        WalOp::StreamGroupDelConsumer {
+            key,
+            group,
+            consumer,
+        } => {
+            out.push(OP_XGROUP_DELCONSUMER);
+            put_bytes(out, key);
+            put_bytes(out, group);
+            put_bytes(out, consumer);
+        }
+        WalOp::StreamGroupRead {
+            key,
+            group,
+            consumer,
+            ids,
+            last_delivered_id,
+            noack,
+            now_ms,
+        } => {
+            out.push(OP_XREADGROUP);
+            put_bytes(out, key);
+            put_bytes(out, group);
+            put_bytes(out, consumer);
+            out.extend_from_slice(&last_delivered_id.0.to_le_bytes());
+            out.extend_from_slice(&last_delivered_id.1.to_le_bytes());
+            out.push(u8::from(*noack));
+            out.extend_from_slice(&now_ms.to_le_bytes());
+            out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+            for id in ids {
+                out.extend_from_slice(&id.0.to_le_bytes());
+                out.extend_from_slice(&id.1.to_le_bytes());
+            }
+        }
+        WalOp::StreamAck { key, group, ids } => {
+            out.push(OP_XACK);
+            put_bytes(out, key);
+            put_bytes(out, group);
+            out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+            for id in ids {
+                out.extend_from_slice(&id.0.to_le_bytes());
+                out.extend_from_slice(&id.1.to_le_bytes());
+            }
+        }
+        WalOp::StreamClaim {
+            key,
+            group,
+            consumer,
+            updates,
+            deletes,
+            now_ms,
+        } => {
+            out.push(OP_XCLAIM);
+            put_bytes(out, key);
+            put_bytes(out, group);
+            put_bytes(out, consumer);
+            out.extend_from_slice(&now_ms.to_le_bytes());
+            out.extend_from_slice(&(updates.len() as u32).to_le_bytes());
+            for (id, dtime, dcount) in updates {
+                out.extend_from_slice(&id.0.to_le_bytes());
+                out.extend_from_slice(&id.1.to_le_bytes());
+                out.extend_from_slice(&dtime.to_le_bytes());
+                out.extend_from_slice(&dcount.to_le_bytes());
+            }
+            out.extend_from_slice(&(deletes.len() as u32).to_le_bytes());
+            for id in deletes {
+                out.extend_from_slice(&id.0.to_le_bytes());
+                out.extend_from_slice(&id.1.to_le_bytes());
+            }
+        }
     }
 }
 
@@ -1007,6 +1375,164 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
                 members.push(take_bytes(&mut body)?);
             }
             Ok(WalOp::SetRem { key, members })
+        }
+        OP_XADD => {
+            let key = take_bytes(&mut body)?;
+            let ms = take_u64(&mut body)?;
+            let seq = take_u64(&mut body)?;
+            let has_maxlen = take_u8(&mut body)? != 0;
+            let maxlen = if has_maxlen {
+                Some(take_u64(&mut body)? as usize)
+            } else {
+                None
+            };
+            let n = take_u32(&mut body)? as usize;
+            let mut fields = Vec::with_capacity(n);
+            for _ in 0..n {
+                let f = take_bytes(&mut body)?;
+                let v = take_bytes(&mut body)?;
+                fields.push((f, v));
+            }
+            Ok(WalOp::StreamAdd {
+                key,
+                id: (ms, seq),
+                fields,
+                maxlen,
+            })
+        }
+        OP_XDEL => {
+            let key = take_bytes(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut ids = Vec::with_capacity(n);
+            for _ in 0..n {
+                let ms = take_u64(&mut body)?;
+                let seq = take_u64(&mut body)?;
+                ids.push((ms, seq));
+            }
+            Ok(WalOp::StreamDel { key, ids })
+        }
+        OP_XTRIM => {
+            let key = take_bytes(&mut body)?;
+            let maxlen = take_u64(&mut body)? as usize;
+            Ok(WalOp::StreamTrim { key, maxlen })
+        }
+        OP_XGROUP_CREATE => {
+            let key = take_bytes(&mut body)?;
+            let group = take_bytes(&mut body)?;
+            let ms = take_u64(&mut body)?;
+            let seq = take_u64(&mut body)?;
+            let mkstream = take_u8(&mut body)? != 0;
+            Ok(WalOp::StreamGroupCreate {
+                key,
+                group,
+                last_delivered_id: (ms, seq),
+                mkstream,
+            })
+        }
+        OP_XGROUP_SETID => {
+            let key = take_bytes(&mut body)?;
+            let group = take_bytes(&mut body)?;
+            let ms = take_u64(&mut body)?;
+            let seq = take_u64(&mut body)?;
+            Ok(WalOp::StreamGroupSetId {
+                key,
+                group,
+                last_delivered_id: (ms, seq),
+            })
+        }
+        OP_XGROUP_DESTROY => {
+            let key = take_bytes(&mut body)?;
+            let group = take_bytes(&mut body)?;
+            Ok(WalOp::StreamGroupDestroy { key, group })
+        }
+        OP_XGROUP_CREATECONSUMER => {
+            let key = take_bytes(&mut body)?;
+            let group = take_bytes(&mut body)?;
+            let consumer = take_bytes(&mut body)?;
+            let now_ms = take_u64(&mut body)?;
+            Ok(WalOp::StreamGroupCreateConsumer {
+                key,
+                group,
+                consumer,
+                now_ms,
+            })
+        }
+        OP_XGROUP_DELCONSUMER => {
+            let key = take_bytes(&mut body)?;
+            let group = take_bytes(&mut body)?;
+            let consumer = take_bytes(&mut body)?;
+            Ok(WalOp::StreamGroupDelConsumer {
+                key,
+                group,
+                consumer,
+            })
+        }
+        OP_XREADGROUP => {
+            let key = take_bytes(&mut body)?;
+            let group = take_bytes(&mut body)?;
+            let consumer = take_bytes(&mut body)?;
+            let last_ms = take_u64(&mut body)?;
+            let last_seq = take_u64(&mut body)?;
+            let noack = take_u8(&mut body)? != 0;
+            let now_ms = take_u64(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut ids = Vec::with_capacity(n);
+            for _ in 0..n {
+                let ms = take_u64(&mut body)?;
+                let seq = take_u64(&mut body)?;
+                ids.push((ms, seq));
+            }
+            Ok(WalOp::StreamGroupRead {
+                key,
+                group,
+                consumer,
+                ids,
+                last_delivered_id: (last_ms, last_seq),
+                noack,
+                now_ms,
+            })
+        }
+        OP_XACK => {
+            let key = take_bytes(&mut body)?;
+            let group = take_bytes(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut ids = Vec::with_capacity(n);
+            for _ in 0..n {
+                let ms = take_u64(&mut body)?;
+                let seq = take_u64(&mut body)?;
+                ids.push((ms, seq));
+            }
+            Ok(WalOp::StreamAck { key, group, ids })
+        }
+        OP_XCLAIM => {
+            let key = take_bytes(&mut body)?;
+            let group = take_bytes(&mut body)?;
+            let consumer = take_bytes(&mut body)?;
+            let now_ms = take_u64(&mut body)?;
+            let nu = take_u32(&mut body)? as usize;
+            let mut updates = Vec::with_capacity(nu);
+            for _ in 0..nu {
+                let ms = take_u64(&mut body)?;
+                let seq = take_u64(&mut body)?;
+                let dtime = take_u64(&mut body)?;
+                let dcount = take_u64(&mut body)?;
+                updates.push(((ms, seq), dtime, dcount));
+            }
+            let nd = take_u32(&mut body)? as usize;
+            let mut deletes = Vec::with_capacity(nd);
+            for _ in 0..nd {
+                let ms = take_u64(&mut body)?;
+                let seq = take_u64(&mut body)?;
+                deletes.push((ms, seq));
+            }
+            Ok(WalOp::StreamClaim {
+                key,
+                group,
+                consumer,
+                updates,
+                deletes,
+                now_ms,
+            })
         }
         other => Err(format!("wal unknown op {other}")),
     }
