@@ -125,6 +125,15 @@ impl Server {
         } else {
             None
         };
+        if let Some(l) = &listener
+            && let Ok(addr) = l.local_addr()
+        {
+            shared.repl.set_listening_port(addr.port());
+        } else if let Some(l) = &tls_listener
+            && let Ok(addr) = l.local_addr()
+        {
+            shared.repl.set_listening_port(addr.port());
+        }
         Ok(Self {
             listener,
             tls_listener,
@@ -198,6 +207,10 @@ impl Server {
         let evict = tokio::spawn(evict_task(Arc::clone(&shared)));
         let pack = tokio::spawn(pack_task(Arc::clone(&shared)));
         let rss = tokio::spawn(rss_task(Arc::clone(&shared)));
+        let repl_sup = tokio::spawn(crate::replication::replica_supervisor(
+            Arc::clone(&shared),
+            stop_rx.clone(),
+        ));
         let metrics =
             metrics_listener.map(|l| tokio::spawn(metrics_http::serve(l, Arc::clone(&shared))));
         let autosave_shared = Arc::clone(&shared);
@@ -245,6 +258,7 @@ impl Server {
         pack.abort();
         rss.abort();
         autosave.abort();
+        repl_sup.abort();
         if let Some(m) = metrics {
             m.abort();
         }
@@ -418,7 +432,7 @@ impl Drop for PubSubGuard<'_> {
 
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     addr: SocketAddr,
 ) -> io::Result<()> {
     let limits = shared.config.limits();
@@ -527,12 +541,15 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             commands::BlockReq::Stream(r) => {
                                 commands::wait_block_stream(shared, &session, r, &mut out).await;
                             }
+                            commands::BlockReq::Wait(r) => {
+                                commands::wait_block_wait(shared, r, &mut out).await;
+                            }
                         }
                         stream.write_all(&out).await?;
                         out.clear();
                         continue;
                     }
-                    if session.close {
+                    if session.close || session.has_pending_replsync() {
                         break;
                     }
                     if out.len() >= OUT_FLUSH {
@@ -552,6 +569,23 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         }
         buf.advance(pos);
         shared.stats.commands_processed.fetch_add(executed, Relaxed);
+
+        if let Some((req_id, req_offset)) = session.take_replsync() {
+            if !out.is_empty() {
+                stream.write_all(&out).await?;
+                out.clear();
+            }
+            return crate::replication::serve_replica_link(
+                stream,
+                Arc::clone(shared),
+                addr,
+                buf,
+                req_id,
+                req_offset,
+                session.repl_port,
+            )
+            .await;
+        }
 
         if !out.is_empty() {
             stream.write_all(&out).await?;

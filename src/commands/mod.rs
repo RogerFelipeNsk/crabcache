@@ -10,6 +10,7 @@ mod lists;
 mod lua;
 mod prefix;
 mod pubsub;
+mod replication;
 mod server;
 mod sets;
 mod streams;
@@ -18,6 +19,7 @@ mod swr;
 mod zsets;
 
 pub use lists::wait_block_list;
+pub use replication::{BlockWaitReq, wait_block_wait};
 pub use streams::{BlockStreamReq, wait_block_stream};
 
 use crate::acl::{AccessError, AclRegistry};
@@ -26,6 +28,7 @@ use crate::lua::LuaEngine;
 use crate::persistence::Persist;
 use crate::protocol::{Args, reply};
 use crate::pubsub::{PubSub, SubHandle};
+use crate::replication::Replication;
 use crate::store::{Clock, Db, SpillStore};
 use std::collections::HashMap;
 use std::io;
@@ -38,6 +41,7 @@ pub struct Shared {
     pub config: Config,
     pub stats: Stats,
     pub persist: Persist,
+    pub repl: Arc<Replication>,
     pub lua: LuaEngine,
     pub pubsub: PubSub,
     pub acl: AclRegistry,
@@ -81,7 +85,17 @@ impl Shared {
         db.codec.set_hot_max_bytes(config.compression_hot_maxmemory);
         db.codec
             .set_latency_target_us(config.compression_latency_target_us);
+        let repl = Arc::new(
+            Replication::try_new(
+                config.replicaof.as_deref(),
+                config.replica_read_only,
+                config.repl_backlog_size,
+                config.port,
+            )
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
+        );
         let persist = Persist::from_config(&config);
+        persist.set_replication(Arc::clone(&repl));
         let lua = LuaEngine::new(config.lua_time_limit);
         let acl = AclRegistry::new(config.requirepass.as_deref());
         Ok(Self {
@@ -89,6 +103,7 @@ impl Shared {
             config,
             stats: Stats::default(),
             persist,
+            repl,
             lua,
             pubsub: PubSub::new(),
             acl,
@@ -130,6 +145,10 @@ pub struct Session {
     pub(crate) sub_count: usize,
     /// Newly created pub/sub channel handle to be picked up by the connection loop.
     pub(crate) pending_pubsub: Option<SubHandle>,
+    /// Replication listening port announced via `REPLCONF listening-port <port>`.
+    pub(crate) repl_port: Option<u16>,
+    /// Set by `REPLSYNC <repl_id> <offset>` to hand the socket over to replication streaming.
+    pub(crate) pending_replsync: Option<(String, i64)>,
 }
 
 struct Txn {
@@ -157,7 +176,17 @@ impl Session {
             watch_ref: None,
             sub_count: 0,
             pending_pubsub: None,
+            repl_port: None,
+            pending_replsync: None,
         }
+    }
+
+    pub fn has_pending_replsync(&self) -> bool {
+        self.pending_replsync.is_some()
+    }
+
+    pub fn take_replsync(&mut self) -> Option<(String, i64)> {
+        self.pending_replsync.take()
     }
 
     pub fn is_subscribed(&self) -> bool {
@@ -244,10 +273,11 @@ pub struct BlockListReq {
     pub timeout: Option<std::time::Duration>,
 }
 
-/// Deferred blocking request returned by `BLPOP`/`BRPOP` or `XREAD`/`XREADGROUP`.
+/// Deferred blocking request returned by `BLPOP`/`BRPOP`, `XREAD`/`XREADGROUP`, or `WAIT`.
 pub enum BlockReq {
     List(BlockListReq),
     Stream(BlockStreamReq),
+    Wait(BlockWaitReq),
 }
 
 /// Everything a command handler needs.
@@ -369,8 +399,36 @@ pub fn execute(
     if !check_acl(c, cmd, lname, args) {
         return None;
     }
+    if c.shared.repl.is_read_only_replica() && is_write_command(cmd, args) {
+        reply::error(
+            c.out,
+            "READONLY You can't write against a read only replica.",
+        );
+        return None;
+    }
+    let _repl_write_guard = c.shared.repl.enter_write();
     handler(c, args);
     ctx.block
+}
+
+fn is_write_command(cmd: &[u8], args: &Args) -> bool {
+    match cmd {
+        b"SET" | b"SETNX" | b"SETEX" | b"PSETEX" | b"GETSET" | b"GETDEL" | b"GETEX" | b"MSET"
+        | b"MSETNX" | b"INCR" | b"DECR" | b"INCRBY" | b"DECRBY" | b"APPEND" | b"DEL"
+        | b"UNLINK" | b"EXPIRE" | b"PEXPIRE" | b"EXPIREAT" | b"PEXPIREAT" | b"PERSIST"
+        | b"RENAME" | b"RENAMENX" | b"FLUSHDB" | b"FLUSHALL" | b"HSET" | b"HMSET" | b"HDEL"
+        | b"HINCRBY" | b"HEXPIRE" | b"ZADD" | b"ZREM" | b"ZREMRANGEBYSCORE" | b"ZINCRBY"
+        | b"LPUSH" | b"RPUSH" | b"LPOP" | b"RPOP" | b"LSET" | b"LREM" | b"LTRIM" | b"BLPOP"
+        | b"BRPOP" | b"SADD" | b"SREM" | b"SPOP" | b"XADD" | b"XDEL" | b"XTRIM" | b"XGROUP"
+        | b"XREADGROUP" | b"XACK" | b"XCLAIM" | b"PREFIX.DEL" | b"PREFIX.BUMP" | b"SW.SET"
+        | b"EVAL" | b"EVALSHA" => true,
+        b"PREFIX.CONFIG" => args
+            .len()
+            .ge(&2)
+            .then(|| args.get(1).to_ascii_uppercase())
+            .is_some_and(|sub| sub != b"GET"),
+        _ => false,
+    }
 }
 
 type Handler = fn(&mut Ctx, &Args);
@@ -519,6 +577,11 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"XPENDING" => (streams::xpending, -3, "xpending"),
         b"XCLAIM" => (streams::xclaim, -6, "xclaim"),
         b"XINFO" => (streams::xinfo, -3, "xinfo"),
+        b"REPLICAOF" => (replication::replicaof, 3, "replicaof"),
+        b"SLAVEOF" => (replication::replicaof, 3, "slaveof"),
+        b"WAIT" => (replication::wait, 3, "wait"),
+        b"REPLCONF" => (replication::replconf, -3, "replconf"),
+        b"REPLSYNC" => (replication::replsync, 3, "replsync"),
         _ => return None,
     })
 }

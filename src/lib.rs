@@ -9,6 +9,7 @@ pub mod metrics_http;
 pub mod persistence;
 pub mod protocol;
 pub mod pubsub;
+pub mod replication;
 pub mod server;
 pub mod store;
 pub mod tls;

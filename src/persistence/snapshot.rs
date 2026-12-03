@@ -68,15 +68,7 @@ pub fn write_snapshot(db: &Db, final_path: &Path, epoch: u64) -> Result<SaveRepo
             )
         })
         .map_err(|e| e.to_string())?;
-    loop {
-        let mut published = 0;
-        for shard in 0..db.shard_count() {
-            published += db.snap_export(shard, 64, at_ms);
-        }
-        if published == 0 {
-            break;
-        }
-    }
+    export_all_shards(db, at_ms);
     drop(guard);
     let report = writer
         .join()
@@ -87,20 +79,68 @@ pub fn write_snapshot(db: &Db, final_path: &Path, epoch: u64) -> Result<SaveRepo
     Ok(report)
 }
 
+/// Generates a forkless `.crab` snapshot directly in memory for replication full sync.
+/// `arm` must arm `db` with `tx` (e.g. under a replication fence so the cut offset is exact).
+pub fn write_snapshot_bytes(
+    db: &Db,
+    epoch: u64,
+    arm: impl FnOnce(&Db, mpsc::Sender<SnapEntry>),
+) -> Result<Vec<u8>, String> {
+    let at_ms = db.clock().ms;
+    let unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let (tx, rx) = mpsc::channel::<SnapEntry>();
+    arm(db, tx);
+    let guard = DisarmGuard(db);
+    let dicts = db.codec.dict_images();
+    let prefixes = db.prefixes.generation_snapshot();
+    let writer = std::thread::Builder::new()
+        .name("crabcache-repl-snap".into())
+        .spawn(move || -> Result<Vec<u8>, String> {
+            let mut out = Vec::with_capacity(64 * 1024);
+            write_stream(&mut out, epoch, unix_ms, at_ms, dicts, prefixes, rx)?;
+            Ok(out)
+        })
+        .map_err(|e| e.to_string())?;
+    export_all_shards(db, at_ms);
+    drop(guard);
+    writer
+        .join()
+        .map_err(|_| "replication snapshot thread panicked".to_string())?
+}
+
+fn export_all_shards(db: &Db, at_ms: u64) {
+    loop {
+        let mut published = 0;
+        for shard in 0..db.shard_count() {
+            published += db.snap_export(shard, 64, at_ms);
+        }
+        if published == 0 {
+            break;
+        }
+    }
+}
+
 pub fn load_snapshot(db: &Db, path: &Path) -> Result<u64, String> {
     let mut file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|e| format!("read {}: {e}", path.display()))?;
+    load_snapshot_bytes(db, &bytes).map_err(|e| format!("{} ({})", e, path.display()))
+}
+
+pub fn load_snapshot_bytes(db: &Db, bytes: &[u8]) -> Result<u64, String> {
     if bytes.len() < 8 + 2 + 2 + 8 + 8 + 4 + 8 + 4 {
-        return Err(format!("snapshot {} is truncated", path.display()));
+        return Err("snapshot is truncated".into());
     }
     let (body, crc_bytes) = bytes.split_at(bytes.len() - 4);
     let expected = u32::from_le_bytes(crc_bytes.try_into().unwrap());
     let mut crc = Crc32c::new();
     crc.update(body);
     if crc.finish() != expected {
-        return Err(format!("snapshot {} checksum mismatch", path.display()));
+        return Err("snapshot checksum mismatch".into());
     }
     parse_into(db, body)
 }
@@ -326,137 +366,7 @@ fn write_file(
 ) -> Result<SaveReport, String> {
     let file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
     let mut file = BufWriter::with_capacity(256 * 1024, file);
-    let mut crc = Crc32c::new();
-    let write =
-        |file: &mut BufWriter<File>, crc: &mut Crc32c, bytes: &[u8]| -> Result<(), String> {
-            file.write_all(bytes).map_err(|e| e.to_string())?;
-            crc.update(bytes);
-            Ok(())
-        };
-    write(&mut file, &mut crc, MAGIC)?;
-    write(&mut file, &mut crc, &VERSION.to_le_bytes())?;
-    write(&mut file, &mut crc, &0u16.to_le_bytes())?;
-    write(&mut file, &mut crc, &unix_ms.to_le_bytes())?;
-    write(&mut file, &mut crc, &epoch.to_le_bytes())?;
-    write(&mut file, &mut crc, &(dicts.len() as u32).to_le_bytes())?;
-    for dict in &dicts {
-        write(&mut file, &mut crc, &dict.id.to_le_bytes())?;
-        write(&mut file, &mut crc, &dict.version.to_le_bytes())?;
-        write(&mut file, &mut crc, &dict.level.to_le_bytes())?;
-        write(&mut file, &mut crc, &[u8::from(dict.retired)])?;
-        write(
-            &mut file,
-            &mut crc,
-            &dict.trained_ratio.to_bits().to_le_bytes(),
-        )?;
-        put_bytes(&mut file, &mut crc, &dict.prefix)?;
-        put_bytes(&mut file, &mut crc, &dict.raw)?;
-    }
-    write(&mut file, &mut crc, &(prefixes.len() as u32).to_le_bytes())?;
-    for (name, gen_id) in &prefixes {
-        put_bytes(&mut file, &mut crc, name)?;
-        write(&mut file, &mut crc, &gen_id.to_le_bytes())?;
-    }
-    let mut keys = 0u64;
-    for entry in rx {
-        if entry.expire_at != 0 && entry.expire_at <= at_ms {
-            continue;
-        }
-        match &entry.kind {
-            SnapKind::Hash(fields) => {
-                let live: Vec<_> = fields
-                    .iter()
-                    .filter(|(_, _, expire)| *expire == 0 || *expire > at_ms)
-                    .collect();
-                if live.is_empty() {
-                    continue;
-                }
-                write(&mut file, &mut crc, &[2])?;
-                put_bytes(&mut file, &mut crc, &entry.key)?;
-                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
-                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
-                write(&mut file, &mut crc, &(live.len() as u32).to_le_bytes())?;
-                for (name, value, expire) in live {
-                    put_bytes(&mut file, &mut crc, name)?;
-                    put_bytes(&mut file, &mut crc, value)?;
-                    write(&mut file, &mut crc, &expire.to_le_bytes())?;
-                }
-                keys += 1;
-                continue;
-            }
-            SnapKind::ZSet(members) => {
-                write(&mut file, &mut crc, &[3])?;
-                put_bytes(&mut file, &mut crc, &entry.key)?;
-                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
-                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
-                write(&mut file, &mut crc, &(members.len() as u32).to_le_bytes())?;
-                for (member, bits) in members {
-                    put_bytes(&mut file, &mut crc, member)?;
-                    write(&mut file, &mut crc, &bits.to_le_bytes())?;
-                }
-                keys += 1;
-                continue;
-            }
-            SnapKind::List(elements) => {
-                if elements.is_empty() {
-                    continue;
-                }
-                write(&mut file, &mut crc, &[4])?;
-                put_bytes(&mut file, &mut crc, &entry.key)?;
-                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
-                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
-                write(&mut file, &mut crc, &(elements.len() as u32).to_le_bytes())?;
-                for elem in elements {
-                    put_bytes(&mut file, &mut crc, elem)?;
-                }
-                keys += 1;
-                continue;
-            }
-            SnapKind::Set(members) => {
-                if members.is_empty() {
-                    continue;
-                }
-                write(&mut file, &mut crc, &[5])?;
-                put_bytes(&mut file, &mut crc, &entry.key)?;
-                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
-                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
-                write(&mut file, &mut crc, &(members.len() as u32).to_le_bytes())?;
-                for member in members {
-                    put_bytes(&mut file, &mut crc, member)?;
-                }
-                keys += 1;
-                continue;
-            }
-            SnapKind::Stream(snap) => {
-                write(&mut file, &mut crc, &[6])?;
-                put_bytes(&mut file, &mut crc, &entry.key)?;
-                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
-                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
-                write_stream_snap(&mut file, &mut crc, snap)?;
-                keys += 1;
-                continue;
-            }
-            SnapKind::String => {}
-        }
-        write(&mut file, &mut crc, &[1])?;
-        put_bytes(&mut file, &mut crc, &entry.key)?;
-        write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
-        write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
-        if let Some(packed) = entry.packed {
-            write(&mut file, &mut crc, &[1])?;
-            write(&mut file, &mut crc, &packed.dict.to_le_bytes())?;
-            write(&mut file, &mut crc, &packed.original_len.to_le_bytes())?;
-        } else {
-            write(&mut file, &mut crc, &[0])?;
-        }
-        put_bytes(&mut file, &mut crc, &entry.stored)?;
-        keys += 1;
-    }
-    write(&mut file, &mut crc, &[0])?;
-    write(&mut file, &mut crc, &keys.to_le_bytes())?;
-    let sum = crc.finish();
-    file.write_all(&sum.to_le_bytes())
-        .map_err(|e| e.to_string())?;
+    let keys = write_stream(&mut file, epoch, unix_ms, at_ms, dicts, prefixes, rx)?;
     file.flush().map_err(|e| e.to_string())?;
     let file = file.into_inner().map_err(|e| e.error().to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
@@ -474,6 +384,144 @@ fn write_file(
         epoch,
         duration: Duration::ZERO,
     })
+}
+
+fn write_stream<W: Write>(
+    out: &mut W,
+    epoch: u64,
+    unix_ms: u64,
+    at_ms: u64,
+    dicts: Vec<StoredDict>,
+    prefixes: Vec<(Vec<u8>, u64)>,
+    rx: mpsc::Receiver<SnapEntry>,
+) -> Result<u64, String> {
+    let mut crc = Crc32c::new();
+    let write = |out: &mut W, crc: &mut Crc32c, bytes: &[u8]| -> Result<(), String> {
+        out.write_all(bytes).map_err(|e| e.to_string())?;
+        crc.update(bytes);
+        Ok(())
+    };
+    write(out, &mut crc, MAGIC)?;
+    write(out, &mut crc, &VERSION.to_le_bytes())?;
+    write(out, &mut crc, &0u16.to_le_bytes())?;
+    write(out, &mut crc, &unix_ms.to_le_bytes())?;
+    write(out, &mut crc, &epoch.to_le_bytes())?;
+    write(out, &mut crc, &(dicts.len() as u32).to_le_bytes())?;
+    for dict in &dicts {
+        write(out, &mut crc, &dict.id.to_le_bytes())?;
+        write(out, &mut crc, &dict.version.to_le_bytes())?;
+        write(out, &mut crc, &dict.level.to_le_bytes())?;
+        write(out, &mut crc, &[u8::from(dict.retired)])?;
+        write(out, &mut crc, &dict.trained_ratio.to_bits().to_le_bytes())?;
+        put_bytes(out, &mut crc, &dict.prefix)?;
+        put_bytes(out, &mut crc, &dict.raw)?;
+    }
+    write(out, &mut crc, &(prefixes.len() as u32).to_le_bytes())?;
+    for (name, gen_id) in &prefixes {
+        put_bytes(out, &mut crc, name)?;
+        write(out, &mut crc, &gen_id.to_le_bytes())?;
+    }
+    let mut keys = 0u64;
+    for entry in rx {
+        if entry.expire_at != 0 && entry.expire_at <= at_ms {
+            continue;
+        }
+        match &entry.kind {
+            SnapKind::Hash(fields) => {
+                let live: Vec<_> = fields
+                    .iter()
+                    .filter(|(_, _, expire)| *expire == 0 || *expire > at_ms)
+                    .collect();
+                if live.is_empty() {
+                    continue;
+                }
+                write(out, &mut crc, &[2])?;
+                put_bytes(out, &mut crc, &entry.key)?;
+                write(out, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(out, &mut crc, &entry.meta.to_le_bytes())?;
+                write(out, &mut crc, &(live.len() as u32).to_le_bytes())?;
+                for (name, value, expire) in live {
+                    put_bytes(out, &mut crc, name)?;
+                    put_bytes(out, &mut crc, value)?;
+                    write(out, &mut crc, &expire.to_le_bytes())?;
+                }
+                keys += 1;
+                continue;
+            }
+            SnapKind::ZSet(members) => {
+                write(out, &mut crc, &[3])?;
+                put_bytes(out, &mut crc, &entry.key)?;
+                write(out, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(out, &mut crc, &entry.meta.to_le_bytes())?;
+                write(out, &mut crc, &(members.len() as u32).to_le_bytes())?;
+                for (member, bits) in members {
+                    put_bytes(out, &mut crc, member)?;
+                    write(out, &mut crc, &bits.to_le_bytes())?;
+                }
+                keys += 1;
+                continue;
+            }
+            SnapKind::List(elements) => {
+                if elements.is_empty() {
+                    continue;
+                }
+                write(out, &mut crc, &[4])?;
+                put_bytes(out, &mut crc, &entry.key)?;
+                write(out, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(out, &mut crc, &entry.meta.to_le_bytes())?;
+                write(out, &mut crc, &(elements.len() as u32).to_le_bytes())?;
+                for elem in elements {
+                    put_bytes(out, &mut crc, elem)?;
+                }
+                keys += 1;
+                continue;
+            }
+            SnapKind::Set(members) => {
+                if members.is_empty() {
+                    continue;
+                }
+                write(out, &mut crc, &[5])?;
+                put_bytes(out, &mut crc, &entry.key)?;
+                write(out, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(out, &mut crc, &entry.meta.to_le_bytes())?;
+                write(out, &mut crc, &(members.len() as u32).to_le_bytes())?;
+                for member in members {
+                    put_bytes(out, &mut crc, member)?;
+                }
+                keys += 1;
+                continue;
+            }
+            SnapKind::Stream(snap) => {
+                write(out, &mut crc, &[6])?;
+                put_bytes(out, &mut crc, &entry.key)?;
+                write(out, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(out, &mut crc, &entry.meta.to_le_bytes())?;
+                write_stream_snap(out, &mut crc, snap)?;
+                keys += 1;
+                continue;
+            }
+            SnapKind::String => {}
+        }
+        write(out, &mut crc, &[1])?;
+        put_bytes(out, &mut crc, &entry.key)?;
+        write(out, &mut crc, &entry.expire_at.to_le_bytes())?;
+        write(out, &mut crc, &entry.meta.to_le_bytes())?;
+        if let Some(packed) = entry.packed {
+            write(out, &mut crc, &[1])?;
+            write(out, &mut crc, &packed.dict.to_le_bytes())?;
+            write(out, &mut crc, &packed.original_len.to_le_bytes())?;
+        } else {
+            write(out, &mut crc, &[0])?;
+        }
+        put_bytes(out, &mut crc, &entry.stored)?;
+        keys += 1;
+    }
+    write(out, &mut crc, &[0])?;
+    write(out, &mut crc, &keys.to_le_bytes())?;
+    let sum = crc.finish();
+    out.write_all(&sum.to_le_bytes())
+        .map_err(|e| e.to_string())?;
+    Ok(keys)
 }
 
 fn put_bytes(file: &mut impl Write, crc: &mut Crc32c, bytes: &[u8]) -> Result<(), String> {

@@ -251,9 +251,8 @@ impl Wal {
         self.size.load(Relaxed)
     }
 
-    /// Enqueues one frame. `always` waits until this batch has been `fsync`ed.
-    pub fn log(&self, epoch: u64, op: &WalOp) {
-        let frame = encode_frame(epoch, op);
+    /// Enqueues an already-encoded frame. `always` waits until this batch has been `fsync`ed.
+    pub fn log_frame(&self, frame: Vec<u8>) {
         let mode = AppendFsync::from_u8(self.mode.load(Relaxed));
         let (ack_tx, ack_rx) = if mode == AppendFsync::Always {
             let (tx, rx) = mpsc::channel();
@@ -492,7 +491,7 @@ pub fn replay(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
     }
 }
 
-fn apply_op(db: &Db, op: WalOp) {
+pub fn apply_op(db: &Db, op: WalOp) {
     let clock = db.clock();
     match op {
         WalOp::Set {
@@ -531,13 +530,13 @@ fn apply_op(db: &Db, op: WalOp) {
             let hash = db.hash(&key);
             let mut g = db.lock(db.shard_index(hash));
             if let Some(i) = g.lookup(hash, &key, 0) {
-                if expire_at == 0 || expire_at <= clock.ms {
+                if expire_at != 0 && expire_at <= clock.ms {
                     g.remove_at(i, hash);
                 } else {
                     g.set_expire(i, hash, expire_at);
                 }
             } else if let Some(i) = g.lookup_object(hash, &key, 0) {
-                if expire_at == 0 || expire_at <= clock.ms {
+                if expire_at != 0 && expire_at <= clock.ms {
                     g.discard_object(hash, &key);
                 } else {
                     g.set_object_expire(i, hash, expire_at);
@@ -922,7 +921,7 @@ fn rename_in(
     true
 }
 
-fn encode_frame(epoch: u64, op: &WalOp) -> Vec<u8> {
+pub fn encode_frame(epoch: u64, op: &WalOp) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&epoch.to_le_bytes());
     encode_op(&mut body, op);
@@ -933,6 +932,22 @@ fn encode_frame(epoch: u64, op: &WalOp) -> Vec<u8> {
     out.extend_from_slice(&body);
     out.extend_from_slice(&crc.to_le_bytes());
     out
+}
+
+pub fn decode_frame(frame: &[u8]) -> Result<WalOp, String> {
+    if frame.len() < 4 {
+        return Err("wal frame too short".into());
+    }
+    let len = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+    if len < 13 || frame.len() != 4 + len {
+        return Err("wal frame length mismatch".into());
+    }
+    let body = &frame[4..frame.len() - 4];
+    let crc = u32::from_le_bytes(frame[frame.len() - 4..].try_into().unwrap());
+    if crc32c(body) != crc {
+        return Err("wal frame checksum mismatch".into());
+    }
+    decode_op(&body[8..])
 }
 
 fn encode_op(out: &mut Vec<u8>, op: &WalOp) {

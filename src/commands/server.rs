@@ -160,7 +160,12 @@ pub fn hello(c: &mut Ctx, args: &Args) {
     reply::int(c.out, if resp3 { 3 } else { 2 });
     reply::bulk(c.out, b"id");
     reply::int(c.out, c.session.id as i64);
-    for (k, v) in [("mode", "standalone"), ("role", "master")] {
+    let role = if c.shared.repl.is_replica() {
+        "slave"
+    } else {
+        "master"
+    };
+    for (k, v) in [("mode", "standalone"), ("role", role)] {
         reply::bulk(c.out, k.as_bytes());
         reply::bulk(c.out, v.as_bytes());
     }
@@ -325,6 +330,19 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
             "lua-time-limit",
             c.shared.lua.time_limit_ms.load(Relaxed).to_string(),
         ),
+        (
+            "replica-read-only",
+            if c.shared.repl.read_only() {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        ),
+        (
+            "repl-backlog-size",
+            c.shared.repl.backlog_size().to_string(),
+        ),
     ]
 }
 
@@ -371,6 +389,8 @@ pub fn config(c: &mut Ctx, args: &Args) {
                 AofCompactOnSave(bool),
                 AppendFsync(AppendFsync),
                 LuaTimeLimit(u64),
+                ReplicaReadOnly(bool),
+                ReplBacklogSize(usize),
             }
             // Validate everything before applying anything, like Redis.
             let mut updates = Vec::new();
@@ -521,6 +541,18 @@ pub fn config(c: &mut Ctx, args: &Args) {
                         Some(n) => updates.push(Update::LuaTimeLimit(n as u64)),
                         None => return reply::error(c.out, &bad()),
                     },
+                    b"replica-read-only" => match v.to_ascii_lowercase().as_slice() {
+                        b"yes" | b"true" | b"1" => updates.push(Update::ReplicaReadOnly(true)),
+                        b"no" | b"false" | b"0" => updates.push(Update::ReplicaReadOnly(false)),
+                        _ => return reply::error(c.out, &bad()),
+                    },
+                    b"repl-backlog-size" => match parse_memory(v) {
+                        Some(n) => {
+                            let sz = usize::try_from(n).unwrap_or(usize::MAX);
+                            updates.push(Update::ReplBacklogSize(sz));
+                        }
+                        None => return reply::error(c.out, &bad()),
+                    },
                     _ => {
                         return reply::error(
                             c.out,
@@ -558,6 +590,8 @@ pub fn config(c: &mut Ctx, args: &Args) {
                     Update::AofCompactOnSave(on) => c.shared.persist.set_aof_compact_on_save(on),
                     Update::AppendFsync(mode) => c.shared.persist.set_fsync(mode),
                     Update::LuaTimeLimit(ms) => c.shared.lua.time_limit_ms.store(ms, Relaxed),
+                    Update::ReplicaReadOnly(on) => c.shared.repl.set_read_only(on),
+                    Update::ReplBacklogSize(sz) => c.shared.repl.set_backlog_size(sz),
                 }
             }
             reply::ok(c.out);
@@ -832,6 +866,10 @@ pub fn info(c: &mut Ctx, args: &Args) {
             sp.promotions,
             sp.disk_bytes,
         );
+    }
+    if show("replication") {
+        c.shared.repl.format_info(&mut s);
+        s.push_str("\r\n");
     }
     if show("keyspace") {
         s.push_str("# Keyspace\r\n");

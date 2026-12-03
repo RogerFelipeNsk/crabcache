@@ -245,7 +245,7 @@ pub fn xadd(c: &mut Ctx, args: &Args) {
         Ok(None) => reply::null(c.out, c.session.resp3),
         Ok(Some(Err(msg))) => reply::error(c.out, msg),
         Ok(Some(Ok(id))) => {
-            if c.shared.persist.aof_enabled() {
+            if c.shared.persist.wants_wal() {
                 let owned_fields = fields
                     .iter()
                     .map(|(f, v)| (f.to_vec(), v.to_vec()))
@@ -943,6 +943,7 @@ fn try_readgroup(
     noack: bool,
     clock: Clock,
 ) -> ReadGroupAttempt {
+    let _repl_guard = shared.repl.enter_write();
     let mut results: Vec<(Vec<u8>, Vec<StreamHistoryOut>)> = Vec::new();
     let mut wal_ops: Vec<WalOp> = Vec::new();
     let now_ms = clock.ms;

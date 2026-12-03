@@ -228,6 +228,23 @@ pub struct Config {
     /// Maximum execution time of a Lua script in milliseconds (0 disables the limit).
     #[arg(long, env = "CRABCACHE_LUA_TIME_LIMIT", default_value_t = 5000)]
     pub lua_time_limit: u64,
+
+    /// Optional primary to replicate from (`host:port`, e.g. `127.0.0.1:6379`).
+    #[arg(long, env = "CRABCACHE_REPLICAOF")]
+    pub replicaof: Option<String>,
+
+    /// Reject client write commands when running as a replica.
+    #[arg(
+        long,
+        env = "CRABCACHE_REPLICA_READ_ONLY",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    pub replica_read_only: bool,
+
+    /// Circular in-memory replication WAL backlog size (for partial resync).
+    #[arg(long, env = "CRABCACHE_REPL_BACKLOG_SIZE", default_value = "16mb", value_parser = parse_mem_arg)]
+    pub repl_backlog_size: u64,
 }
 
 impl Config {
@@ -282,4 +299,39 @@ fn parse_pack_bytes(s: &str) -> Result<u64, String> {
     } else {
         Ok(bytes)
     }
+}
+
+/// Parses `--replicaof` (`"host:port"`, `"[::1]:port"`, `"host port"`, or `"no one"`).
+pub fn parse_replicaof(spec: &str) -> Result<Option<(String, u16)>, String> {
+    let s = spec.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("no one") {
+        return Ok(None);
+    }
+    if let Some((host, port_str)) = s.rsplit_once(':')
+        && !host.is_empty()
+        && !port_str.contains(']')
+    {
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let port: u16 = port_str
+            .parse()
+            .map_err(|_| format!("invalid replicaof port in '{spec}'"))?;
+        if port == 0 {
+            return Err(format!("invalid replicaof port 0 in '{spec}'"));
+        }
+        return Ok(Some((host.to_string(), port)));
+    }
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() == 2 {
+        let port: u16 = parts[1]
+            .parse()
+            .map_err(|_| format!("invalid replicaof port in '{spec}'"))?;
+        if port == 0 {
+            return Err(format!("invalid replicaof port 0 in '{spec}'"));
+        }
+        return Ok(Some((parts[0].to_string(), port)));
+    }
+    Err(format!("invalid --replicaof '{spec}', expected host:port"))
 }

@@ -47,7 +47,7 @@ pub(super) fn commit(c: &Ctx, op: WalOp) {
 
 #[inline]
 fn note_mutation(c: &Ctx, mut g: ShardGuard<'_>, h: u64, key: &[u8]) {
-    if c.shared.persist.aof_enabled() {
+    if c.shared.persist.wants_wal() {
         let op = capture(c, &mut g, h, key);
         drop(g);
         commit(c, op);
