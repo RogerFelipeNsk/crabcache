@@ -1,0 +1,9 @@
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+infra/.terraform.lock.hcl
+infra/tfplan
+dist/
+sim.log
+*.zip

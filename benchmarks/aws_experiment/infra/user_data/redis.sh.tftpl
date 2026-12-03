@@ -1,0 +1,253 @@
+#!/bin/bash
+set -euo pipefail
+
+# --- Common OS & Network Tuning ---
+cat <<'EOF' > /etc/sysctl.d/99-crabcache-bench.conf
+net.core.somaxconn = 65535
+net.ipv4.tcp_max_syn_backlog = 65535
+net.ipv4.ip_local_port_range = 1024 65535
+net.ipv4.tcp_tw_reuse = 1
+vm.overcommit_memory = 1
+EOF
+sysctl --system
+
+cat <<'EOF' > /etc/security/limits.d/99-crabcache-bench.conf
+* soft nofile 65535
+* hard nofile 65535
+root soft nofile 65535
+root hard nofile 65535
+EOF
+
+mkdir -p /etc/systemd/system.conf.d
+cat <<'EOF' > /etc/systemd/system.conf.d/99-nofile.conf
+[Manager]
+DefaultLimitNOFILE=65535
+EOF
+systemctl daemon-reexec
+
+# --- Install Docker & Tools ---
+dnf install -y docker python3
+systemctl enable --now docker
+
+# --- Read-only OS Metrics Agent (:9100, SG restricted to LoadGen) ---
+cat <<'PYEOF' > /usr/local/bin/os-metrics-agent.py
+#!/usr/bin/env python3
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+
+def match_proc(pid: str, target: str) -> bool:
+    try:
+        with open(f"/proc/{pid}/comm", "r", encoding="utf-8", errors="ignore") as f:
+            comm = f.read().strip()
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+        argv0 = raw.split(b"\x00")[0].decode("utf-8", errors="ignore")
+        base = os.path.basename(argv0)
+    except OSError:
+        return False
+
+    if target == "crabcache":
+        return comm == "crabcache" or base == "crabcache"
+    if target == "redis":
+        return comm.startswith("redis-") or base.startswith("redis-")
+    if target == "postgres":
+        return comm == "postgres" or base == "postgres"
+    return False
+
+
+def read_system_cpu():
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            line = f.readline()
+        parts = line.split()
+        if parts and parts[0] == "cpu":
+            vals = [int(x) for x in parts[1:]]
+            idle = vals[3] + (vals[4] if len(vals) > 4 else 0)
+            return sum(vals), idle
+    except OSError:
+        pass
+    return 0, 0
+
+
+def collect_metrics(target: str, data_dir: str) -> dict:
+    rss_bytes = 0
+    proc_ticks = 0
+    open_fds = 0
+    pids = []
+
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        if not match_proc(entry, target):
+            continue
+        pids.append(int(entry))
+        try:
+            with open(f"/proc/{entry}/status", "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        kb = int(line.split()[1])
+                        rss_bytes += kb * 1024
+                        break
+        except (OSError, ValueError, IndexError):
+            pass
+        try:
+            with open(f"/proc/{entry}/stat", "r", encoding="utf-8", errors="ignore") as f:
+                s = f.read()
+            rp = s.rindex(")")
+            fields = s[rp + 2 :].split()
+            proc_ticks += int(fields[11]) + int(fields[12])
+        except (OSError, ValueError, IndexError):
+            pass
+        try:
+            open_fds += len(os.listdir(f"/proc/{entry}/fd"))
+        except OSError:
+            pass
+
+    files = {}
+    if data_dir and os.path.isdir(data_dir):
+        for root, _, names in os.walk(data_dir):
+            for name in names:
+                p = os.path.join(root, name)
+                try:
+                    rel = os.path.relpath(p, data_dir)
+                    files[rel] = os.path.getsize(p)
+                except OSError:
+                    pass
+
+    sys_total, sys_idle = read_system_cpu()
+    return {
+        "target": target,
+        "pids": pids,
+        "vm_rss_bytes": rss_bytes,
+        "proc_cpu_ticks": proc_ticks,
+        "sys_total_ticks": sys_total,
+        "sys_idle_ticks": sys_idle,
+        "cpu_count": os.cpu_count() or 1,
+        "open_fds": open_fds,
+        "files": files,
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path != "/metrics-os":
+            self.send_response(404)
+            self.end_headers()
+            return
+        qs = parse_qs(parsed.query)
+        target = qs.get("proc", ["redis"])[0]
+        data_dir = qs.get("data_dir", [""])[0]
+        body = json.dumps(collect_metrics(target, data_dir)).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        return
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("0.0.0.0", 9100), Handler)
+    server.serve_forever()
+PYEOF
+chmod +x /usr/local/bin/os-metrics-agent.py
+
+cat <<'EOF' > /etc/systemd/system/os-metrics-agent.service
+[Unit]
+Description=Read-only OS VmRSS/CPU/FD metrics collector
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/os-metrics-agent.py
+Restart=always
+RestartSec=2
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now os-metrics-agent.service
+
+# --- Redis 8 Container Lifecycle Helper ---
+mkdir -p /var/lib/redis
+chmod 777 /var/lib/redis
+docker pull ${redis_image}
+
+cat <<'EOF' > /usr/local/bin/bench-ctl.sh
+#!/bin/bash
+set -euo pipefail
+
+IMAGE="${redis_image}"
+DATA_DIR="/var/lib/redis"
+NAME="redis"
+MODE="$${1:-plain}"
+
+wait_ready() {
+  for _ in $(seq 1 1200); do
+    if python3 -c "import socket; s = socket.create_connection(('127.0.0.1', 6379), 0.2); s.sendall(b'*1\r\n\x244\r\nPING\r\n'); r = s.recv(64); s.close(); assert b'PONG' in r" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  echo "redis failed to become ready" >&2
+  docker logs "$NAME" || true
+  return 1
+}
+
+case "$MODE" in
+  plain)
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    rm -rf "$DATA_DIR"/*
+    docker run -d --name "$NAME" --network host --ulimit nofile=65535:65535 \
+      "$IMAGE" \
+      redis-server --bind 0.0.0.0 --port 6379 --protected-mode no \
+      --save "" --appendonly no --maxclients 10000 --loglevel warning
+    wait_ready
+    ;;
+  persist)
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    rm -rf "$DATA_DIR"/*
+    docker run -d --name "$NAME" --network host --ulimit nofile=65535:65535 \
+      -v "$DATA_DIR:/data" \
+      "$IMAGE" \
+      redis-server --bind 0.0.0.0 --port 6379 --protected-mode no \
+      --dir /data --dbfilename dump.rdb --save "" \
+      --appendonly yes --appendfsync everysec \
+      --maxclients 10000 --loglevel warning
+    wait_ready
+    ;;
+  restart-persist)
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    t0=$(date +%s%3N)
+    docker run -d --name "$NAME" --network host --ulimit nofile=65535:65535 \
+      -v "$DATA_DIR:/data" \
+      "$IMAGE" \
+      redis-server --bind 0.0.0.0 --port 6379 --protected-mode no \
+      --dir /data --dbfilename dump.rdb --save "" \
+      --appendonly yes --appendfsync everysec \
+      --maxclients 10000 --loglevel warning >/dev/null
+    wait_ready
+    t1=$(date +%s%3N)
+    echo "RECOVERY_MS=$((t1 - t0))"
+    ;;
+  wipe)
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    rm -rf "$DATA_DIR"/*
+    ;;
+  *)
+    echo "unknown mode: $MODE" >&2
+    exit 1
+    ;;
+esac
+EOF
+chmod +x /usr/local/bin/bench-ctl.sh
+
+/usr/local/bin/bench-ctl.sh plain
