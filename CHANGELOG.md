@@ -5,6 +5,16 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-03
+
+### Adicionado
+- **`--tcp-backlog` / `CRABCACHE_TCP_BACKLOG`** (padrão `4096`, mínimo `128`, visível em `CONFIG GET tcp-backlog`): substitui `TcpListener::bind` (que fixava o backlog em `128`) por um helper baseado em `tokio::net::TcpSocket` (`set_reuseaddr(true)`, `bind`, `listen(backlog)`) para os listeners TCP, TLS e métricas em `src/server.rs`, resolvendo suporte a IPv4, IPv6 e hostnames via `tokio::net::lookup_host` e eliminando retransmissões/quedas de SYN em rajadas de 500+ conexões simultâneas.
+- **`--aof-compact-on-save` / `CRABCACHE_AOF_COMPACT_ON_SAVE`** (padrão `true`, configurável em runtime via `CONFIG GET|SET aof-compact-on-save`): quando `appendonly` está habilitado, compacta automaticamente o WAL após qualquer `SAVE` ou `BGSAVE` bem-sucedido descartando frames com `epoch < snapshot_epoch` pelo mesmo mecanismo sem `fork()` já usado em `BGREWRITEAOF`.
+
+### Corrigido & Atualizado
+- **Segurança & CI:** atualização de dependências no `Cargo.lock` (`zstd 0.14.5`, `zstd-safe 8.4.0`, `zstd-sys 2.2.0`, `url 2.5.9`, `pin-project-lite 0.2.19`) e correção de lint do `clippy` no leitor de RSS do Linux (`src/memory_os.rs`).
+- **Notas da release:** resumo do experimento AWS (`E1`–`E8` em ARM64 Graviton3) em [docs/releases/v0.8.1.md](docs/releases/v0.8.1.md).
+
 ## [0.8.0] - 2026-12-02
 
 ### Adicionado
