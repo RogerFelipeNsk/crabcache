@@ -962,3 +962,178 @@ fn save_and_bgsave_compact_wal_automatically_when_enabled() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn list_and_set_snapshot_roundtrip_bgsave_and_wal_crash_recovery() {
+    let dir = temp_dir("list-set-persist");
+    let owned = vec![
+        "--dir".into(),
+        dir.to_str().unwrap().into(),
+        "--save".into(),
+        "3600 1".into(),
+        "--appendonly".into(),
+        "true".into(),
+        "--appendfsync".into(),
+        "always".into(),
+    ];
+
+    // Phase 1: Snapshot roundtrip + forkless BGSAVE pre-image isolation for List & Set.
+    {
+        let srv = TestServer::start(&flags(&owned));
+        let mut con = srv.client();
+
+        let bin_elem = vec![0u8, 255, 10, 13, 42];
+        let _: i64 = con.rpush("snap:list", &["a", "b", "c"]).unwrap();
+        let _: i64 = con.rpush("snap:binlist", bin_elem.as_slice()).unwrap();
+        let _: i64 = con.sadd("snap:set", &["m1", "m2", "m3"]).unwrap();
+        let _: i64 = con.sadd("snap:binset", bin_elem.as_slice()).unwrap();
+        let _: bool = con.expire("snap:list", 3600).unwrap();
+
+        const N: usize = 600;
+        let mut pipe = redis::pipe();
+        for i in 0..N {
+            pipe.rpush(format!("pit:l:{i}"), &[format!("x:{i}"), format!("y:{i}")])
+                .ignore();
+            pipe.sadd(format!("pit:s:{i}"), &[format!("a:{i}"), format!("b:{i}")])
+                .ignore();
+        }
+        let _: () = pipe.query(&mut con).unwrap();
+
+        let started: String = redis::cmd("BGSAVE").query(&mut con).unwrap();
+        assert_eq!(started, "Background saving started");
+
+        // Concurrent mutations during BGSAVE must not alter the snapshot point-in-time image.
+        let url = srv.url();
+        let mut threads = Vec::new();
+        for tid in 0..4usize {
+            let u = url.clone();
+            threads.push(std::thread::spawn(move || {
+                let mut c = redis::Client::open(u).unwrap().get_connection().unwrap();
+                for step in 0..150usize {
+                    let idx = (tid * 150 + step) % N;
+                    let _: i64 = c.rpush(format!("pit:l:{idx}"), "mut").unwrap();
+                    let _: Option<String> = c.lpop(format!("pit:l:{idx}"), None).unwrap();
+                    let _: i64 = c.sadd(format!("pit:s:{idx}"), "mut").unwrap();
+                    let _: i64 = c.srem(format!("pit:s:{idx}"), format!("a:{idx}")).unwrap();
+                    let _: i64 = c.rpush(format!("fresh:l:{tid}:{step}"), "new").unwrap();
+                    let _: i64 = c.sadd(format!("fresh:s:{tid}:{step}"), "new").unwrap();
+                }
+            }));
+        }
+        for t in threads {
+            t.join().unwrap();
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            let info = info_section(&mut con, "persistence");
+            if field_u64(&info, "rdb_bgsave_in_progress") == 0
+                && field_str(&info, "rdb_last_bgsave_status") == "ok"
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Now turn off WAL compaction temporarily by adding post-snapshot WAL operations
+        // (including MULTI/EXEC) and verify crash recovery with a torn WAL tail.
+        let _: i64 = con
+            .rpush("wal:list", &["one", "two", "three", "four"])
+            .unwrap();
+        let _: i64 = con.lpush("wal:list", "zero").unwrap();
+        let _: () = con.lset("wal:list", 2, "TWO").unwrap();
+        let _: i64 = con.lrem("wal:list", 1, "three").unwrap();
+        let _: () = con.ltrim("wal:list", 0, 2).unwrap();
+        let _: Option<String> = con.rpop("wal:list", None).unwrap();
+
+        let _: i64 = con.sadd("wal:set", &["alpha", "beta", "gamma"]).unwrap();
+        let _: i64 = con.srem("wal:set", "beta").unwrap();
+
+        let mut raw = srv.raw();
+        assert_eq!(raw.cmd(&[b"MULTI"]), b"+OK\r\n");
+        assert_eq!(
+            raw.cmd(&[b"RPUSH", b"wal:txlist", b"p", b"q", b"r"]),
+            b"+QUEUED\r\n"
+        );
+        assert_eq!(raw.cmd(&[b"LPOP", b"wal:txlist"]), b"+QUEUED\r\n");
+        assert_eq!(
+            raw.cmd(&[b"SADD", b"wal:txset", b"k1", b"k2"]),
+            b"+QUEUED\r\n"
+        );
+        assert_eq!(raw.cmd(&[b"SREM", b"wal:txset", b"k1"]), b"+QUEUED\r\n");
+        assert!(raw.cmd(&[b"EXEC"]).starts_with(b"*4\r\n"));
+        // Also test SPOP deterministic WAL logging
+        let _: Option<String> = redis::cmd("SPOP").arg("wal:txset").query(&mut con).unwrap();
+    }
+
+    // Simulate a torn tail at the end of appendonly.wal
+    let wal_path = dir.join("appendonly.wal");
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&wal_path)
+        .unwrap();
+    use std::io::Write;
+    f.write_all(&[0x40, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03])
+        .unwrap();
+    drop(f);
+
+    // Phase 2: Restart from .crab + WAL and verify all List & Set states.
+    let srv = TestServer::start(&flags(&owned));
+    let mut con = srv.client();
+    let bin_elem = vec![0u8, 255, 10, 13, 42];
+    assert_eq!(
+        con.lrange::<_, Vec<String>>("snap:list", 0, -1).unwrap(),
+        vec!["a", "b", "c"]
+    );
+    assert!(con.ttl::<_, i64>("snap:list").unwrap() > 3000);
+    assert_eq!(
+        con.lrange::<_, Vec<Vec<u8>>>("snap:binlist", 0, -1)
+            .unwrap(),
+        vec![bin_elem.clone()]
+    );
+    let mut s: Vec<String> = con.smembers("snap:set").unwrap();
+    s.sort();
+    assert_eq!(s, vec!["m1", "m2", "m3"]);
+    assert!(
+        con.sismember::<_, _, bool>("snap:binset", bin_elem.as_slice())
+            .unwrap()
+    );
+
+    assert_eq!(
+        con.lrange::<_, Vec<String>>("wal:list", 0, -1).unwrap(),
+        vec!["zero", "one"]
+    );
+    let wal_set: Vec<String> = con.smembers("wal:set").unwrap();
+    let mut wal_set_sorted = wal_set;
+    wal_set_sorted.sort();
+    assert_eq!(wal_set_sorted, vec!["alpha", "gamma"]);
+    assert_eq!(
+        con.lrange::<_, Vec<String>>("wal:txlist", 0, -1).unwrap(),
+        vec!["q", "r"]
+    );
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("wal:txset")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "none"
+    );
+
+    // Verify BGSAVE snapshot-only (remove WAL) kept pre-image for pit:l:* and pit:s:*
+    drop(con);
+    drop(srv);
+    let _ = std::fs::remove_file(&wal_path);
+    let srv_snap_only = TestServer::start(&["--dir", dir.to_str().unwrap(), "--save", "3600 1"]);
+    let mut con = srv_snap_only.client();
+    assert_eq!(
+        con.lrange::<_, Vec<String>>("pit:l:0", 0, -1).unwrap(),
+        vec!["x:0", "y:0"]
+    );
+    let mut ps: Vec<String> = con.smembers("pit:s:0").unwrap();
+    ps.sort();
+    assert_eq!(ps, vec!["a:0", "b:0"]);
+    assert_eq!(con.llen::<_, i64>("fresh:l:0:0").unwrap(), 0);
+    assert_eq!(con.scard::<_, i64>("fresh:s:0:0").unwrap(), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

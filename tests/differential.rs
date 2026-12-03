@@ -407,6 +407,28 @@ fn hash_pairs(reply: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
         .collect()
 }
 
+fn set_items(reply: &[u8]) -> (u8, Vec<Vec<u8>>) {
+    let tag = reply[0];
+    assert!(
+        tag == b'*' || tag == b'~',
+        "expected array/set: {:?}",
+        String::from_utf8_lossy(reply)
+    );
+    let first = reply.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
+    let n: usize = std::str::from_utf8(&reply[1..first - 2])
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut items = Vec::with_capacity(n);
+    let mut pos = first;
+    for _ in 0..n {
+        let len = reply_len(reply, pos).unwrap();
+        items.push(reply[pos..pos + len].to_vec());
+        pos += len;
+    }
+    (tag, items)
+}
+
 /// Check final state as well as immediate replies: a wrong write can otherwise go unread.
 fn compare_state(redis: &mut Raw, crab: &mut Raw) {
     let cmd = vec![b"KEYS".to_vec(), b"*".to_vec()];
@@ -435,6 +457,18 @@ fn compare_state(redis: &mut Raw, crab: &mut Raw) {
                 crab.cmd(&[b"ZRANGE", key, b"0", b"-1", b"WITHSCORES"]),
                 "zset key {key:?}"
             ),
+            b"+list\r\n" => assert_eq!(
+                redis.cmd(&[b"LRANGE", key, b"0", b"-1"]),
+                crab.cmd(&[b"LRANGE", key, b"0", b"-1"]),
+                "list key {key:?}"
+            ),
+            b"+set\r\n" => {
+                let (ta, mut a) = set_items(&redis.cmd(&[b"SMEMBERS", key]));
+                let (tb, mut b) = set_items(&crab.cmd(&[b"SMEMBERS", key]));
+                a.sort();
+                b.sort();
+                assert_eq!((ta, a), (tb, b), "set key {key:?}");
+            }
             other => panic!("unexpected type {other:?} for {key:?}"),
         }
         let cmd = vec![b"PTTL".to_vec(), key.to_vec()];
@@ -468,6 +502,7 @@ fn commands_match_redis() {
         pipelined_batches_match(redis_addr, resp3);
         packed_values_match(redis_addr, resp3);
         hash_zset_and_multi_match(redis_addr, resp3);
+        list_set_and_multi_match(redis_addr, resp3);
     }
 }
 
@@ -784,6 +819,318 @@ fn hash_zset_and_multi_match(redis_addr: SocketAddr, resp3: bool) {
     }
     if in_multi {
         send_and_assert_same(&mut redis, &mut crab, &[b"EXEC"], "final exec");
+    }
+    compare_state(&mut redis, &mut crab);
+}
+
+fn send_and_assert_unordered_set(redis: &mut Raw, crab: &mut Raw, args: &[&[u8]], label: &str) {
+    let a = redis.cmd(args);
+    let b = crab.cmd(args);
+    if a.first() == Some(&b'-') || b.first() == Some(&b'-') {
+        assert_eq!(
+            a,
+            b,
+            "{label}: {}\n  redis: {}\n  crab: {}",
+            String::from_utf8_lossy(args[0]),
+            String::from_utf8_lossy(&a),
+            String::from_utf8_lossy(&b)
+        );
+        return;
+    }
+    let (ta, mut ia) = set_items(&a);
+    let (tb, mut ib) = set_items(&b);
+    ia.sort();
+    ib.sort();
+    assert_eq!(
+        (ta, ia),
+        (tb, ib),
+        "{label}: {:?}\n  redis: {}\n  crab: {}",
+        args.iter()
+            .map(|x| String::from_utf8_lossy(x).into_owned())
+            .collect::<Vec<_>>(),
+        String::from_utf8_lossy(&a),
+        String::from_utf8_lossy(&b)
+    );
+}
+
+fn list_set_and_multi_match(redis_addr: SocketAddr, resp3: bool) {
+    let srv = TestServer::start(&[]);
+    let (mut redis, mut crab) = connect_pair(redis_addr, &srv, resp3);
+
+    let script: &[&[&[u8]]] = &[
+        // Setup string, hash, zset, list, and set keys for WRONGTYPE + type checks
+        &[b"SET", b"s1", b"val"],
+        &[b"HSET", b"h1", b"f1", b"v1"],
+        &[b"ZADD", b"z1", b"1", b"m1"],
+        &[b"RPUSH", b"l1", b"a", b"b", b"c", b"b", b"d"],
+        &[b"LPUSH", b"l1", b"z", b"y"],
+        &[b"SADD", b"set1", b"alpha", b"beta", b"gamma"],
+        &[b"SADD", b"set2", b"beta", b"delta"],
+        &[b"TYPE", b"l1"],
+        &[b"TYPE", b"set1"],
+        // WRONGTYPE matrix (string/hash/zset vs list/set, and list vs set)
+        &[b"GET", b"l1"],
+        &[b"GET", b"set1"],
+        &[b"HSET", b"l1", b"f", b"v"],
+        &[b"ZADD", b"set1", b"1", b"m"],
+        &[b"LPUSH", b"s1", b"x"],
+        &[b"RPUSH", b"set1", b"x"],
+        &[b"LPOP", b"h1"],
+        &[b"RPOP", b"set1", b"2"],
+        &[b"LLEN", b"set1"],
+        &[b"LRANGE", b"s1", b"0", b"-1"],
+        &[b"LINDEX", b"set1", b"0"],
+        &[b"LSET", b"s1", b"0", b"x"],
+        &[b"LREM", b"set1", b"0", b"x"],
+        &[b"LTRIM", b"s1", b"0", b"1"],
+        &[b"BLPOP", b"s1", b"1"],
+        &[b"BRPOP", b"missing", b"set1", b"1"],
+        &[b"SADD", b"l1", b"x"],
+        &[b"SREM", b"l1", b"a"],
+        &[b"SMEMBERS", b"l1"],
+        &[b"SISMEMBER", b"s1", b"a"],
+        &[b"SMISMEMBER", b"l1", b"a", b"b"],
+        &[b"SCARD", b"l1"],
+        &[b"SPOP", b"l1"],
+        &[b"SPOP", b"l1", b"2"],
+        &[b"SRANDMEMBER", b"l1"],
+        &[b"SRANDMEMBER", b"l1", b"2"],
+        &[b"SUNION", b"missing", b"l1"],
+        &[b"SINTER", b"missing", b"s1"],
+        &[b"SDIFF", b"missing", b"l1"],
+        &[b"SSCAN", b"l1", b"0"],
+        // List commands & edge cases
+        &[b"LLEN", b"l1"],
+        &[b"LLEN", b"missing"],
+        &[b"LRANGE", b"l1", b"0", b"-1"],
+        &[b"LRANGE", b"l1", b"-3", b"-1"],
+        &[b"LRANGE", b"l1", b"5", b"2"],
+        &[b"LRANGE", b"missing", b"0", b"-1"],
+        &[b"LINDEX", b"l1", b"0"],
+        &[b"LINDEX", b"l1", b"-1"],
+        &[b"LINDEX", b"l1", b"99"],
+        &[b"LINDEX", b"missing", b"0"],
+        &[b"LSET", b"l1", b"1", b"Z"],
+        &[b"LSET", b"l1", b"-1", b"END"],
+        &[b"LSET", b"l1", b"99", b"bad"],
+        &[b"LSET", b"missing", b"0", b"bad"],
+        &[b"LREM", b"l1", b"-1", b"b"],
+        &[b"LREM", b"l1", b"0", b"b"],
+        &[b"LREM", b"l1", b"-9223372036854775808", b"a"],
+        &[b"LTRIM", b"l1", b"1", b"-2"],
+        &[b"LTRIM", b"missing", b"0", b"1"],
+        &[b"LPOP", b"l1"],
+        &[b"RPOP", b"l1", b"2"],
+        &[b"LPOP", b"l1", b"0"],
+        &[b"LPOP", b"missing"],
+        &[b"LPOP", b"missing", b"2"],
+        &[b"LPOP", b"missing", b"0"],
+        &[b"LPOP", b"l1", b"-1"],
+        &[b"LPOP", b"l1", b"abc"],
+        &[b"LPOP", b"l1", b"1", b"extra"],
+        &[b"LTRIM", b"l1", b"10", b"20"],
+        &[b"TYPE", b"l1"],
+        // BLPOP / BRPOP immediate, timeout, errors, and MULTI/EXEC non-blocking
+        &[b"RPUSH", b"bl", b"one", b"two", b"three"],
+        &[b"BLPOP", b"missing", b"bl", b"1"],
+        &[b"BRPOP", b"missing", b"bl", b"1"],
+        &[b"BLPOP", b"missing", b"0.02"],
+        &[b"BRPOP", b"missing", b"0.02"],
+        &[b"BLPOP", b"missing", b"-1"],
+        &[b"BLPOP", b"missing", b"abc"],
+        &[b"BLPOP", b"missing", b"nan"],
+        &[b"BLPOP", b"missing", b"inf"],
+        &[b"BLPOP", b"missing", b"1e20"],
+        &[b"MULTI"],
+        &[b"RPUSH", b"tx_l", b"x", b"y"],
+        &[b"LPOP", b"tx_l"],
+        &[b"BLPOP", b"missing", b"1"],
+        &[b"SADD", b"tx_set", b"m1", b"m2"],
+        &[b"SREM", b"tx_set", b"m1"],
+        &[b"EXEC"],
+        // Set commands & edge cases
+        &[b"SCARD", b"set1"],
+        &[b"SCARD", b"missing"],
+        &[b"SISMEMBER", b"set1", b"alpha"],
+        &[b"SISMEMBER", b"set1", b"nope"],
+        &[b"SISMEMBER", b"missing", b"alpha"],
+        &[b"SMISMEMBER", b"set1", b"alpha", b"nope", b"gamma"],
+        &[b"SMISMEMBER", b"missing", b"a", b"b"],
+        &[b"SPOP", b"missing"],
+        &[b"SPOP", b"missing", b"2"],
+        &[b"SPOP", b"set1", b"0"],
+        &[b"SPOP", b"set1", b"-1"],
+        &[b"SPOP", b"set1", b"abc"],
+        &[b"SPOP", b"set1", b"1", b"extra"],
+        &[b"SRANDMEMBER", b"missing"],
+        &[b"SRANDMEMBER", b"missing", b"2"],
+        &[b"SRANDMEMBER", b"set1", b"0"],
+        &[b"SRANDMEMBER", b"set1", b"-9223372036854775808"],
+        &[b"SRANDMEMBER", b"set1", b"1", b"extra"],
+        &[b"SREM", b"set2", b"delta", b"missing"],
+        &[b"SREM", b"set2", b"beta"],
+        &[b"TYPE", b"set2"],
+        // Keyspace & SCAN TYPE
+        &[b"RENAME", b"bl", b"bl_moved"],
+        &[b"TYPE", b"bl_moved"],
+    ];
+
+    for (idx, args) in script.iter().enumerate() {
+        send_and_assert_same(
+            &mut redis,
+            &mut crab,
+            args,
+            &format!("resp3={resp3} list_set#{idx}"),
+        );
+    }
+
+    // Unordered set replies compared sorted across RESP2/RESP3
+    for (idx, args) in [
+        &[b"SMEMBERS".as_slice(), b"set1"][..],
+        &[b"SMEMBERS", b"missing"],
+        &[b"SUNION", b"set1", b"tx_set", b"missing"],
+        &[b"SINTER", b"set1", b"tx_set"],
+        &[b"SINTER", b"set1", b"missing"],
+        &[b"SDIFF", b"set1", b"tx_set", b"missing"],
+        &[b"SDIFF", b"missing", b"set1"],
+        &[b"SPOP", b"tx_set", b"10"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        send_and_assert_unordered_set(
+            &mut redis,
+            &mut crab,
+            args,
+            &format!("resp3={resp3} unordered#{idx}"),
+        );
+    }
+    send_and_assert_same(&mut redis, &mut crab, &[b"TYPE", b"tx_set"], "tx_set empty");
+
+    // SSCAN single-shot full scan comparison
+    let a = redis.cmd(&[b"SSCAN", b"set1", b"0", b"COUNT", b"100"]);
+    let b = crab.cmd(&[b"SSCAN", b"set1", b"0", b"COUNT", b"100"]);
+    let outer_a = array_items(&a);
+    let outer_b = array_items(&b);
+    assert_eq!(outer_a[0], outer_b[0], "sscan cursor");
+    let (ta, mut items_a) = set_items(&outer_a[1]);
+    let (tb, mut items_b) = set_items(&outer_b[1]);
+    items_a.sort();
+    items_b.sort();
+    assert_eq!((ta, items_a), (tb, items_b), "sscan items");
+
+    // SCAN TYPE list / set
+    for ty in [b"list".as_slice(), b"set".as_slice()] {
+        let a = redis.cmd(&[b"SCAN", b"0", b"TYPE", ty, b"COUNT", b"100"]);
+        let b = crab.cmd(&[b"SCAN", b"0", b"TYPE", ty, b"COUNT", b"100"]);
+        let oa = array_items(&a);
+        let ob = array_items(&b);
+        assert_eq!(oa[0], ob[0], "scan cursor {ty:?}");
+        let mut ia = array_items(&oa[1]);
+        let mut ib = array_items(&ob[1]);
+        ia.sort();
+        ib.sort();
+        assert_eq!(ia, ib, "scan keys {ty:?}");
+    }
+
+    // Randomized multi-type + MULTI/EXEC fuzzing including List & Set
+    let mut r = Rng(0x4A11_5E70 ^ u64::from(resp3));
+    let keys = ["k0", "k1", "k2", "k3", "k4"];
+    let elems = ["a", "b", "c", "d", "0", "1", ""];
+    let idxs = ["0", "1", "-1", "-2", "10", "-10", "abc"];
+    let s = |x: &str| x.as_bytes().to_vec();
+    let mut in_multi = false;
+
+    for step in 0..800 {
+        let cmd: Vec<Vec<u8>> = match r.below(24) {
+            0 => vec![s("SET"), s(r.pick(&keys)), s(r.pick(&elems))],
+            1 => vec![s("GET"), s(r.pick(&keys))],
+            2 | 3 => vec![
+                s("LPUSH"),
+                s(r.pick(&keys)),
+                s(r.pick(&elems)),
+                s(r.pick(&elems)),
+            ],
+            4 | 5 => vec![
+                s("RPUSH"),
+                s(r.pick(&keys)),
+                s(r.pick(&elems)),
+                s(r.pick(&elems)),
+            ],
+            6 => vec![s("LPOP"), s(r.pick(&keys))],
+            7 => vec![
+                s("RPOP"),
+                s(r.pick(&keys)),
+                s(r.pick(&["0", "1", "2", "-1"])),
+            ],
+            8 => vec![s("LLEN"), s(r.pick(&keys))],
+            9 => vec![
+                s("LRANGE"),
+                s(r.pick(&keys)),
+                s(r.pick(&idxs)),
+                s(r.pick(&idxs)),
+            ],
+            10 => vec![s("LINDEX"), s(r.pick(&keys)), s(r.pick(&idxs))],
+            11 => vec![
+                s("LSET"),
+                s(r.pick(&keys)),
+                s(r.pick(&idxs)),
+                s(r.pick(&elems)),
+            ],
+            12 => vec![
+                s("LREM"),
+                s(r.pick(&keys)),
+                s(r.pick(&["0", "1", "-1", "2", "-2"])),
+                s(r.pick(&elems)),
+            ],
+            13 => vec![
+                s("LTRIM"),
+                s(r.pick(&keys)),
+                s(r.pick(&idxs)),
+                s(r.pick(&idxs)),
+            ],
+            14 | 15 => vec![
+                s("SADD"),
+                s(r.pick(&keys)),
+                s(r.pick(&elems)),
+                s(r.pick(&elems)),
+            ],
+            16 => vec![
+                s("SREM"),
+                s(r.pick(&keys)),
+                s(r.pick(&elems)),
+                s(r.pick(&elems)),
+            ],
+            17 => vec![s("SISMEMBER"), s(r.pick(&keys)), s(r.pick(&elems))],
+            18 => vec![
+                s("SMISMEMBER"),
+                s(r.pick(&keys)),
+                s(r.pick(&elems)),
+                s(r.pick(&elems)),
+            ],
+            19 => vec![s("SCARD"), s(r.pick(&keys))],
+            20 => vec![s("DEL"), s(r.pick(&keys))],
+            21 => vec![s("RENAME"), s(r.pick(&keys)), s(r.pick(&keys))],
+            22 if !in_multi => {
+                in_multi = true;
+                vec![s("MULTI")]
+            }
+            _ if in_multi => {
+                in_multi = false;
+                vec![s(if r.chance(25) { "DISCARD" } else { "EXEC" })]
+            }
+            _ => vec![s("TYPE"), s(r.pick(&keys))],
+        };
+        let args: Vec<&[u8]> = cmd.iter().map(Vec::as_slice).collect();
+        send_and_assert_same(
+            &mut redis,
+            &mut crab,
+            &args,
+            &format!("resp3={resp3} fuzz4a multi={in_multi} step={step}"),
+        );
+    }
+    if in_multi {
+        send_and_assert_same(&mut redis, &mut crab, &[b"EXEC"], "final exec 4a");
     }
     compare_state(&mut redis, &mut crab);
 }

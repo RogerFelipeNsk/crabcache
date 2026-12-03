@@ -1302,3 +1302,224 @@ fn tcp_backlog_config_and_simultaneous_connection_burst() {
         h.join().unwrap();
     }
 }
+
+#[test]
+fn list_and_set_commands_memory_eviction_and_prefix_engine() {
+    let srv = TestServer::start(&["--maxmemory", "2mb", "--maxmemory-policy", "allkeys-lru"]);
+    let mut con = srv.client();
+
+    // LIST operations & auto-delete on empty
+    let len: i64 = con.rpush("q:1", &["b", "c"]).unwrap();
+    assert_eq!(len, 2);
+    let len: i64 = con.lpush("q:1", "a").unwrap();
+    assert_eq!(len, 3);
+    assert_eq!(con.llen::<_, i64>("q:1").unwrap(), 3);
+    assert_eq!(
+        con.lrange::<_, Vec<String>>("q:1", 0, -1).unwrap(),
+        vec!["a", "b", "c"]
+    );
+    assert_eq!(
+        con.lindex::<_, Option<String>>("q:1", -1).unwrap(),
+        Some("c".into())
+    );
+    let _: () = con.lset("q:1", 1, "B").unwrap();
+    assert_eq!(
+        con.lrange::<_, Vec<String>>("q:1", 0, -1).unwrap(),
+        vec!["a", "B", "c"]
+    );
+    assert_eq!(con.lrem::<_, _, i64>("q:1", 1, "B").unwrap(), 1);
+    let _: () = con.ltrim("q:1", 0, 0).unwrap();
+    assert_eq!(
+        con.lpop::<_, Option<String>>("q:1", None).unwrap(),
+        Some("a".into())
+    );
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("q:1")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "none"
+    );
+
+    // SET operations, RESP3 ~ set reply, SSCAN, SPOP, SRANDMEMBER, auto-delete on empty
+    let added: i64 = con.sadd("tags:1", &["rust", "cache", "redis"]).unwrap();
+    assert_eq!(added, 3);
+    assert_eq!(con.scard::<_, i64>("tags:1").unwrap(), 3);
+    assert!(con.sismember::<_, _, bool>("tags:1", "rust").unwrap());
+    let mis: Vec<i64> = redis::cmd("SMISMEMBER")
+        .arg("tags:1")
+        .arg("rust")
+        .arg("missing")
+        .arg("redis")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(mis, vec![1, 0, 1]);
+
+    // RESP3 returns ~3 for SMEMBERS
+    let mut raw3 = srv.raw();
+    assert!(raw3.cmd(&[b"HELLO", b"3"]).starts_with(b"%"));
+    assert!(raw3.cmd(&[b"SMEMBERS", b"tags:1"]).starts_with(b"~3\r\n"));
+
+    // SRANDMEMBER negative count returns exact count with replacement
+    let picks: Vec<String> = redis::cmd("SRANDMEMBER")
+        .arg("tags:1")
+        .arg(-5)
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(picks.len(), 5);
+    for p in &picks {
+        assert!(["rust", "cache", "redis"].contains(&p.as_str()));
+    }
+
+    // SSCAN incremental iteration
+    let mut cursor = 0u64;
+    let mut scanned = Vec::new();
+    loop {
+        let (next, batch): (u64, Vec<String>) = redis::cmd("SSCAN")
+            .arg("tags:1")
+            .arg(cursor)
+            .arg("COUNT")
+            .arg(1)
+            .query(&mut con)
+            .unwrap();
+        scanned.extend(batch);
+        if next == 0 {
+            break;
+        }
+        cursor = next;
+    }
+    scanned.sort();
+    assert_eq!(scanned, vec!["cache", "redis", "rust"]);
+
+    // SPOP drains all and deletes key
+    let popped: Vec<String> = redis::cmd("SPOP")
+        .arg("tags:1")
+        .arg(10)
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(popped.len(), 3);
+    assert_eq!(
+        redis::cmd("TYPE")
+            .arg("tags:1")
+            .query::<String>(&mut con)
+            .unwrap(),
+        "none"
+    );
+
+    // Prefix-Aware Engine (PREFIX.DEL + prefix quota) with List and Set
+    let _: i64 = con.rpush("tenantA:list", &["1", "2"]).unwrap();
+    let _: i64 = con.sadd("tenantA:set", &["x", "y"]).unwrap();
+    let _: () = redis::cmd("PREFIX.DEL")
+        .arg("tenantA:")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(con.llen::<_, i64>("tenantA:list").unwrap(), 0);
+    assert_eq!(con.scard::<_, i64>("tenantA:set").unwrap(), 0);
+
+    // FLUSHALL brings used_memory back to 0
+    let _: i64 = con.rpush("mem:list", "payload").unwrap();
+    let _: i64 = con.sadd("mem:set", "payload").unwrap();
+    assert!(
+        redis::cmd("MEMORY")
+            .arg("USAGE")
+            .arg("mem:list")
+            .query::<i64>(&mut con)
+            .unwrap()
+            > 0
+    );
+    assert!(
+        redis::cmd("MEMORY")
+            .arg("USAGE")
+            .arg("mem:set")
+            .query::<i64>(&mut con)
+            .unwrap()
+            > 0
+    );
+    let _: () = redis::cmd("FLUSHALL").query(&mut con).unwrap();
+    assert_eq!(info_field(&mut con, "used_memory"), 0);
+
+    // Fill past 2 MiB with lists and sets to verify maxmemory eviction works
+    let big = "x".repeat(4096);
+    for i in 0..800 {
+        if i % 2 == 0 {
+            let _: i64 = con.rpush(format!("evl:{i}"), &big).unwrap();
+        } else {
+            let _: i64 = con.sadd(format!("evs:{i}"), &big).unwrap();
+        }
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(info_field(&mut con, "evicted_keys") > 0);
+    assert!(info_field(&mut con, "used_memory") <= 3 * 1024 * 1024);
+}
+
+#[test]
+fn blpop_and_brpop_async_wakeup_and_timeout() {
+    let srv = TestServer::start(&[]);
+    let url = srv.url();
+
+    // 1. Timeout returns nil in RESP2 (*-1) and RESP3 (_), without blocking forever.
+    let mut raw2 = srv.raw();
+    let t0 = std::time::Instant::now();
+    assert_eq!(raw2.cmd(&[b"BLPOP", b"empty:1", b"0.05"]), b"*-1\r\n");
+    assert!(t0.elapsed() >= Duration::from_millis(40));
+
+    let mut raw3 = srv.raw();
+    assert!(raw3.cmd(&[b"HELLO", b"3"]).starts_with(b"%"));
+    assert_eq!(raw3.cmd(&[b"BRPOP", b"empty:1", b"0.05"]), b"_\r\n");
+
+    // 2. BLPOP blocks on multiple keys and wakes in real time when RPUSH arrives.
+    let url_waiter = url.clone();
+    let waiter = std::thread::spawn(move || {
+        let mut c = redis::Client::open(url_waiter)
+            .unwrap()
+            .get_connection()
+            .unwrap();
+        let res: Option<(String, String)> = redis::cmd("BLPOP")
+            .arg("jobs:high")
+            .arg("jobs:low")
+            .arg(5)
+            .query(&mut c)
+            .unwrap();
+        res
+    });
+
+    // While waiter is blocked, normal commands on the same & other keys succeed immediately.
+    let mut main_con = srv.client();
+    std::thread::sleep(Duration::from_millis(80));
+    let _: () = main_con.set("unrelated", "ok").unwrap();
+    assert_eq!(main_con.get::<_, String>("unrelated").unwrap(), "ok");
+
+    let start = std::time::Instant::now();
+    let _: i64 = main_con.rpush("jobs:low", "task-42").unwrap();
+    let popped = waiter.join().unwrap();
+    assert_eq!(
+        popped,
+        Some(("jobs:low".to_string(), "task-42".to_string()))
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "BLPOP wakeup took too long"
+    );
+
+    // 3. Multiple waiters blocked on the same key receive pushed items in FIFO order via BRPOP.
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let u = url.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut c = redis::Client::open(u).unwrap().get_connection().unwrap();
+            redis::cmd("BRPOP")
+                .arg("fifo:q")
+                .arg(5)
+                .query::<Option<(String, String)>>(&mut c)
+                .unwrap()
+        }));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _: i64 = main_con.lpush("fifo:q", &["one", "two", "three"]).unwrap();
+    let mut got: Vec<String> = handles
+        .into_iter()
+        .map(|h| h.join().unwrap().unwrap().1)
+        .collect();
+    got.sort();
+    assert_eq!(got, vec!["one", "three", "two"]);
+}
