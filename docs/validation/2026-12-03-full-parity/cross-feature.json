@@ -1,0 +1,24 @@
+{
+  "features_enabled": [
+    "ACL",
+    "Lua_EVALSHA",
+    "WAL_appendonly",
+    "CrabPack_auto",
+    "Replication"
+  ],
+  "tenant_a_lua_write_types": [
+    "string",
+    "list",
+    "set",
+    "stream"
+  ],
+  "tenant_a_lua_write_ok": true,
+  "tenant_a_lua_cross_tenant_noperm": true,
+  "noperm_error": "NOPERM this user has no permissions to access one of the keys used as arguments",
+  "wait_1_5000_acks": 1,
+  "replica_write_rejected_readonly": true,
+  "readonly_error": "READONLY You can't write against a read only replica.",
+  "replicaof_no_one_role": "master",
+  "post_failover_data_intact": true,
+  "post_failover_writable": true
+}

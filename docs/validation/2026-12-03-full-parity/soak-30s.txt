@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.27s
+     Running tests/soak.rs (target/release/build/crabcache/0bd6811ddf3c180b/out/soak-0bd6811ddf3c180b)
+
+running 1 test
+soak secs=30 clients=4 ops=1096649 sets=657508 gets=219406 dels=110039 expires=109696 mismatches=0 rss=15548416 used_after_flush=0 dict_drifts=2 dicts_retrained=0 dicts_reclaimed=0
+test concurrent_clients_keep_last_write_and_memory_accounting ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.81s
+

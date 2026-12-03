@@ -1,0 +1,842 @@
+{
+  "env": {
+    "commit": "b11bcd98d33754b535040713e511c247b8a77463",
+    "branch": "main",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "redis": "Redis server v=8.10.2 sha=00000000:1 malloc=libc bits=64 build=764b3e45065a66fb",
+    "os": "Darwin 27.2.0 arm64"
+  },
+  "stage1_static_and_binary": {
+    "fmt": "ok",
+    "clippy": "ok",
+    "audit": {
+      "crates_scanned": 168,
+      "vulnerabilities": 0,
+      "allowed_warnings": 1,
+      "advisory_ids": [
+        "RUSTSEC-2026-0386"
+      ]
+    },
+    "python_tests": "7 passed",
+    "report_read_analysis": "ok",
+    "binary": {
+      "binary": "target/release/crabcache",
+      "size_bytes": "5610616",
+      "sha256": "e49d6667daffbb3914e91116f5947dfdf33e22e5744780bd09786ad790117109",
+      "version": "crabcache 0.8.1"
+    },
+    "unsafe_inventory": {
+      "matches": 15,
+      "code_files_with_unsafe": [
+        "src/main.rs",
+        "src/memory_os.rs",
+        "src/store/entry.rs"
+      ]
+    }
+  },
+  "stage2_release_tests_and_differential": {
+    "require_redis": true,
+    "diff_seeds": 100,
+    "total_passed": 168,
+    "total_failed": 0,
+    "total_ignored": 0,
+    "binaries": [
+      {
+        "target": "src/lib.rs",
+        "status": "ok",
+        "passed": 73,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.07s"
+      },
+      {
+        "target": "src/main.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.00s"
+      },
+      {
+        "target": "tests/acl.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.01s"
+      },
+      {
+        "target": "tests/cluster.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.82s"
+      },
+      {
+        "target": "tests/crabpack_latency.rs",
+        "status": "ok",
+        "passed": 8,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "5.75s"
+      },
+      {
+        "target": "tests/crabpack_v2.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "18.26s"
+      },
+      {
+        "target": "tests/differential.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "30.63s"
+      },
+      {
+        "target": "tests/integration.rs",
+        "status": "ok",
+        "passed": 32,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "6.91s"
+      },
+      {
+        "target": "tests/lua.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.11s"
+      },
+      {
+        "target": "tests/persistence.rs",
+        "status": "ok",
+        "passed": 10,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "30.33s"
+      },
+      {
+        "target": "tests/prefix_engine.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.60s"
+      },
+      {
+        "target": "tests/pubsub_and_watch.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.13s"
+      },
+      {
+        "target": "tests/replication.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "7.97s"
+      },
+      {
+        "target": "tests/soak.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "5.82s"
+      },
+      {
+        "target": "tests/streams.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.13s"
+      },
+      {
+        "target": "tests/swr_and_tiered.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "6.09s"
+      },
+      {
+        "target": "tests/tls_and_metrics.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.14s"
+      },
+      {
+        "target": "examples/dataset.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0,
+        "duration": "0.00s"
+      }
+    ]
+  },
+  "stage3_cluster_chaos": {
+    "nodes_started": 6,
+    "primaries": 3,
+    "replicas": 3,
+    "cluster_node_timeout_ms": 1000,
+    "gossip_convergence_ms": 43.58,
+    "keys_inserted": 1000,
+    "type_distribution": {
+      "string": 167,
+      "hash": 167,
+      "list": 167,
+      "set": 167,
+      "zset": 166,
+      "stream": 166
+    },
+    "wait_acks": {
+      "P1": 1,
+      "P2": 1,
+      "P3": 1
+    },
+    "migrated_slot": 5536,
+    "migrated_keys": 4,
+    "chaos_killed_node": "P1",
+    "chaos_signal": "SIGKILL",
+    "promoted_replica": "R1",
+    "automatic_failover_ms": 1215.39,
+    "verified_keys": 1000,
+    "missing_keys": 0,
+    "corrupted_keys": 0,
+    "surviving_cluster_state": "ok"
+  },
+  "stage4_cross_feature": {
+    "features_enabled": [
+      "ACL",
+      "Lua_EVALSHA",
+      "WAL_appendonly",
+      "CrabPack_auto",
+      "Replication"
+    ],
+    "tenant_a_lua_write_types": [
+      "string",
+      "list",
+      "set",
+      "stream"
+    ],
+    "tenant_a_lua_write_ok": true,
+    "tenant_a_lua_cross_tenant_noperm": true,
+    "noperm_error": "NOPERM this user has no permissions to access one of the keys used as arguments",
+    "wait_1_5000_acks": 1,
+    "replica_write_rejected_readonly": true,
+    "readonly_error": "READONLY You can't write against a read only replica.",
+    "replicaof_no_one_role": "master",
+    "post_failover_data_intact": true,
+    "post_failover_writable": true
+  },
+  "stage5_benchmark_vs_redis": {
+    "config": {
+      "repeats": 3,
+      "order": "alternating (crabcache/redis, redis/crabcache, crabcache/redis)",
+      "connections": 50,
+      "value_bytes": 100,
+      "keyspace": 50000,
+      "p16_ops": 300000,
+      "p64_ops": 500000,
+      "lua_p16_ops": 100000
+    },
+    "workloads": {
+      "SET_P16": {
+        "crabcache_rps": {
+          "median": 1265822.75,
+          "min": 1255230.12,
+          "max": 1271186.38,
+          "samples": [
+            1255230.12,
+            1265822.75,
+            1271186.38
+          ]
+        },
+        "redis_rps": {
+          "median": 1038062.25,
+          "min": 920245.38,
+          "max": 1176470.62,
+          "samples": [
+            1176470.62,
+            920245.38,
+            1038062.25
+          ]
+        },
+        "speedup_vs_redis": 1.219,
+        "crabcache_p50_ms": {
+          "median": 0.41,
+          "min": 0.41,
+          "max": 0.41,
+          "samples": [
+            0.41,
+            0.41,
+            0.41
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 0.63,
+          "min": 0.57,
+          "max": 0.74,
+          "samples": [
+            0.57,
+            0.74,
+            0.63
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 0.82,
+          "min": 0.81,
+          "max": 0.83,
+          "samples": [
+            0.83,
+            0.81,
+            0.82
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 1.13,
+          "min": 1.05,
+          "max": 1.29,
+          "samples": [
+            1.05,
+            1.29,
+            1.13
+          ]
+        }
+      },
+      "GET_P16": {
+        "crabcache_rps": {
+          "median": 1185770.75,
+          "min": 1158301.12,
+          "max": 1265822.75,
+          "samples": [
+            1158301.12,
+            1185770.75,
+            1265822.75
+          ]
+        },
+        "redis_rps": {
+          "median": 1265822.75,
+          "min": 1102941.12,
+          "max": 1282051.25,
+          "samples": [
+            1282051.25,
+            1102941.12,
+            1265822.75
+          ]
+        },
+        "speedup_vs_redis": 0.937,
+        "crabcache_p50_ms": {
+          "median": 0.45,
+          "min": 0.39,
+          "max": 0.45,
+          "samples": [
+            0.45,
+            0.45,
+            0.39
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 0.5,
+          "min": 0.49,
+          "max": 0.58,
+          "samples": [
+            0.49,
+            0.58,
+            0.5
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 0.84,
+          "min": 0.83,
+          "max": 0.84,
+          "samples": [
+            0.84,
+            0.84,
+            0.83
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 1.04,
+          "min": 1.02,
+          "max": 1.09,
+          "samples": [
+            1.02,
+            1.09,
+            1.04
+          ]
+        }
+      },
+      "HSET_P16": {
+        "crabcache_rps": {
+          "median": 1376146.88,
+          "min": 1351351.38,
+          "max": 1442307.62,
+          "samples": [
+            1351351.38,
+            1442307.62,
+            1376146.88
+          ]
+        },
+        "redis_rps": {
+          "median": 996677.75,
+          "min": 983606.56,
+          "max": 1034482.81,
+          "samples": [
+            996677.75,
+            1034482.81,
+            983606.56
+          ]
+        },
+        "speedup_vs_redis": 1.381,
+        "crabcache_p50_ms": {
+          "median": 0.36,
+          "min": 0.31,
+          "max": 0.39,
+          "samples": [
+            0.39,
+            0.31,
+            0.36
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 0.68,
+          "min": 0.65,
+          "max": 0.68,
+          "samples": [
+            0.68,
+            0.65,
+            0.68
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 0.84,
+          "min": 0.83,
+          "max": 0.85,
+          "samples": [
+            0.85,
+            0.84,
+            0.83
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 1.2,
+          "min": 1.18,
+          "max": 1.22,
+          "samples": [
+            1.2,
+            1.18,
+            1.22
+          ]
+        }
+      },
+      "LPUSH_P16": {
+        "crabcache_rps": {
+          "median": 1265822.75,
+          "min": 1153846.25,
+          "max": 1321585.88,
+          "samples": [
+            1265822.75,
+            1321585.88,
+            1153846.25
+          ]
+        },
+        "redis_rps": {
+          "median": 1098901.12,
+          "min": 1067615.75,
+          "max": 1136363.62,
+          "samples": [
+            1098901.12,
+            1067615.75,
+            1136363.62
+          ]
+        },
+        "speedup_vs_redis": 1.152,
+        "crabcache_p50_ms": {
+          "median": 0.41,
+          "min": 0.36,
+          "max": 0.43,
+          "samples": [
+            0.41,
+            0.36,
+            0.43
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 0.6,
+          "min": 0.59,
+          "max": 0.61,
+          "samples": [
+            0.6,
+            0.61,
+            0.59
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 0.83,
+          "min": 0.8,
+          "max": 0.85,
+          "samples": [
+            0.83,
+            0.85,
+            0.8
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 1.14,
+          "min": 1.12,
+          "max": 1.16,
+          "samples": [
+            1.14,
+            1.16,
+            1.12
+          ]
+        }
+      },
+      "LPOP_P16": {
+        "crabcache_rps": {
+          "median": 1229508.12,
+          "min": 1214574.88,
+          "max": 1244813.25,
+          "samples": [
+            1244813.25,
+            1229508.12,
+            1214574.88
+          ]
+        },
+        "redis_rps": {
+          "median": 949367.06,
+          "min": 946372.25,
+          "max": 996677.75,
+          "samples": [
+            996677.75,
+            949367.06,
+            946372.25
+          ]
+        },
+        "speedup_vs_redis": 1.295,
+        "crabcache_p50_ms": {
+          "median": 0.42,
+          "min": 0.41,
+          "max": 0.42,
+          "samples": [
+            0.41,
+            0.42,
+            0.42
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 0.72,
+          "min": 0.62,
+          "max": 0.72,
+          "samples": [
+            0.62,
+            0.72,
+            0.72
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 0.83,
+          "min": 0.81,
+          "max": 0.85,
+          "samples": [
+            0.83,
+            0.85,
+            0.81
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 1.28,
+          "min": 1.2,
+          "max": 1.33,
+          "samples": [
+            1.33,
+            1.2,
+            1.28
+          ]
+        }
+      },
+      "SADD_P16": {
+        "crabcache_rps": {
+          "median": 1239669.38,
+          "min": 1229508.12,
+          "max": 1304347.75,
+          "samples": [
+            1239669.38,
+            1304347.75,
+            1229508.12
+          ]
+        },
+        "redis_rps": {
+          "median": 1098901.12,
+          "min": 934579.44,
+          "max": 1158301.12,
+          "samples": [
+            934579.44,
+            1158301.12,
+            1098901.12
+          ]
+        },
+        "speedup_vs_redis": 1.128,
+        "crabcache_p50_ms": {
+          "median": 0.42,
+          "min": 0.4,
+          "max": 0.43,
+          "samples": [
+            0.42,
+            0.4,
+            0.43
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 0.6,
+          "min": 0.54,
+          "max": 0.74,
+          "samples": [
+            0.74,
+            0.54,
+            0.6
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 0.85,
+          "min": 0.83,
+          "max": 0.9,
+          "samples": [
+            0.9,
+            0.83,
+            0.85
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 1.18,
+          "min": 1.13,
+          "max": 1.29,
+          "samples": [
+            1.29,
+            1.13,
+            1.18
+          ]
+        }
+      },
+      "SET_P64": {
+        "crabcache_rps": {
+          "median": 3378594.5,
+          "min": 3378594.5,
+          "max": 3472444.5,
+          "samples": [
+            3378594.5,
+            3472444.5,
+            3378594.5
+          ]
+        },
+        "redis_rps": {
+          "median": 1695023.75,
+          "min": 1689297.25,
+          "max": 1718323.0,
+          "samples": [
+            1718323.0,
+            1689297.25,
+            1695023.75
+          ]
+        },
+        "speedup_vs_redis": 1.993,
+        "crabcache_p50_ms": {
+          "median": 0.75,
+          "min": 0.73,
+          "max": 0.78,
+          "samples": [
+            0.75,
+            0.73,
+            0.78
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 1.74,
+          "min": 1.71,
+          "max": 1.74,
+          "samples": [
+            1.71,
+            1.74,
+            1.74
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 1.41,
+          "min": 1.4,
+          "max": 1.49,
+          "samples": [
+            1.4,
+            1.49,
+            1.41
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 2.17,
+          "min": 2.16,
+          "max": 2.25,
+          "samples": [
+            2.16,
+            2.25,
+            2.17
+          ]
+        }
+      },
+      "GET_P64": {
+        "crabcache_rps": {
+          "median": 4098623.0,
+          "min": 4000256.0,
+          "max": 4166933.5,
+          "samples": [
+            4000256.0,
+            4166933.5,
+            4098623.0
+          ]
+        },
+        "redis_rps": {
+          "median": 2127795.75,
+          "min": 2008160.62,
+          "max": 2127795.75,
+          "samples": [
+            2127795.75,
+            2008160.62,
+            2127795.75
+          ]
+        },
+        "speedup_vs_redis": 1.926,
+        "crabcache_p50_ms": {
+          "median": 0.54,
+          "min": 0.53,
+          "max": 0.55,
+          "samples": [
+            0.54,
+            0.55,
+            0.53
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 1.34,
+          "min": 1.34,
+          "max": 1.42,
+          "samples": [
+            1.34,
+            1.42,
+            1.34
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 1.05,
+          "min": 1.02,
+          "max": 1.06,
+          "samples": [
+            1.05,
+            1.06,
+            1.02
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 1.85,
+          "min": 1.85,
+          "max": 2.06,
+          "samples": [
+            1.85,
+            2.06,
+            1.85
+          ]
+        }
+      },
+      "LUA_EVALSHA_P16": {
+        "crabcache_rps": {
+          "median": 209643.61,
+          "min": 208333.34,
+          "max": 217864.92,
+          "samples": [
+            209643.61,
+            208333.34,
+            217864.92
+          ]
+        },
+        "redis_rps": {
+          "median": 403225.81,
+          "min": 377358.5,
+          "max": 403225.81,
+          "samples": [
+            403225.81,
+            377358.5,
+            403225.81
+          ]
+        },
+        "speedup_vs_redis": 0.52,
+        "crabcache_p50_ms": {
+          "median": 3.79,
+          "min": 3.58,
+          "max": 3.9,
+          "samples": [
+            3.9,
+            3.79,
+            3.58
+          ]
+        },
+        "redis_p50_ms": {
+          "median": 1.81,
+          "min": 1.81,
+          "max": 1.96,
+          "samples": [
+            1.81,
+            1.96,
+            1.81
+          ]
+        },
+        "crabcache_p99_ms": {
+          "median": 5.81,
+          "min": 5.78,
+          "max": 6.45,
+          "samples": [
+            5.81,
+            6.45,
+            5.78
+          ]
+        },
+        "redis_p99_ms": {
+          "median": 2.83,
+          "min": 2.82,
+          "max": 2.94,
+          "samples": [
+            2.82,
+            2.94,
+            2.83
+          ]
+        }
+      }
+    }
+  },
+  "stage5_soak_30s": {
+    "secs": 30,
+    "clients": 4,
+    "ops": 1096649,
+    "sets": 657508,
+    "gets": 219406,
+    "dels": 110039,
+    "expires": 109696,
+    "mismatches": 0,
+    "rss_bytes": 15548416,
+    "used_after_flush": 0,
+    "dict_drifts": 2,
+    "dicts_retrained": 0,
+    "dicts_reclaimed": 0
+  }
+}

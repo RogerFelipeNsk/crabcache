@@ -1,0 +1,31 @@
+{
+  "nodes_started": 6,
+  "primaries": 3,
+  "replicas": 3,
+  "cluster_node_timeout_ms": 1000,
+  "gossip_convergence_ms": 43.58,
+  "keys_inserted": 1000,
+  "type_distribution": {
+    "string": 167,
+    "hash": 167,
+    "list": 167,
+    "set": 167,
+    "zset": 166,
+    "stream": 166
+  },
+  "wait_acks": {
+    "P1": 1,
+    "P2": 1,
+    "P3": 1
+  },
+  "migrated_slot": 5536,
+  "migrated_keys": 4,
+  "chaos_killed_node": "P1",
+  "chaos_signal": "SIGKILL",
+  "promoted_replica": "R1",
+  "automatic_failover_ms": 1215.39,
+  "verified_keys": 1000,
+  "missing_keys": 0,
+  "corrupted_keys": 0,
+  "surviving_cluster_state": "ok"
+}

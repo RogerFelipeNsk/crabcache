@@ -1,0 +1,15 @@
+src/main.rs:21:    unsafe {
+src/memory_os.rs:56:    unsafe extern "C" {
+src/memory_os.rs:72:    let rc = unsafe {
+src/memory_os.rs:84:    unsafe { info.assume_init().resident_size }
+src/store/entry.rs:61:unsafe impl Send for Entry {}
+src/store/entry.rs:62:unsafe impl Sync for Entry {}
+src/store/entry.rs:96:        let raw = unsafe { alloc(layout) };
+src/store/entry.rs:116:        unsafe {
+src/store/entry.rs:159:        unsafe { *(self.ptr.as_ptr().add(offset) as *const [u8; N]) }
+src/store/entry.rs:172:        unsafe {
+src/store/entry.rs:181:        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().add(start), self.stored_len()) }
+src/store/entry.rs:221:                unsafe {
+src/store/entry.rs:248:            unsafe {
+src/store/entry.rs:274:        unsafe { dealloc(self.ptr.as_ptr(), Self::layout(self.alloc_size())) }
+src/tls.rs:1://! Native TLS acceptor using `rustls` with the `ring` crypto provider (zero OpenSSL, zero unsafe).

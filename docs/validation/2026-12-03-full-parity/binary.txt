@@ -1,0 +1,4 @@
+binary=target/release/crabcache
+size_bytes=5610616
+sha256=e49d6667daffbb3914e91116f5947dfdf33e22e5744780bd09786ad790117109
+version=crabcache 0.8.1
