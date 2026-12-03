@@ -25,7 +25,10 @@ use parking_lot::{Mutex, MutexGuard};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicI64, AtomicU8, AtomicU64, AtomicUsize,
+    Ordering::{AcqRel, Acquire, Relaxed},
+};
 use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -209,6 +212,8 @@ pub struct Db {
     pub prefixes: Arc<PrefixRegistry>,
     /// Optional Tiered Storage spill store (RAM -> Disk/NVMe). `None` when disabled.
     pub spill: Option<Arc<SpillStore>>,
+    /// Packed `(epoch: u32, watched_sessions: u32)` for zero-overhead `WATCH` version tracking.
+    pub watch_state: Arc<AtomicU64>,
     sample_rng: AtomicU64,
 }
 
@@ -250,15 +255,18 @@ impl Db {
         let codec = Codec::new(false, 60, 64);
         let registry = codec.registry();
         let prefixes = Arc::new(PrefixRegistry::new());
+        let watch_state = Arc::new(AtomicU64::new(0));
         let shards = (0..n)
             .map(|i| {
-                Padded(Mutex::new(Shard::with_tiered(
+                let mut shard = Shard::with_tiered(
                     hasher.clone(),
                     0x9E37_79B9_7F4A_7C15 ^ (i as u64 + 1),
                     registry.clone(),
                     Arc::clone(&prefixes),
                     spill.clone(),
-                )))
+                );
+                shard.set_watch_state(Arc::clone(&watch_state));
+                Padded(Mutex::new(shard))
             })
             .collect();
         let list_waiters = ListWaiters::new(hasher.clone());
@@ -278,7 +286,30 @@ impl Db {
             codec,
             prefixes,
             spill,
+            watch_state,
             sample_rng: AtomicU64::new(0x2545_F491_4F6C_DD1D),
+        }
+    }
+
+    pub fn watch_inc(&self) {
+        self.watch_state.fetch_add(1, AcqRel);
+    }
+
+    pub fn watch_dec(atom: &AtomicU64) {
+        let mut cur = atom.load(Acquire);
+        loop {
+            let epoch = (cur >> 32) as u32;
+            let count = (cur & 0xFFFF_FFFF) as u32;
+            debug_assert!(count > 0);
+            let next = if count == 1 {
+                u64::from(epoch.wrapping_add(1)) << 32
+            } else {
+                (u64::from(epoch) << 32) | u64::from(count - 1)
+            };
+            match atom.compare_exchange_weak(cur, next, AcqRel, Acquire) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
         }
     }
 

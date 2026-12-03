@@ -464,6 +464,12 @@ fn is_forbidden_in_script(cmd: &[u8]) -> bool {
             | b"MULTI"
             | b"EXEC"
             | b"DISCARD"
+            | b"WATCH"
+            | b"UNWATCH"
+            | b"SUBSCRIBE"
+            | b"UNSUBSCRIBE"
+            | b"PSUBSCRIBE"
+            | b"PUNSUBSCRIBE"
             | b"QUIT"
             | b"SHUTDOWN"
             | b"AUTH"
@@ -484,7 +490,7 @@ fn is_write_command(cmd: &[u8], args: &Args) -> bool {
         | b"HINCRBY" | b"HEXPIRE" | b"ZADD" | b"ZREM" | b"ZREMRANGEBYSCORE" | b"ZINCRBY"
         | b"LPUSH" | b"RPUSH" | b"LPOP" | b"RPOP" | b"LSET" | b"LREM" | b"LTRIM" | b"BLPOP"
         | b"BRPOP" | b"SADD" | b"SREM" | b"SPOP" | b"PREFIX.DEL" | b"PREFIX.BUMP"
-        | b"PREFIX.CONFIG" | b"SW.SET" => true,
+        | b"PREFIX.CONFIG" | b"SW.SET" | b"PUBLISH" => true,
         b"CONFIG" => args
             .len()
             .ge(&2)

@@ -88,6 +88,9 @@ fn hset_generic(c: &mut Ctx, args: &Args, ok_reply: bool) {
         }
         (added, logged)
     });
+    if result.as_ref().is_ok_and(|r| r.is_some()) {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -163,6 +166,11 @@ pub fn hdel(c: &mut Ctx, args: &Args) {
         }
         removed
     });
+    if let Ok(Some(removed)) = &result
+        && !removed.is_empty()
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -267,6 +275,9 @@ pub fn hincrby(c: &mut Ctx, args: &Args) {
             Err(err) => Err(err),
         }
     });
+    if let Ok(Some(Ok(_))) = &result {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -407,6 +418,11 @@ pub fn hexpire(c: &mut Ctx, args: &Args) {
         }
         (codes, sets, dels)
     });
+    if let Ok(Some((_, sets, dels))) = &result
+        && (!sets.is_empty() || !dels.is_empty())
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),

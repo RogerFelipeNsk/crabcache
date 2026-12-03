@@ -88,6 +88,13 @@ pub fn array(out: &mut Vec<u8>, len: usize) {
     out.extend_from_slice(b"\r\n");
 }
 
+/// Push header for `len` items: `>n` in RESP3, `*n` in RESP2.
+pub fn push(out: &mut Vec<u8>, len: usize, resp3: bool) {
+    out.push(if resp3 { b'>' } else { b'*' });
+    out.extend_from_slice(itoa::Buffer::new().format(len).as_bytes());
+    out.extend_from_slice(b"\r\n");
+}
+
 pub fn wrong_type(out: &mut Vec<u8>) {
     error(
         out,

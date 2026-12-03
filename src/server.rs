@@ -18,6 +18,7 @@ use crate::commands::{self, Session, Shared, Stats};
 use crate::config::Config;
 use crate::metrics_http;
 use crate::protocol::{Args, Parsed, Parser, reply};
+use crate::pubsub::{self, PubSubMsg};
 use crate::store::compress::TrainOutcome;
 use crate::store::{PackBudget, PackCursor, Policy};
 use crate::tls;
@@ -26,7 +27,10 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicUsize,
+    Ordering::{Acquire, Relaxed},
+};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -401,6 +405,17 @@ fn io_thread(
     // Dropping the runtime cancels the remaining connection tasks.
 }
 
+struct PubSubGuard<'a> {
+    shared: &'a Shared,
+    client_id: u64,
+}
+
+impl Drop for PubSubGuard<'_> {
+    fn drop(&mut self) {
+        self.shared.pubsub.unsubscribe_all(self.client_id);
+    }
+}
+
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     shared: &Shared,
@@ -409,18 +424,69 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let limits = shared.config.limits();
     let query_limit = shared.config.client_query_buffer_limit as usize;
     let mut session = Session::new(shared, addr.to_string());
+    let _pubsub_guard = PubSubGuard {
+        shared,
+        client_id: session.id,
+    };
     let mut parser = Parser::new();
     let mut buf = BytesMut::with_capacity(READ_CHUNK);
     let mut out: Vec<u8> = Vec::with_capacity(READ_CHUNK);
+    let mut pubsub_rx: Option<mpsc::Receiver<PubSubMsg>> = None;
+    let mut pubsub_evicted: Option<Arc<AtomicBool>> = None;
 
     loop {
+        if pubsub_evicted.as_ref().is_some_and(|e| e.load(Acquire)) {
+            return Ok(());
+        }
         // Reserve for the pending bulk argument in one step (bounded by the query buffer limit).
         let want = parser
             .needed()
             .saturating_sub(buf.len())
             .clamp(READ_CHUNK, query_limit.max(READ_CHUNK));
         buf.reserve(want);
-        if stream.read_buf(&mut buf).await? == 0 {
+        if let Some(rx) = pubsub_rx.as_mut() {
+            tokio::select! {
+                biased;
+                msg = rx.recv() => {
+                    if pubsub_evicted.as_ref().is_some_and(|e| e.load(Acquire)) {
+                        return Ok(());
+                    }
+                    match msg {
+                        Some(first) => {
+                            pubsub::write_msg(&mut out, &first, session.resp3);
+                            while out.len() < OUT_FLUSH {
+                                if pubsub_evicted.as_ref().is_some_and(|e| e.load(Acquire)) {
+                                    return Ok(());
+                                }
+                                match rx.try_recv() {
+                                    Ok(next) => pubsub::write_msg(&mut out, &next, session.resp3),
+                                    Err(_) => break,
+                                }
+                            }
+                            stream.write_all(&out).await?;
+                            out.clear();
+                            if out.capacity() > SHRINK_ABOVE {
+                                out = Vec::with_capacity(READ_CHUNK);
+                            }
+                            continue;
+                        }
+                        None => {
+                            if session.is_subscribed() {
+                                return Ok(());
+                            }
+                            pubsub_rx = None;
+                            pubsub_evicted = None;
+                            continue;
+                        }
+                    }
+                }
+                read_res = stream.read_buf(&mut buf) => {
+                    if read_res? == 0 {
+                        return Ok(());
+                    }
+                }
+            }
+        } else if stream.read_buf(&mut buf).await? == 0 {
             return Ok(());
         }
 
@@ -484,7 +550,17 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             stream.write_all(&out).await?;
             out.clear();
         }
-        if session.close {
+        if session.is_subscribed() {
+            if let Some(handle) = session.take_pubsub_handle() {
+                pubsub_rx = Some(handle.rx);
+                pubsub_evicted = Some(handle.evicted);
+            }
+        } else {
+            session.clear_pubsub();
+            pubsub_rx = None;
+            pubsub_evicted = None;
+        }
+        if session.close || pubsub_evicted.as_ref().is_some_and(|e| e.load(Acquire)) {
             return Ok(());
         }
         if buf.len() > query_limit {

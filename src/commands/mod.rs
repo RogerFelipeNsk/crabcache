@@ -8,6 +8,7 @@ mod keys;
 mod lists;
 mod lua;
 mod prefix;
+mod pubsub;
 mod server;
 mod sets;
 mod strings;
@@ -20,7 +21,9 @@ use crate::config::Config;
 use crate::lua::LuaEngine;
 use crate::persistence::Persist;
 use crate::protocol::{Args, reply};
+use crate::pubsub::{PubSub, SubHandle};
 use crate::store::{Clock, Db, SpillStore};
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -32,6 +35,7 @@ pub struct Shared {
     pub stats: Stats,
     pub persist: Persist,
     pub lua: LuaEngine,
+    pub pubsub: PubSub,
 }
 
 impl Shared {
@@ -80,6 +84,7 @@ impl Shared {
             stats: Stats::default(),
             persist,
             lua,
+            pubsub: PubSub::new(),
         })
     }
 }
@@ -109,6 +114,14 @@ pub struct Session {
     txn: Option<Txn>,
     /// True while EXEC is running the queue, so those commands are not queued again.
     in_exec: bool,
+    /// Watched keys mapped to `((shard_epoch, key_version), prefix_generation)` at WATCH time.
+    watched: HashMap<Vec<u8>, ((u64, u64), u64)>,
+    /// Shared `Db::watch_state` reference so `Drop` always decrements active watcher count.
+    watch_ref: Option<Arc<AtomicU64>>,
+    /// Total active exact + pattern subscriptions held by this connection.
+    pub(crate) sub_count: usize,
+    /// Newly created pub/sub channel handle to be picked up by the connection loop.
+    pub(crate) pending_pubsub: Option<SubHandle>,
 }
 
 struct Txn {
@@ -131,7 +144,69 @@ impl Session {
             pressure_sample: 0,
             txn: None,
             in_exec: false,
+            watched: HashMap::new(),
+            watch_ref: None,
+            sub_count: 0,
+            pending_pubsub: None,
         }
+    }
+
+    pub fn is_subscribed(&self) -> bool {
+        self.sub_count > 0
+    }
+
+    pub fn take_pubsub_handle(&mut self) -> Option<SubHandle> {
+        self.pending_pubsub.take()
+    }
+
+    pub fn clear_pubsub(&mut self) {
+        self.sub_count = 0;
+        self.pending_pubsub = None;
+    }
+
+    pub fn clear_watched(&mut self) {
+        self.watched.clear();
+        if let Some(atom) = self.watch_ref.take() {
+            Db::watch_dec(&atom);
+        }
+    }
+
+    fn ensure_watching(&mut self, db: &Db) {
+        if self.watch_ref.is_none() {
+            db.watch_inc();
+            self.watch_ref = Some(Arc::clone(&db.watch_state));
+        }
+    }
+
+    fn watch_key(&mut self, db: &Db, key: &[u8], now_ms: u64) {
+        if self.watched.contains_key(key) {
+            return;
+        }
+        let (mut g, h) = db.lock_key(key);
+        let ver = g.key_version(h, key, now_ms);
+        drop(g);
+        let prefix_gen = db
+            .prefixes
+            .get(crate::store::compress::prefix_of(key))
+            .map_or(0, |s| s.generation());
+        self.watched.insert(key.to_vec(), (ver, prefix_gen));
+    }
+
+    fn watched_dirty(&self, db: &Db, now_ms: u64) -> bool {
+        for (key, &(expected_ver, expected_prefix_gen)) in &self.watched {
+            let cur_prefix_gen = db
+                .prefixes
+                .get(crate::store::compress::prefix_of(key))
+                .map_or(0, |s| s.generation());
+            if cur_prefix_gen != expected_prefix_gen {
+                return true;
+            }
+            let (mut g, h) = db.lock_key(key);
+            if g.key_version(h, key, now_ms) != expected_ver {
+                return true;
+            }
+        }
+        false
     }
 
     /// Drops a transaction opened by MULTI. RESET and a dropped connection both end here.
@@ -144,6 +219,12 @@ impl Session {
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         self.rng
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.clear_watched();
     }
 }
 
@@ -202,6 +283,32 @@ pub fn execute(
     let c = &mut ctx;
 
     if !c.session.in_exec {
+        if c.session.is_subscribed() && !c.session.resp3 {
+            let allowed = matches!(
+                cmd,
+                b"SUBSCRIBE"
+                    | b"UNSUBSCRIBE"
+                    | b"PSUBSCRIBE"
+                    | b"PUNSUBSCRIBE"
+                    | b"PING"
+                    | b"QUIT"
+                    | b"RESET"
+            );
+            if !allowed {
+                if command_spec(cmd).is_none() && !matches!(cmd, b"MULTI" | b"EXEC" | b"DISCARD") {
+                    unknown_command(c.out, args);
+                } else {
+                    reply::error(
+                        c.out,
+                        &format!(
+                            "ERR Can't execute '{}': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context",
+                            String::from_utf8_lossy(name).to_ascii_lowercase()
+                        ),
+                    );
+                }
+                return None;
+            }
+        }
         if matches!(cmd, b"MULTI" | b"EXEC" | b"DISCARD") {
             if args.len() != 1 {
                 let lname = match cmd {
@@ -372,6 +479,14 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"EVAL_RO" => (lua::eval_ro, -3, "eval_ro"),
         b"EVALSHA_RO" => (lua::evalsha_ro, -3, "evalsha_ro"),
         b"SCRIPT" => (lua::script, -2, "script"),
+        b"WATCH" => (watch, -2, "watch"),
+        b"UNWATCH" => (unwatch, 1, "unwatch"),
+        b"PUBLISH" => (pubsub::publish, 3, "publish"),
+        b"SUBSCRIBE" => (pubsub::subscribe, -2, "subscribe"),
+        b"UNSUBSCRIBE" => (pubsub::unsubscribe, -1, "unsubscribe"),
+        b"PSUBSCRIBE" => (pubsub::psubscribe, -2, "psubscribe"),
+        b"PUNSUBSCRIBE" => (pubsub::punsubscribe, -1, "punsubscribe"),
+        b"PUBSUB" => (pubsub::pubsub, -2, "pubsub"),
         _ => return None,
     })
 }
@@ -401,6 +516,22 @@ fn unknown_command(out: &mut Vec<u8>, args: &Args) {
     );
 }
 
+fn watch(c: &mut Ctx, args: &Args) {
+    if c.session.txn.is_some() {
+        return reply::error(c.out, "ERR WATCH inside MULTI is not allowed");
+    }
+    c.session.ensure_watching(c.db);
+    for key in args.iter().skip(1) {
+        c.session.watch_key(c.db, key, c.clock.ms);
+    }
+    reply::ok(c.out);
+}
+
+fn unwatch(c: &mut Ctx, _args: &Args) {
+    c.session.clear_watched();
+    reply::ok(c.out);
+}
+
 fn multi(c: &mut Ctx) {
     if c.session.txn.is_some() {
         return reply::error(c.out, "ERR MULTI calls can not be nested");
@@ -417,12 +548,16 @@ fn discard(c: &mut Ctx) {
         return reply::error(c.out, "ERR DISCARD without MULTI");
     }
     c.session.txn = None;
+    c.session.clear_watched();
     reply::ok(c.out);
 }
 
 fn queue_command(c: &mut Ctx, args: &Args, cmd: &[u8]) {
     if !c.session.authenticated && !matches!(cmd, b"AUTH" | b"HELLO" | b"QUIT" | b"RESET") {
         return reply::error(c.out, "NOAUTH Authentication required.");
+    }
+    if cmd == b"WATCH" {
+        return reply::error(c.out, "ERR WATCH inside MULTI is not allowed");
     }
     let Some((_, arity, lname)) = command_spec(cmd) else {
         if let Some(txn) = c.session.txn.as_mut() {
@@ -447,10 +582,16 @@ fn exec_txn(c: &mut Ctx, clock: Clock) {
         return reply::error(c.out, "ERR EXEC without MULTI");
     };
     if txn.dirty {
+        c.session.clear_watched();
         return reply::error(
             c.out,
             "EXECABORT Transaction discarded because of previous errors.",
         );
+    }
+    let aborted = c.session.watched_dirty(c.db, clock.ms);
+    c.session.clear_watched();
+    if aborted {
+        return reply::null_array(c.out, c.session.resp3);
     }
     let shared = c.shared;
     let mut parts = Vec::with_capacity(txn.queue.len());

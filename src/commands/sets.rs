@@ -51,6 +51,11 @@ pub fn sadd(c: &mut Ctx, args: &Args) {
         }
         (added_count, added_wal)
     });
+    if let Ok(Some((added_count, _))) = &result
+        && *added_count > 0
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -84,6 +89,11 @@ pub fn srem(c: &mut Ctx, args: &Args) {
         }
         removed
     });
+    if let Ok(Some(removed)) = &result
+        && !removed.is_empty()
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -180,6 +190,9 @@ pub fn spop(c: &mut Ctx, args: &Args) {
         let (mut g, h) = c.db.lock_key(key);
         let acc = access(&g, c.clock, false);
         let result = g.with_set(h, key, acc, |obj| obj.spop_one(seed));
+        if let Ok(Some(Some(_))) = &result {
+            g.bump_key_version(key);
+        }
         drop(g);
         match result {
             Err(_) => wrong(c),
@@ -203,6 +216,11 @@ pub fn spop(c: &mut Ctx, args: &Args) {
     let (mut g, h) = c.db.lock_key(key);
     let acc = access(&g, c.clock, false);
     let result = g.with_set(h, key, acc, |obj| obj.spop_many(count, &mut rng));
+    if let Ok(Some(popped)) = &result
+        && !popped.is_empty()
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),

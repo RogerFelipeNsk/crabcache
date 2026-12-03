@@ -10,6 +10,22 @@ use std::fmt::Write as _;
 use std::sync::atomic::Ordering::Relaxed;
 
 pub fn ping(c: &mut Ctx, args: &Args) {
+    if c.session.is_subscribed() && !c.session.resp3 {
+        match args.len() {
+            1 => {
+                reply::array(c.out, 2);
+                reply::bulk(c.out, b"pong");
+                reply::bulk(c.out, b"");
+            }
+            2 => {
+                reply::array(c.out, 2);
+                reply::bulk(c.out, b"pong");
+                reply::bulk(c.out, args.get(1));
+            }
+            _ => reply::wrong_arity(c.out, "ping"),
+        }
+        return;
+    }
     match args.len() {
         1 => reply::simple(c.out, b"PONG"),
         2 => reply::bulk(c.out, args.get(1)),
@@ -36,6 +52,9 @@ pub fn quit(c: &mut Ctx, _args: &Args) {
 
 pub fn reset(c: &mut Ctx, _args: &Args) {
     c.session.clear_txn();
+    c.session.clear_watched();
+    c.shared.pubsub.unsubscribe_all(c.session.id);
+    c.session.clear_pubsub();
     c.session.name = None;
     c.session.resp3 = false;
     c.session.authenticated = c.shared.config.requirepass.is_none();

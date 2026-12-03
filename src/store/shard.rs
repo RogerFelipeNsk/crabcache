@@ -17,6 +17,7 @@ use hashbrown::HashTable;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 
 /// Stale-While-Revalidate metadata attached lazily per key (`SW.SET` / `SW.GET`).
@@ -184,6 +185,14 @@ pub struct Shard {
     rng: u64,
     pub stats: ShardStats,
     snap: Option<SnapTrack>,
+    /// Shared `(epoch << 32) | watched_session_count` from `Db`.
+    watch_state: Arc<AtomicU64>,
+    /// Lazy per-key mutation counters populated only while `watched_session_count > 0`.
+    key_versions: HashMap<Box<[u8]>, u64, RandomState>,
+    /// Incremented on `clear()` so `FLUSHDB`/`FLUSHALL` invalidates watched keys.
+    version_epoch: u64,
+    /// Last watch epoch observed by this shard for lazy map cleanup.
+    seen_watch_epoch: u32,
 }
 
 fn snap_image(e: &Entry) -> SnapEntry {
@@ -267,11 +276,80 @@ impl Shard {
             spill,
             sweep_cursor: 0,
             sweep_obj_cursor: 0,
-            hasher,
+            hasher: hasher.clone(),
             rng: seed | 1,
             stats: ShardStats::default(),
             snap: None,
+            watch_state: Arc::new(AtomicU64::new(0)),
+            key_versions: HashMap::with_hasher(hasher),
+            version_epoch: 0,
+            seen_watch_epoch: 0,
         }
+    }
+
+    pub fn set_watch_state(&mut self, watch_state: Arc<AtomicU64>) {
+        self.watch_state = watch_state;
+    }
+
+    #[inline]
+    pub fn bump_key_version(&mut self, key: &[u8]) {
+        Self::bump_version_fields(
+            &self.watch_state,
+            &mut self.seen_watch_epoch,
+            &mut self.key_versions,
+            key,
+        );
+    }
+
+    #[inline]
+    fn bump_version_fields(
+        watch_state: &AtomicU64,
+        seen_watch_epoch: &mut u32,
+        key_versions: &mut HashMap<Box<[u8]>, u64, RandomState>,
+        key: &[u8],
+    ) {
+        let state = watch_state.load(Relaxed);
+        if (state & 0xFFFF_FFFF) == 0 {
+            return;
+        }
+        Self::bump_version_slow(seen_watch_epoch, key_versions, (state >> 32) as u32, key);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bump_version_slow(
+        seen_watch_epoch: &mut u32,
+        key_versions: &mut HashMap<Box<[u8]>, u64, RandomState>,
+        epoch: u32,
+        key: &[u8],
+    ) {
+        if *seen_watch_epoch != epoch {
+            key_versions.clear();
+            *seen_watch_epoch = epoch;
+        }
+        if let Some(v) = key_versions.get_mut(key) {
+            *v = v.wrapping_add(1);
+        } else {
+            key_versions.insert(key.into(), 1);
+        }
+    }
+
+    /// Returns `(version_epoch, key_version)` for optimistic `WATCH` verification.
+    /// Lazily expires/invalidates `key` first so pre-existing expired keys do not cause false aborts.
+    pub fn key_version(&mut self, hash: u64, key: &[u8], now_ms: u64) -> (u64, u64) {
+        if now_ms != 0 {
+            let _ = self.lookup(hash, key, now_ms);
+            let _ = self.lookup_spilled(key, now_ms);
+            let _ = self.lookup_object(hash, key, now_ms);
+        }
+        let state = self.watch_state.load(Relaxed);
+        let epoch = (state >> 32) as u32;
+        if self.seen_watch_epoch != epoch {
+            self.key_versions.clear();
+            self.seen_watch_epoch = epoch;
+        }
+        let ver = self.key_versions.get(key).copied().unwrap_or(0);
+        (self.version_epoch, ver)
     }
 
     /// Arms logical copy-on-write. Later mutations of keys not yet exported send their pre-image.
@@ -495,7 +573,7 @@ impl Shard {
     }
 
     pub(crate) fn promote_hot_at(&mut self, i: usize, value: &[u8], clock: Clock) {
-        self.set_value(i, value, clock.secs); // Preserves current TTL and LFU metadata.
+        self.set_value_internal(i, value, clock.secs); // Preserves current TTL and LFU metadata.
         if self.hot_promoted.capacity() == 0 {
             self.hot_promoted = Vec::with_capacity(64);
         }
@@ -748,6 +826,7 @@ impl Shard {
         let Some(old) = self.spilled.get(key).map(|l| l.expire_at) else {
             return;
         };
+        self.bump_key_version(key);
         match (old != 0, at != 0) {
             (false, true) => self.ttl_keys += 1,
             (true, false) => self.ttl_keys -= 1,
@@ -765,6 +844,7 @@ impl Shard {
         let hash = self.hasher.hash_one(key);
         self.snap_observe_spilled(hash, key);
         let loc = self.spilled.remove(key)?;
+        self.bump_key_version(key);
         if !self.swr_meta.is_empty() {
             self.swr_meta.remove(key);
         }
@@ -815,7 +895,7 @@ impl Shard {
             None => Entry::new(key, &rec.stored, loc.expire_at, loc.meta),
         };
         // Insert into RAM *first* so any Zstd dict refcount stays >= 1 across the transition.
-        let idx = self.insert(hash, entry, clock.secs);
+        let idx = self.insert_raw(hash, entry, clock.secs);
         self.remove_spilled_accounting(key, &loc);
         if let Some(spill) = &self.spill {
             spill
@@ -1252,6 +1332,11 @@ impl Shard {
 
     /// Inserts an entry whose key is known to be absent. Returns its index.
     pub fn insert(&mut self, hash: u64, entry: Entry, now_secs: u32) -> usize {
+        self.bump_key_version(entry.key());
+        self.insert_raw(hash, entry, now_secs)
+    }
+
+    fn insert_raw(&mut self, hash: u64, entry: Entry, now_secs: u32) -> usize {
         self.snap_observe(hash, None);
         if self.prefixes.any_invalidated() {
             self.enable_gen_tracking();
@@ -1280,6 +1365,11 @@ impl Shard {
 
     /// Replaces entry `i` (same key) with a prebuilt entry, so the allocation can happen outside the lock.
     pub fn replace(&mut self, i: usize, hash: u64, entry: Entry) -> Entry {
+        self.bump_key_version(entry.key());
+        self.replace_internal(i, hash, entry)
+    }
+
+    fn replace_internal(&mut self, i: usize, hash: u64, entry: Entry) -> Entry {
         self.snap_observe(hash, Some(i));
         self.forget_hot(i);
         if !self.swr_meta.is_empty() {
@@ -1326,6 +1416,16 @@ impl Shard {
     }
 
     pub fn set_value(&mut self, i: usize, value: &[u8], now_secs: u32) {
+        Self::bump_version_fields(
+            &self.watch_state,
+            &mut self.seen_watch_epoch,
+            &mut self.key_versions,
+            self.entries[i].key(),
+        );
+        self.set_value_internal(i, value, now_secs);
+    }
+
+    fn set_value_internal(&mut self, i: usize, value: &[u8], now_secs: u32) {
         let hash = self.hasher.hash_one(self.entries[i].key());
         self.snap_observe(hash, Some(i));
         self.forget_hot(i);
@@ -1355,6 +1455,12 @@ impl Shard {
 
     /// Sets (`at > 0`) or clears (`at == 0`) the expiry of entry `i`.
     pub fn set_expire(&mut self, i: usize, hash: u64, at: u64) {
+        Self::bump_version_fields(
+            &self.watch_state,
+            &mut self.seen_watch_epoch,
+            &mut self.key_versions,
+            self.entries[i].key(),
+        );
         self.snap_observe(hash, Some(i));
         let old = self.entries[i].expire_at();
         match (old != 0, at != 0) {
@@ -1407,6 +1513,7 @@ impl Shard {
             }
         }
         let e = self.entries.swap_remove(i);
+        self.bump_key_version(e.key());
         if !self.swr_meta.is_empty() {
             self.swr_meta.remove(e.key());
         }
@@ -1483,6 +1590,8 @@ impl Shard {
         self.sweep_cursor = 0;
         self.sweep_obj_cursor = 0;
         self.pack = PackStats::default();
+        self.version_epoch = self.version_epoch.wrapping_add(1);
+        self.key_versions.clear();
     }
 
     /// Replaces entry `i` with its compressed form if it still holds `key` with the expected value/packed state.
@@ -1525,7 +1634,7 @@ impl Shard {
             },
         );
         let hash = self.hash_of(&candidate.key);
-        self.replace(i, hash, packed);
+        self.replace_internal(i, hash, packed);
         true
     }
 
@@ -1567,7 +1676,7 @@ impl Shard {
         }
         let unpacked = Entry::new(&candidate.key, plain, e.expire_at(), e.meta);
         let hash = self.hash_of(&candidate.key);
-        self.replace(i, hash, unpacked);
+        self.replace_internal(i, hash, unpacked);
         self.record_access(i, clock.secs.saturating_add(60));
         true
     }
@@ -1856,6 +1965,9 @@ impl Shard {
 
     /// Returns memory to the allocator after large deletions.
     pub fn maintain(&mut self) {
+        if !self.key_versions.is_empty() && (self.watch_state.load(Relaxed) & 0xFFFF_FFFF) == 0 {
+            self.key_versions = HashMap::with_hasher(self.hasher.clone());
+        }
         // Entry chunks are freed as the array shrinks; only the hash index keeps its peak capacity.
         let len = self.entries.len();
         if self.index.capacity() > 4 * len + 1024 {
@@ -1959,6 +2071,12 @@ impl Shard {
     }
 
     pub fn set_object_expire(&mut self, i: usize, hash: u64, at: u64) {
+        Self::bump_version_fields(
+            &self.watch_state,
+            &mut self.seen_watch_epoch,
+            &mut self.key_versions,
+            self.objects[i].key(),
+        );
         self.snap_observe_object(hash, Some(i));
         let old = self.objects[i].expire_at;
         match (old != 0, at != 0) {
@@ -2126,6 +2244,7 @@ impl Shard {
     }
 
     fn insert_object(&mut self, hash: u64, mut obj: Object) {
+        self.bump_key_version(obj.key());
         self.snap_observe_object(hash, None);
         let gen_id = self.prefix_gen(obj.key());
         obj.generation = gen_id;
@@ -2167,6 +2286,7 @@ impl Shard {
             }
         }
         let obj = self.objects.swap_remove(i);
+        self.bump_key_version(obj.key());
         self.used -= obj.mem();
         self.prefix_on_sub(obj.key(), obj.generation, obj.mem());
         if obj.expire_at != 0 {

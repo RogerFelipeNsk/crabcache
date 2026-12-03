@@ -140,6 +140,11 @@ pub fn zadd(c: &mut Ctx, args: &Args) {
         }
         (if ch { changed } else { added }, logged)
     });
+    if let Ok(Some((_, logged))) = &result
+        && !logged.is_empty()
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -164,6 +169,11 @@ pub fn zrem(c: &mut Ctx, args: &Args) {
         }
         removed
     });
+    if let Ok(Some(removed)) = &result
+        && !removed.is_empty()
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -310,6 +320,11 @@ pub fn zremrangebyscore(c: &mut Ctx, args: &Args) {
     let (mut g, h) = c.db.lock_key(key);
     let acc = access(&g, c, false);
     let result = g.with_zset(h, key, acc, |obj| obj.zremrangebyscore(min, max));
+    if let Ok(Some(removed)) = &result
+        && !removed.is_empty()
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -341,6 +356,9 @@ pub fn zincrby(c: &mut Ctx, args: &Args) {
         obj.zincrby(member, delta)
             .map(|score| (score, score.to_bits()))
     });
+    if let Ok(Some(Ok(_))) = &result {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),

@@ -57,6 +57,9 @@ fn push_generic(c: &mut Ctx, args: &Args, left: bool) {
         }
         len
     });
+    if result.is_ok_and(|r| r.is_some()) {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -97,6 +100,9 @@ fn pop_generic(c: &mut Ctx, args: &Args, left: bool, cmd: &str) {
         let result = g.with_list(h, key, acc, |obj| {
             if left { obj.lpop_one() } else { obj.rpop_one() }
         });
+        if let Ok(Some(Some(_))) = &result {
+            g.bump_key_version(key);
+        }
         drop(g);
         match result {
             Err(_) => wrong(c),
@@ -126,6 +132,11 @@ fn pop_generic(c: &mut Ctx, args: &Args, left: bool, cmd: &str) {
             obj.rpop_many(count)
         }
     });
+    if let Ok(Some(vals)) = &result
+        && !vals.is_empty()
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -207,6 +218,9 @@ pub fn lset(c: &mut Ctx, args: &Args) {
     let result = g.with_list(h, key, acc, |obj| {
         parse_i64(args.get(2)).map(|index| (index, obj.lset(index, elem)))
     });
+    if let Ok(Some(Some((_, true)))) = &result {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -239,6 +253,11 @@ pub fn lrem(c: &mut Ctx, args: &Args) {
     let (mut g, h) = c.db.lock_key(key);
     let acc = access(&g, c.clock, false);
     let result = g.with_list(h, key, acc, |obj| obj.lrem(count, elem));
+    if let Ok(Some(removed)) = &result
+        && *removed > 0
+    {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -264,6 +283,9 @@ pub fn ltrim(c: &mut Ctx, args: &Args) {
     let (mut g, h) = c.db.lock_key(key);
     let acc = access(&g, c.clock, false);
     let result = g.with_list(h, key, acc, |obj| obj.ltrim(start, stop));
+    if let Ok(Some(())) = &result {
+        g.bump_key_version(key);
+    }
     drop(g);
     match result {
         Err(_) => wrong(c),
@@ -356,6 +378,9 @@ fn try_pop_blocking(shared: &Shared, keys: &[Vec<u8>], left: bool, clock: Clock)
         let res = g.with_list(h, key, acc, |obj| {
             if left { obj.lpop_one() } else { obj.rpop_one() }
         });
+        if let Ok(Some(Some(_))) = &res {
+            g.bump_key_version(key);
+        }
         drop(g);
         match res {
             Err(_) => return PopBlock::WrongType,
