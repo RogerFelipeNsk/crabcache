@@ -1,6 +1,7 @@
 //! Connection and server commands: PING, AUTH, HELLO, CLIENT, COMMAND, CONFIG, INFO, ...
 
 use super::Ctx;
+use crate::acl::AuthError;
 use crate::config::AppendFsync;
 use crate::protocol::{Args, reply};
 use crate::store::Policy;
@@ -57,49 +58,34 @@ pub fn reset(c: &mut Ctx, _args: &Args) {
     c.session.clear_pubsub();
     c.session.name = None;
     c.session.resp3 = false;
-    c.session.authenticated = c.shared.config.requirepass.is_none();
+    c.session.username = "default".to_string();
+    c.session.authenticated = c.shared.acl.can_auto_auth_default();
     reply::simple(c.out, b"RESET");
-}
-
-/// Constant-time comparison so password checks do not leak a matching prefix through timing.
-fn secure_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-/// Checks credentials for the single `default` user.
-fn check_password(c: &Ctx, user: Option<&[u8]>, pass: &[u8]) -> bool {
-    let Some(expected) = &c.shared.config.requirepass else {
-        return false;
-    };
-    user.is_none_or(|u| u == b"default") && secure_eq(pass, expected.as_bytes())
 }
 
 pub fn auth(c: &mut Ctx, args: &Args) {
     if args.len() > 3 {
         return reply::syntax_error(c.out);
     }
-    if c.shared.config.requirepass.is_none() {
-        return reply::error(
+    let res = if args.len() == 3 {
+        c.shared.acl.authenticate_user(args.get(1), args.get(2))
+    } else {
+        c.shared.acl.authenticate_default_only(args.get(1))
+    };
+    match res {
+        Ok(username) => {
+            c.session.username = username;
+            c.session.authenticated = true;
+            reply::ok(c.out);
+        }
+        Err(AuthError::NoPasswordConfigured) => reply::error(
             c.out,
             "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?",
-        );
-    }
-    let (user, pass) = if args.len() == 3 {
-        (Some(args.get(1)), args.get(2))
-    } else {
-        (None, args.get(1))
-    };
-    if check_password(c, user, pass) {
-        c.session.authenticated = true;
-        reply::ok(c.out);
-    } else {
-        reply::error(
+        ),
+        Err(AuthError::WrongPass) => reply::error(
             c.out,
             "WRONGPASS invalid username-password pair or user is disabled.",
-        );
+        ),
     }
 }
 
@@ -120,18 +106,23 @@ pub fn hello(c: &mut Ctx, args: &Args) {
         j = 2;
     }
     let mut name = None;
+    let mut authed_user: Option<String> = None;
     while j < args.len() {
         let a = args.get(j);
         if eq_ic(a, "AUTH") && j + 2 < args.len() {
-            if c.shared.config.requirepass.is_none()
-                || !check_password(c, Some(args.get(j + 1)), args.get(j + 2))
+            match c
+                .shared
+                .acl
+                .authenticate_user(args.get(j + 1), args.get(j + 2))
             {
-                return reply::error(
-                    c.out,
-                    "WRONGPASS invalid username-password pair or user is disabled.",
-                );
+                Ok(username) => authed_user = Some(username),
+                Err(_) => {
+                    return reply::error(
+                        c.out,
+                        "WRONGPASS invalid username-password pair or user is disabled.",
+                    );
+                }
             }
-            c.session.authenticated = true;
             j += 3;
         } else if eq_ic(a, "SETNAME") && j + 1 < args.len() {
             name = Some(args.get(j + 1).to_vec());
@@ -146,11 +137,15 @@ pub fn hello(c: &mut Ctx, args: &Args) {
             );
         }
     }
-    if !c.session.authenticated {
+    if !c.session.authenticated && authed_user.is_none() {
         return reply::error(
             c.out,
             "NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time",
         );
+    }
+    if let Some(username) = authed_user {
+        c.session.username = username;
+        c.session.authenticated = true;
     }
     if name.is_some() {
         c.session.name = name;

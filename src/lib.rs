@@ -1,5 +1,6 @@
 //! CrabCache: a Redis-compatible (RESP2) in-memory cache server.
 
+pub mod acl;
 pub mod commands;
 pub mod config;
 pub mod lua;

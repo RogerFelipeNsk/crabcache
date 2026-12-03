@@ -3,6 +3,7 @@
 //! Reply texts and error messages follow Redis 7/8 so existing clients and tools behave the same; the
 //! differential test suite checks this against a real Redis.
 
+mod acl;
 mod hashes;
 mod keys;
 mod lists;
@@ -19,6 +20,7 @@ mod zsets;
 pub use lists::wait_block_list;
 pub use streams::{BlockStreamReq, wait_block_stream};
 
+use crate::acl::{AccessError, AclRegistry};
 use crate::config::Config;
 use crate::lua::LuaEngine;
 use crate::persistence::Persist;
@@ -38,6 +40,7 @@ pub struct Shared {
     pub persist: Persist,
     pub lua: LuaEngine,
     pub pubsub: PubSub,
+    pub acl: AclRegistry,
 }
 
 impl Shared {
@@ -80,6 +83,7 @@ impl Shared {
             .set_latency_target_us(config.compression_latency_target_us);
         let persist = Persist::from_config(&config);
         let lua = LuaEngine::new(config.lua_time_limit);
+        let acl = AclRegistry::new(config.requirepass.as_deref());
         Ok(Self {
             db,
             config,
@@ -87,6 +91,7 @@ impl Shared {
             persist,
             lua,
             pubsub: PubSub::new(),
+            acl,
         })
     }
 }
@@ -105,6 +110,7 @@ pub struct Session {
     pub id: u64,
     pub addr: String,
     pub authenticated: bool,
+    pub username: String,
     pub name: Option<Vec<u8>>,
     /// Protocol selected with HELLO 3; RESP2 otherwise.
     pub resp3: bool,
@@ -138,7 +144,8 @@ impl Session {
         Self {
             id,
             addr,
-            authenticated: shared.config.requirepass.is_none(),
+            authenticated: shared.acl.can_auto_auth_default(),
+            username: "default".to_string(),
             name: None,
             resp3: false,
             close: false,
@@ -359,6 +366,9 @@ pub fn execute(
         reply::error(c.out, "NOAUTH Authentication required.");
         return None;
     }
+    if !check_acl(c, cmd, lname, args) {
+        return None;
+    }
     handler(c, args);
     ctx.block
 }
@@ -419,6 +429,7 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"CLIENT" => (server::client, -2, "client"),
         b"COMMAND" => (server::command, -1, "command"),
         b"CONFIG" => (server::config, -2, "config"),
+        b"ACL" => (acl::acl, -2, "acl"),
         b"INFO" => (server::info, -1, "info"),
         b"TIME" => (server::time, 1, "time"),
         b"MEMORY" => (server::memory, -2, "memory"),
@@ -512,6 +523,29 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
     })
 }
 
+fn check_acl(c: &mut Ctx, cmd: &[u8], lname: &str, args: &Args) -> bool {
+    if c.shared.acl.is_fast_unrestricted() {
+        return true;
+    }
+    match c.shared.acl.check_access(&c.session.username, cmd, args) {
+        Ok(()) => true,
+        Err(AccessError::CommandDenied) => {
+            reply::error(
+                c.out,
+                &format!("NOPERM this user has no permissions to run the '{lname}' command"),
+            );
+            false
+        }
+        Err(AccessError::KeyDenied) => {
+            reply::error(
+                c.out,
+                "NOPERM this user has no permissions to access one of the keys used as arguments",
+            );
+            false
+        }
+    }
+}
+
 /// `ERR unknown command 'x', with args beginning with: 'a' 'b' `, built like Redis does.
 fn unknown_command(out: &mut Vec<u8>, args: &Args) {
     fn clip(b: &[u8], max: usize) -> String {
@@ -591,6 +625,12 @@ fn queue_command(c: &mut Ctx, args: &Args, cmd: &[u8]) {
             txn.dirty = true;
         }
         return reply::wrong_arity(c.out, lname);
+    }
+    if !check_acl(c, cmd, lname, args) {
+        if let Some(txn) = c.session.txn.as_mut() {
+            txn.dirty = true;
+        }
+        return;
     }
     if let Some(txn) = c.session.txn.as_mut() {
         txn.queue.push(args.iter().map(|a| a.to_vec()).collect());
