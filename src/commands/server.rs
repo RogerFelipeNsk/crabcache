@@ -307,6 +307,10 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
             "client-query-buffer-limit",
             cfg.client_query_buffer_limit.to_string(),
         ),
+        (
+            "lua-time-limit",
+            c.shared.lua.time_limit_ms.load(Relaxed).to_string(),
+        ),
     ]
 }
 
@@ -352,6 +356,7 @@ pub fn config(c: &mut Ctx, args: &Args) {
                 AppendOnly(bool),
                 AofCompactOnSave(bool),
                 AppendFsync(AppendFsync),
+                LuaTimeLimit(u64),
             }
             // Validate everything before applying anything, like Redis.
             let mut updates = Vec::new();
@@ -498,6 +503,10 @@ pub fn config(c: &mut Ctx, args: &Args) {
                         Some(n) => updates.push(Update::Samples(n as usize)),
                         None => return reply::error(c.out, &bad()),
                     },
+                    b"lua-time-limit" => match parse_i64(v).filter(|&n| n >= 0) {
+                        Some(n) => updates.push(Update::LuaTimeLimit(n as u64)),
+                        None => return reply::error(c.out, &bad()),
+                    },
                     _ => {
                         return reply::error(
                             c.out,
@@ -534,6 +543,7 @@ pub fn config(c: &mut Ctx, args: &Args) {
                     Update::AppendOnly(on) => c.shared.persist.set_appendonly(on),
                     Update::AofCompactOnSave(on) => c.shared.persist.set_aof_compact_on_save(on),
                     Update::AppendFsync(mode) => c.shared.persist.set_fsync(mode),
+                    Update::LuaTimeLimit(ms) => c.shared.lua.time_limit_ms.store(ms, Relaxed),
                 }
             }
             reply::ok(c.out);

@@ -224,6 +224,10 @@ pub struct Config {
     /// Minimum stored payload size in bytes required to spill to disk.
     #[arg(long, env = "CRABCACHE_SPILL_MIN_SIZE", default_value = "256", value_parser = parse_mem_arg)]
     pub spill_min_size: u64,
+
+    /// Maximum execution time of a Lua script in milliseconds (0 disables the limit).
+    #[arg(long, env = "CRABCACHE_LUA_TIME_LIMIT", default_value_t = 5000)]
+    pub lua_time_limit: u64,
 }
 
 impl Config {

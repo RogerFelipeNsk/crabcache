@@ -5,6 +5,7 @@
 
 mod hashes;
 mod keys;
+mod lua;
 mod prefix;
 mod server;
 mod strings;
@@ -12,6 +13,7 @@ mod swr;
 mod zsets;
 
 use crate::config::Config;
+use crate::lua::LuaEngine;
 use crate::persistence::Persist;
 use crate::protocol::{Args, reply};
 use crate::store::{Clock, Db, SpillStore};
@@ -25,6 +27,7 @@ pub struct Shared {
     pub config: Config,
     pub stats: Stats,
     pub persist: Persist,
+    pub lua: LuaEngine,
 }
 
 impl Shared {
@@ -66,11 +69,13 @@ impl Shared {
         db.codec
             .set_latency_target_us(config.compression_latency_target_us);
         let persist = Persist::from_config(&config);
+        let lua = LuaEngine::new(config.lua_time_limit);
         Ok(Self {
             db,
             config,
             stats: Stats::default(),
             persist,
+            lua,
         })
     }
 }
@@ -320,6 +325,11 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"PREFIX.INFO" => (prefix::info, -1, "prefix.info"),
         b"SW.SET" => (swr::sw_set, -7, "sw.set"),
         b"SW.GET" => (swr::sw_get, 2, "sw.get"),
+        b"EVAL" => (lua::eval, -3, "eval"),
+        b"EVALSHA" => (lua::evalsha, -3, "evalsha"),
+        b"EVAL_RO" => (lua::eval_ro, -3, "eval_ro"),
+        b"EVALSHA_RO" => (lua::evalsha_ro, -3, "evalsha_ro"),
+        b"SCRIPT" => (lua::script, -2, "script"),
         _ => return None,
     })
 }
