@@ -156,7 +156,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
         if tag == 0 {
             break;
         }
-        if tag == 2 || tag == 3 {
+        if matches!(tag, 2..=5) {
             let key = take_bytes(&mut buf)?;
             let expire_at = take_u64(&mut buf)?;
             let meta = take_u32(&mut buf)?;
@@ -168,9 +168,11 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
                         let _ = take_bytes(&mut buf)?;
                         let _ = take_bytes(&mut buf)?;
                         let _ = take_u64(&mut buf)?;
-                    } else {
+                    } else if tag == 3 {
                         let _ = take_bytes(&mut buf)?;
                         let _ = take_u64(&mut buf)?;
+                    } else {
+                        let _ = take_bytes(&mut buf)?;
                     }
                 }
                 continue;
@@ -185,35 +187,58 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
                 clock,
                 create: true,
             };
-            if tag == 2 {
-                let mut fields = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let name = take_bytes(&mut buf)?;
-                    let value = take_bytes(&mut buf)?;
-                    let field_expire = take_u64(&mut buf)?;
-                    if field_expire == 0 || field_expire > now {
-                        fields.push((name, value, field_expire));
+            match tag {
+                2 => {
+                    let mut fields = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let name = take_bytes(&mut buf)?;
+                        let value = take_bytes(&mut buf)?;
+                        let field_expire = take_u64(&mut buf)?;
+                        if field_expire == 0 || field_expire > now {
+                            fields.push((name, value, field_expire));
+                        }
                     }
+                    let _ = guard.with_hash(hash, &key, access, |obj| {
+                        for (name, value, field_expire) in &fields {
+                            obj.restore_field(name, value, *field_expire);
+                        }
+                        obj.expire_at = expire_at;
+                    });
                 }
-                let _ = guard.with_hash(hash, &key, access, |obj| {
-                    for (name, value, field_expire) in &fields {
-                        obj.restore_field(name, value, *field_expire);
+                3 => {
+                    let mut members = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let member = take_bytes(&mut buf)?;
+                        let bits = take_u64(&mut buf)?;
+                        members.push((member, bits));
                     }
-                    obj.expire_at = expire_at;
-                });
-            } else {
-                let mut members = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let member = take_bytes(&mut buf)?;
-                    let bits = take_u64(&mut buf)?;
-                    members.push((member, bits));
+                    let _ = guard.with_zset(hash, &key, access, |obj| {
+                        for (member, bits) in &members {
+                            obj.restore_member(member, *bits);
+                        }
+                        obj.expire_at = expire_at;
+                    });
                 }
-                let _ = guard.with_zset(hash, &key, access, |obj| {
-                    for (member, bits) in &members {
-                        obj.restore_member(member, *bits);
+                4 => {
+                    let mut elements = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        elements.push(take_bytes(&mut buf)?);
                     }
-                    obj.expire_at = expire_at;
-                });
+                    let _ = guard.with_list(hash, &key, access, |obj| {
+                        obj.restore_list(&elements);
+                        obj.expire_at = expire_at;
+                    });
+                }
+                _ => {
+                    let mut members = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        members.push(take_bytes(&mut buf)?);
+                    }
+                    let _ = guard.with_set(hash, &key, access, |obj| {
+                        obj.restore_set(&members);
+                        obj.expire_at = expire_at;
+                    });
+                }
             }
             keys += 1;
             continue;
@@ -342,6 +367,36 @@ fn write_file(
                 for (member, bits) in members {
                     put_bytes(&mut file, &mut crc, member)?;
                     write(&mut file, &mut crc, &bits.to_le_bytes())?;
+                }
+                keys += 1;
+                continue;
+            }
+            SnapKind::List(elements) => {
+                if elements.is_empty() {
+                    continue;
+                }
+                write(&mut file, &mut crc, &[4])?;
+                put_bytes(&mut file, &mut crc, &entry.key)?;
+                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
+                write(&mut file, &mut crc, &(elements.len() as u32).to_le_bytes())?;
+                for elem in elements {
+                    put_bytes(&mut file, &mut crc, elem)?;
+                }
+                keys += 1;
+                continue;
+            }
+            SnapKind::Set(members) => {
+                if members.is_empty() {
+                    continue;
+                }
+                write(&mut file, &mut crc, &[5])?;
+                put_bytes(&mut file, &mut crc, &entry.key)?;
+                write(&mut file, &mut crc, &entry.expire_at.to_le_bytes())?;
+                write(&mut file, &mut crc, &entry.meta.to_le_bytes())?;
+                write(&mut file, &mut crc, &(members.len() as u32).to_le_bytes())?;
+                for member in members {
+                    put_bytes(&mut file, &mut crc, member)?;
                 }
                 keys += 1;
                 continue;

@@ -27,6 +27,13 @@ const OP_ZADD: u8 = 8;
 const OP_ZREM: u8 = 9;
 const OP_PREFIX_DEL: u8 = 10;
 const OP_SW_SET: u8 = 11;
+const OP_LPUSH: u8 = 12;
+const OP_LPOP: u8 = 13;
+const OP_LSET: u8 = 14;
+const OP_LREM: u8 = 15;
+const OP_LTRIM: u8 = 16;
+const OP_SADD: u8 = 17;
+const OP_SREM: u8 = 18;
 
 #[derive(Clone, Debug)]
 pub enum WalOp {
@@ -74,6 +81,39 @@ pub enum WalOp {
         soft_expire_at: u64,
         hard_expire_at: u64,
         lease_ms: u64,
+    },
+    ListPush {
+        key: Vec<u8>,
+        left: bool,
+        elements: Vec<Vec<u8>>,
+    },
+    ListPop {
+        key: Vec<u8>,
+        left: bool,
+        count: usize,
+    },
+    ListSet {
+        key: Vec<u8>,
+        index: i64,
+        element: Vec<u8>,
+    },
+    ListRem {
+        key: Vec<u8>,
+        count: i64,
+        element: Vec<u8>,
+    },
+    ListTrim {
+        key: Vec<u8>,
+        start: i64,
+        stop: i64,
+    },
+    SetAdd {
+        key: Vec<u8>,
+        members: Vec<Vec<u8>>,
+    },
+    SetRem {
+        key: Vec<u8>,
+        members: Vec<Vec<u8>>,
     },
 }
 
@@ -526,6 +566,88 @@ fn apply_op(db: &Db, op: WalOp) {
                 },
             );
         }
+        WalOp::ListPush {
+            key,
+            left,
+            elements,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, true);
+            let _ = g.with_list(hash, &key, access, |obj| {
+                for elem in &elements {
+                    if left {
+                        obj.lpush(elem);
+                    } else {
+                        obj.rpush(elem);
+                    }
+                }
+            });
+        }
+        WalOp::ListPop { key, left, count } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_list(hash, &key, access, |obj| {
+                if left {
+                    obj.lpop_many(count);
+                } else {
+                    obj.rpop_many(count);
+                }
+            });
+        }
+        WalOp::ListSet {
+            key,
+            index,
+            element,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_list(hash, &key, access, |obj| {
+                obj.lset(index, &element);
+            });
+        }
+        WalOp::ListRem {
+            key,
+            count,
+            element,
+        } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_list(hash, &key, access, |obj| {
+                obj.lrem(count, &element);
+            });
+        }
+        WalOp::ListTrim { key, start, stop } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_list(hash, &key, access, |obj| {
+                obj.ltrim(start, stop);
+            });
+        }
+        WalOp::SetAdd { key, members } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, true);
+            let _ = g.with_set(hash, &key, access, |obj| {
+                for m in &members {
+                    obj.sadd(m);
+                }
+            });
+        }
+        WalOp::SetRem { key, members } => {
+            let hash = db.hash(&key);
+            let mut g = db.lock(db.shard_index(hash));
+            let access = replay_access(g.policy(), clock, false);
+            let _ = g.with_set(hash, &key, access, |obj| {
+                for m in &members {
+                    obj.srem(m);
+                }
+            });
+        }
     }
 }
 
@@ -672,6 +794,67 @@ fn encode_op(out: &mut Vec<u8>, op: &WalOp) {
             out.extend_from_slice(&hard_expire_at.to_le_bytes());
             out.extend_from_slice(&lease_ms.to_le_bytes());
         }
+        WalOp::ListPush {
+            key,
+            left,
+            elements,
+        } => {
+            out.push(OP_LPUSH);
+            put_bytes(out, key);
+            out.push(u8::from(*left));
+            out.extend_from_slice(&(elements.len() as u32).to_le_bytes());
+            for elem in elements {
+                put_bytes(out, elem);
+            }
+        }
+        WalOp::ListPop { key, left, count } => {
+            out.push(OP_LPOP);
+            put_bytes(out, key);
+            out.push(u8::from(*left));
+            out.extend_from_slice(&(*count as u32).to_le_bytes());
+        }
+        WalOp::ListSet {
+            key,
+            index,
+            element,
+        } => {
+            out.push(OP_LSET);
+            put_bytes(out, key);
+            out.extend_from_slice(&index.to_le_bytes());
+            put_bytes(out, element);
+        }
+        WalOp::ListRem {
+            key,
+            count,
+            element,
+        } => {
+            out.push(OP_LREM);
+            put_bytes(out, key);
+            out.extend_from_slice(&count.to_le_bytes());
+            put_bytes(out, element);
+        }
+        WalOp::ListTrim { key, start, stop } => {
+            out.push(OP_LTRIM);
+            put_bytes(out, key);
+            out.extend_from_slice(&start.to_le_bytes());
+            out.extend_from_slice(&stop.to_le_bytes());
+        }
+        WalOp::SetAdd { key, members } => {
+            out.push(OP_SADD);
+            put_bytes(out, key);
+            out.extend_from_slice(&(members.len() as u32).to_le_bytes());
+            for member in members {
+                put_bytes(out, member);
+            }
+        }
+        WalOp::SetRem { key, members } => {
+            out.push(OP_SREM);
+            put_bytes(out, key);
+            out.extend_from_slice(&(members.len() as u32).to_le_bytes());
+            for member in members {
+                put_bytes(out, member);
+            }
+        }
     }
 }
 
@@ -761,6 +944,70 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
                 lease_ms,
             })
         }
+        OP_LPUSH => {
+            let key = take_bytes(&mut body)?;
+            let left = take_u8(&mut body)? != 0;
+            let n = take_u32(&mut body)? as usize;
+            let mut elements = Vec::with_capacity(n);
+            for _ in 0..n {
+                elements.push(take_bytes(&mut body)?);
+            }
+            Ok(WalOp::ListPush {
+                key,
+                left,
+                elements,
+            })
+        }
+        OP_LPOP => {
+            let key = take_bytes(&mut body)?;
+            let left = take_u8(&mut body)? != 0;
+            let count = take_u32(&mut body)? as usize;
+            Ok(WalOp::ListPop { key, left, count })
+        }
+        OP_LSET => {
+            let key = take_bytes(&mut body)?;
+            let index = take_u64(&mut body)? as i64;
+            let element = take_bytes(&mut body)?;
+            Ok(WalOp::ListSet {
+                key,
+                index,
+                element,
+            })
+        }
+        OP_LREM => {
+            let key = take_bytes(&mut body)?;
+            let count = take_u64(&mut body)? as i64;
+            let element = take_bytes(&mut body)?;
+            Ok(WalOp::ListRem {
+                key,
+                count,
+                element,
+            })
+        }
+        OP_LTRIM => {
+            let key = take_bytes(&mut body)?;
+            let start = take_u64(&mut body)? as i64;
+            let stop = take_u64(&mut body)? as i64;
+            Ok(WalOp::ListTrim { key, start, stop })
+        }
+        OP_SADD => {
+            let key = take_bytes(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut members = Vec::with_capacity(n);
+            for _ in 0..n {
+                members.push(take_bytes(&mut body)?);
+            }
+            Ok(WalOp::SetAdd { key, members })
+        }
+        OP_SREM => {
+            let key = take_bytes(&mut body)?;
+            let n = take_u32(&mut body)? as usize;
+            let mut members = Vec::with_capacity(n);
+            for _ in 0..n {
+                members.push(take_bytes(&mut body)?);
+            }
+            Ok(WalOp::SetRem { key, members })
+        }
         other => Err(format!("wal unknown op {other}")),
     }
 }
@@ -768,6 +1015,12 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
     out.extend_from_slice(bytes);
+}
+
+fn take_u8(buf: &mut &[u8]) -> Result<u8, String> {
+    let b = *buf.first().ok_or("wal frame truncated")?;
+    *buf = &buf[1..];
+    Ok(b)
 }
 
 fn take_u32(buf: &mut &[u8]) -> Result<u32, String> {
