@@ -24,6 +24,7 @@ pub struct Persist {
     filename: RwLock<String>,
     save_rules: RwLock<Vec<(u64, u64)>>,
     appendonly: AtomicBool,
+    aof_compact_on_save: AtomicBool,
     fsync: AtomicU8,
     epoch: AtomicU64,
     changes: AtomicU64,
@@ -49,6 +50,7 @@ impl Persist {
             filename: RwLock::new(config.dbfilename.clone()),
             save_rules: RwLock::new(parse_save(&config.save).unwrap_or_default()),
             appendonly: AtomicBool::new(config.appendonly),
+            aof_compact_on_save: AtomicBool::new(config.aof_compact_on_save),
             fsync: AtomicU8::new(config.appendfsync as u8),
             epoch: AtomicU64::new(0),
             changes: AtomicU64::new(0),
@@ -127,6 +129,9 @@ impl Persist {
             return Err("ERR Background save already in progress".into());
         }
         let result = self.write_snapshot(db);
+        if result.is_ok() && self.should_compact_on_save() {
+            self.compact_wal();
+        }
         self.busy.store(false, Relaxed);
         result
     }
@@ -194,16 +199,24 @@ impl Persist {
     /// Runs a save that was already marked busy by [`Self::request_bgsave`].
     pub fn run_requested_save(&self, db: &Db, rewrite: bool) {
         let saved = self.write_snapshot(db);
-        if rewrite && saved.is_ok() {
-            let epoch = self.epoch.load(Acquire);
-            if let Some(wal) = self.wal.lock().as_ref()
-                && let Err(err) = wal.compact(epoch)
-            {
-                tracing::warn!(%err, "wal compact failed");
-                self.last_status.store(1, Relaxed);
-            }
+        if saved.is_ok() && (rewrite || self.should_compact_on_save()) {
+            self.compact_wal();
         }
         self.busy.store(false, Relaxed);
+    }
+
+    fn should_compact_on_save(&self) -> bool {
+        self.appendonly.load(Relaxed) && self.aof_compact_on_save.load(Relaxed)
+    }
+
+    fn compact_wal(&self) {
+        let epoch = self.epoch.load(Acquire);
+        if let Some(wal) = self.wal.lock().as_ref()
+            && let Err(err) = wal.compact(epoch)
+        {
+            tracing::warn!(%err, "wal compact failed");
+            self.last_status.store(1, Relaxed);
+        }
     }
 
     pub fn request_shutdown(&self, save: bool) {
@@ -250,6 +263,10 @@ impl Persist {
 
     pub fn aof_enabled(&self) -> bool {
         self.appendonly.load(Relaxed)
+    }
+
+    pub fn aof_compact_on_save(&self) -> bool {
+        self.aof_compact_on_save.load(Relaxed)
     }
 
     pub fn aof_size(&self) -> u64 {
@@ -308,6 +325,10 @@ impl Persist {
         if on {
             self.open_wal();
         }
+    }
+
+    pub fn set_aof_compact_on_save(&self, on: bool) {
+        self.aof_compact_on_save.store(on, Relaxed);
     }
 
     pub fn set_fsync(&self, mode: AppendFsync) {

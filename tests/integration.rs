@@ -2,8 +2,13 @@
 
 mod common;
 
+use clap::Parser;
 use common::{Raw, TestServer, array_items};
+use crabcache::config::Config;
 use redis::{Commands, RedisResult, Value};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
 fn info_field(con: &mut redis::Connection, field: &str) -> u64 {
@@ -1249,4 +1254,51 @@ fn multi_type_keyspace_flushall_and_maxmemory_eviction() {
         used <= 3 * 1024 * 1024,
         "used_memory stayed too high: {used}"
     );
+}
+
+#[test]
+fn tcp_backlog_config_and_simultaneous_connection_burst() {
+    let default_cfg = Config::parse_from(["crabcache"]);
+    assert_eq!(default_cfg.tcp_backlog, 4096);
+
+    let custom_cfg = Config::parse_from(["crabcache", "--tcp-backlog", "1024"]);
+    assert_eq!(custom_cfg.tcp_backlog, 1024);
+
+    assert!(
+        Config::try_parse_from(["crabcache", "--tcp-backlog", "127"]).is_err(),
+        "tcp-backlog below 128 must be rejected"
+    );
+
+    let srv = TestServer::start(&["--bind", "localhost", "--tcp-backlog", "2048"]);
+    let mut con = srv.client();
+    let cfg: Vec<String> = redis::cmd("CONFIG")
+        .arg("GET")
+        .arg("tcp-backlog")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(cfg, ["tcp-backlog", "2048"]);
+    drop(con);
+
+    const BURST: usize = 200;
+    let addr = srv.addr;
+    let barrier = Arc::new(Barrier::new(BURST));
+    let handles: Vec<_> = (0..BURST)
+        .map(|i| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                let mut stream = TcpStream::connect(addr).expect("connect during burst");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                stream.write_all(b"*1\r\n$4\r\nPING\r\n").unwrap();
+                let mut buf = [0u8; 7];
+                stream.read_exact(&mut buf).unwrap();
+                assert_eq!(&buf, b"+PONG\r\n", "client {i}");
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
 }

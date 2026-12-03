@@ -112,6 +112,15 @@ pub struct Config {
     #[arg(long, env = "CRABCACHE_MAXCLIENTS", default_value_t = 10_000)]
     pub maxclients: usize,
 
+    /// TCP listen backlog for incoming connection bursts (minimum 128).
+    #[arg(
+        long,
+        env = "CRABCACHE_TCP_BACKLOG",
+        default_value_t = 4096,
+        value_parser = clap::value_parser!(u32).range(128..)
+    )]
+    pub tcp_backlog: u32,
+
     /// Connections per active I/O thread before another thread is brought into use (0 = spread every
     /// connection across all threads). Lightly loaded threads waste CPU on wakeups, so connections are
     /// packed onto as few threads as their count warrants.
@@ -194,6 +203,15 @@ pub struct Config {
         value_enum
     )]
     pub appendfsync: AppendFsync,
+
+    /// Automatically compact the WAL after a successful SAVE or BGSAVE when appendonly is enabled.
+    #[arg(
+        long,
+        env = "CRABCACHE_AOF_COMPACT_ON_SAVE",
+        default_value_t = true,
+        action = clap::ArgAction::Set
+    )]
+    pub aof_compact_on_save: bool,
 
     /// Optional directory for Tiered Storage (RAM -> Disk/NVMe) spill segments. Empty/unset disables spilling.
     #[arg(long, env = "CRABCACHE_SPILL_DIR")]

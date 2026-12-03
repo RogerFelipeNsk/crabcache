@@ -854,3 +854,111 @@ fn bgsave_point_in_time_preserves_hash_and_zset_preimages() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn save_and_bgsave_compact_wal_automatically_when_enabled() {
+    let dir = temp_dir("compact-on-save");
+    let owned = vec![
+        "--dir".into(),
+        dir.to_str().unwrap().into(),
+        "--appendonly".into(),
+        "true".into(),
+        "--appendfsync".into(),
+        "always".into(),
+    ];
+    let srv = TestServer::start(&flags(&owned));
+    let mut con = srv.client();
+
+    let cfg: Vec<String> = redis::cmd("CONFIG")
+        .arg("GET")
+        .arg("aof-compact-on-save")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(cfg, ["aof-compact-on-save", "yes"]);
+
+    let blob_a = vec![0xAAu8, 0x00, b'\r', b'\n', 0xFF];
+    let payload = "p".repeat(4096);
+    for i in 0..30 {
+        let _: () = con.set("hot:k", format!("{payload}-{i}")).unwrap();
+    }
+    let _: () = con.set("bin:a", blob_a.as_slice()).unwrap();
+    let _: i64 = con.hset("h:compact", "f1", "v1").unwrap();
+
+    let before_save = field_u64(&info_section(&mut con, "persistence"), "aof_current_size");
+    assert!(before_save > 4096, "wal did not grow: {before_save}");
+
+    let _: () = redis::cmd("SAVE").query(&mut con).unwrap();
+    let after_save = field_u64(&info_section(&mut con, "persistence"), "aof_current_size");
+    assert!(
+        after_save < before_save,
+        "SAVE did not compact WAL: before {before_save} after {after_save}"
+    );
+    assert_eq!(after_save, 0, "expected empty WAL right after SAVE");
+
+    // With aof-compact-on-save=no, SAVE leaves WAL uncompacted.
+    let _: () = redis::cmd("CONFIG")
+        .arg("SET")
+        .arg("aof-compact-on-save")
+        .arg("no")
+        .query(&mut con)
+        .unwrap();
+    let blob_b = vec![0x01u8, 0x02, 0x00, 0xFE, b'\n'];
+    for i in 0..10 {
+        let _: () = con.set("hot:k", format!("{payload}-mid-{i}")).unwrap();
+    }
+    let _: () = con.set("bin:b", blob_b.as_slice()).unwrap();
+    let before_disabled = field_u64(&info_section(&mut con, "persistence"), "aof_current_size");
+    let _: () = redis::cmd("SAVE").query(&mut con).unwrap();
+    let after_disabled = field_u64(&info_section(&mut con, "persistence"), "aof_current_size");
+    assert_eq!(
+        after_disabled, before_disabled,
+        "SAVE compacted WAL while aof-compact-on-save=no"
+    );
+
+    // Re-enable and verify BGSAVE compacts WAL automatically.
+    let _: () = redis::cmd("CONFIG")
+        .arg("SET")
+        .arg("aof-compact-on-save")
+        .arg("yes")
+        .query(&mut con)
+        .unwrap();
+    let final_hot = format!("{payload}-final");
+    let _: () = con.set("hot:k", &final_hot).unwrap();
+    let before_bgsave = field_u64(&info_section(&mut con, "persistence"), "aof_current_size");
+    assert!(before_bgsave > after_disabled);
+
+    let _: String = redis::cmd("BGSAVE").query(&mut con).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut after_bgsave = before_bgsave;
+    while Instant::now() < deadline {
+        let info = info_section(&mut con, "persistence");
+        after_bgsave = field_u64(&info, "aof_current_size");
+        if field_u64(&info, "rdb_bgsave_in_progress") == 0
+            && field_str(&info, "rdb_last_bgsave_status") == "ok"
+            && after_bgsave < before_bgsave
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        after_bgsave < before_bgsave,
+        "BGSAVE did not compact WAL: before {before_bgsave} after {after_bgsave}"
+    );
+
+    // Write one post-BGSAVE binary key so recovery exercises both snapshot and WAL replay.
+    let blob_c = vec![0xDEu8, 0xAD, 0x00, 0xBE, 0xEF];
+    let _: () = con.set("bin:c", blob_c.as_slice()).unwrap();
+    drop(con);
+    drop(srv);
+
+    let srv = TestServer::start(&flags(&owned));
+    let mut con = srv.client();
+    assert_eq!(con.get::<_, String>("hot:k").unwrap(), final_hot);
+    assert_eq!(con.get::<_, Vec<u8>>("bin:a").unwrap(), blob_a);
+    assert_eq!(con.get::<_, Vec<u8>>("bin:b").unwrap(), blob_b);
+    assert_eq!(con.get::<_, Vec<u8>>("bin:c").unwrap(), blob_c);
+    assert_eq!(con.hget::<_, _, String>("h:compact", "f1").unwrap(), "v1");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

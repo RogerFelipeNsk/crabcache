@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
@@ -62,6 +62,29 @@ fn pick_worker(loads: &[usize], total: usize, per_thread: usize) -> usize {
     (0..active).min_by_key(|&i| loads[i]).unwrap_or(0)
 }
 
+/// Resolves `host:port` and binds a `TcpListener` with an explicit listen `backlog`.
+async fn bind_listener(host: &str, port: u16, backlog: u32) -> io::Result<TcpListener> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    let mut last_err = None;
+    for sock_addr in addrs {
+        let socket = match sock_addr {
+            SocketAddr::V4(_) => TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => TcpSocket::new_v6()?,
+        };
+        socket.set_reuseaddr(true)?;
+        match socket.bind(sock_addr).and_then(|()| socket.listen(backlog)) {
+            Ok(listener) => return Ok(listener),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("could not resolve listen address '{host}:{port}'"),
+        )
+    }))
+}
+
 pub struct Server {
     listener: Option<TcpListener>,
     tls_listener: Option<TcpListener>,
@@ -77,17 +100,24 @@ impl Server {
         shared.persist.load(&shared.db).map_err(io::Error::other)?;
         let bind_tcp = config.port > 0 || config.tls_port == 0;
         let listener = if bind_tcp {
-            Some(TcpListener::bind((config.bind.as_str(), config.port)).await?)
+            Some(bind_listener(&config.bind, config.port, config.tcp_backlog).await?)
         } else {
             None
         };
         let tls_listener = if config.tls_port > 0 {
-            Some(TcpListener::bind((config.bind.as_str(), config.tls_port)).await?)
+            Some(bind_listener(&config.bind, config.tls_port, config.tcp_backlog).await?)
         } else {
             None
         };
         let metrics_listener = if config.metrics_port > 0 {
-            Some(TcpListener::bind((config.metrics_bind.as_str(), config.metrics_port)).await?)
+            Some(
+                bind_listener(
+                    &config.metrics_bind,
+                    config.metrics_port,
+                    config.tcp_backlog,
+                )
+                .await?,
+            )
         } else {
             None
         };

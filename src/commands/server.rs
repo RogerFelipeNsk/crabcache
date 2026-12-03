@@ -278,6 +278,7 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
         ),
         ("port", cfg.port.to_string()),
         ("bind", cfg.bind.clone()),
+        ("tcp-backlog", cfg.tcp_backlog.to_string()),
         ("databases", "1".to_string()),
         ("dir", c.shared.persist.dir()),
         ("dbfilename", c.shared.persist.filename()),
@@ -285,6 +286,15 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
         (
             "appendonly",
             if c.shared.persist.aof_enabled() {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        ),
+        (
+            "aof-compact-on-save",
+            if c.shared.persist.aof_compact_on_save() {
                 "yes"
             } else {
                 "no"
@@ -340,6 +350,7 @@ pub fn config(c: &mut Ctx, args: &Args) {
                 DbFileName(String),
                 Save(String),
                 AppendOnly(bool),
+                AofCompactOnSave(bool),
                 AppendFsync(AppendFsync),
             }
             // Validate everything before applying anything, like Redis.
@@ -464,6 +475,16 @@ pub fn config(c: &mut Ctx, args: &Args) {
                             );
                         }
                     },
+                    b"aof-compact-on-save" => match v.to_ascii_lowercase().as_slice() {
+                        b"yes" | b"true" => updates.push(Update::AofCompactOnSave(true)),
+                        b"no" | b"false" => updates.push(Update::AofCompactOnSave(false)),
+                        _ => {
+                            return reply::error(
+                                c.out,
+                                "ERR CONFIG SET failed (possibly related to argument 'aof-compact-on-save') - argument must be 'yes' or 'no'",
+                            );
+                        }
+                    },
                     b"appendfsync" => match AppendFsync::parse(v) {
                         Some(mode) => updates.push(Update::AppendFsync(mode)),
                         None => {
@@ -511,6 +532,7 @@ pub fn config(c: &mut Ctx, args: &Args) {
                         let _ = c.shared.persist.set_save(&spec);
                     }
                     Update::AppendOnly(on) => c.shared.persist.set_appendonly(on),
+                    Update::AofCompactOnSave(on) => c.shared.persist.set_aof_compact_on_save(on),
                     Update::AppendFsync(mode) => c.shared.persist.set_fsync(mode),
                 }
             }
