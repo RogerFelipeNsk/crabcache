@@ -30,9 +30,12 @@ libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 memchr = "2.8.3"
 mimalloc = "0.1.52"
+mlua = { version = "0.12.3", features = ["lua51", "vendored", "send"] }
 parking_lot = "0.12.5"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1", features = ["std"] }
+serde_json = "1.0"
+sha1_smol = "1.0.1"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "net", "io-util", "macros", "signal", "time", "sync"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tracing = "0.1.44"
