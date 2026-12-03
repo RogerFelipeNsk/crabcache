@@ -1,18 +1,21 @@
-//! Hash and sorted-set values. They live beside the 16-byte string `Entry` array so the string fast
-//! path keeps its layout. Each object owns its key, key-level deadline, eviction metadata, and a
-//! logical byte count that the shard adds to `used`.
+//! Hash, sorted-set, list, and set values. They live beside the 16-byte string `Entry` array so
+//! the string fast path keeps its layout. Each object owns its key, key-level deadline, eviction
+//! metadata, and a logical byte count that the shard adds to `used`.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 const OBJ_BASE: usize = 64;
 const FIELD_OVERHEAD: usize = 48;
 const MEMBER_OVERHEAD: usize = 48;
+const LIST_ELEM_OVERHEAD: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ObjKind {
     Hash,
     ZSet,
+    List,
+    Set,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,9 +97,19 @@ struct ZSetObj {
     order: BTreeSet<(OrderedF64, Box<[u8]>)>,
 }
 
+struct ListObj {
+    items: VecDeque<Box<[u8]>>,
+}
+
+struct SetObj {
+    members: HashSet<Box<[u8]>>,
+}
+
 enum Body {
     Hash(HashObj),
     ZSet(ZSetObj),
+    List(ListObj),
+    Set(SetObj),
 }
 
 pub struct Object {
@@ -118,6 +131,10 @@ fn value_delta(old: usize, new: usize) -> isize {
 
 fn member_mem(member: &[u8]) -> usize {
     MEMBER_OVERHEAD + member.len()
+}
+
+fn list_elem_mem(elem: &[u8]) -> usize {
+    LIST_ELEM_OVERHEAD + elem.len()
 }
 
 impl Object {
@@ -151,10 +168,38 @@ impl Object {
         }
     }
 
+    pub fn new_list(key: &[u8], meta: u32) -> Self {
+        Self {
+            mem: OBJ_BASE + key.len(),
+            key: key.into(),
+            expire_at: 0,
+            meta,
+            generation: 0,
+            body: Body::List(ListObj {
+                items: VecDeque::new(),
+            }),
+        }
+    }
+
+    pub fn new_set(key: &[u8], meta: u32) -> Self {
+        Self {
+            mem: OBJ_BASE + key.len(),
+            key: key.into(),
+            expire_at: 0,
+            meta,
+            generation: 0,
+            body: Body::Set(SetObj {
+                members: HashSet::new(),
+            }),
+        }
+    }
+
     pub fn kind(&self) -> ObjKind {
         match self.body {
             Body::Hash(_) => ObjKind::Hash,
             Body::ZSet(_) => ObjKind::ZSet,
+            Body::List(_) => ObjKind::List,
+            Body::Set(_) => ObjKind::Set,
         }
     }
 
@@ -176,6 +221,8 @@ impl Object {
         match &self.body {
             Body::Hash(h) => h.fields.is_empty(),
             Body::ZSet(z) => z.scores.is_empty(),
+            Body::List(l) => l.items.is_empty(),
+            Body::Set(s) => s.members.is_empty(),
         }
     }
 
@@ -190,21 +237,49 @@ impl Object {
     fn hash_mut(&mut self) -> &mut HashObj {
         match &mut self.body {
             Body::Hash(h) => h,
-            Body::ZSet(_) => unreachable!("hash operation on a sorted set"),
+            _ => unreachable!("hash operation on non-hash object"),
         }
     }
 
     fn zset_mut(&mut self) -> &mut ZSetObj {
         match &mut self.body {
             Body::ZSet(z) => z,
-            Body::Hash(_) => unreachable!("sorted-set operation on a hash"),
+            _ => unreachable!("sorted-set operation on non-zset object"),
         }
     }
 
     fn zset(&self) -> &ZSetObj {
         match &self.body {
             Body::ZSet(z) => z,
-            Body::Hash(_) => unreachable!("sorted-set operation on a hash"),
+            _ => unreachable!("sorted-set operation on non-zset object"),
+        }
+    }
+
+    fn list_mut(&mut self) -> &mut ListObj {
+        match &mut self.body {
+            Body::List(l) => l,
+            _ => unreachable!("list operation on non-list object"),
+        }
+    }
+
+    fn list(&self) -> &ListObj {
+        match &self.body {
+            Body::List(l) => l,
+            _ => unreachable!("list operation on non-list object"),
+        }
+    }
+
+    fn set_mut(&mut self) -> &mut SetObj {
+        match &mut self.body {
+            Body::Set(s) => s,
+            _ => unreachable!("set operation on non-set object"),
+        }
+    }
+
+    fn set(&self) -> &SetObj {
+        match &self.body {
+            Body::Set(s) => s,
+            _ => unreachable!("set operation on non-set object"),
         }
     }
 
@@ -224,7 +299,7 @@ impl Object {
                 }
                 existing
             }
-            Body::ZSet(_) => return None,
+            _ => return None,
         };
         self.mem -= field_mem(field, &existing.value);
         Some(existing)
@@ -266,7 +341,7 @@ impl Object {
                         .get(field)
                         .is_some_and(|f| f.expire_at != 0 && f.expire_at <= now_ms)
             }
-            Body::ZSet(_) => return false,
+            _ => return false,
         };
         if expired {
             self.remove_field_raw(field);
@@ -287,7 +362,7 @@ impl Object {
                     .map(|(k, _)| k.clone())
                     .collect()
             }
-            Body::ZSet(_) => return false,
+            _ => return false,
         };
         for name in dead {
             self.remove_field_raw(&name);
@@ -304,7 +379,7 @@ impl Object {
         self.expire_single_field(field, now_ms);
         let old_len = match &self.body {
             Body::Hash(h) => h.fields.get(field).map(|existing| existing.value.len()),
-            Body::ZSet(_) => unreachable!("hash operation on a sorted set"),
+            _ => unreachable!("hash operation on non-hash object"),
         };
         if let Some(old) = old_len {
             let new_len = value.len();
@@ -442,7 +517,7 @@ impl Object {
             self.expire_single_field(field, now_ms);
             let current = match &self.body {
                 Body::Hash(h) => h.fields.get(*field).map(|f| f.expire_at),
-                Body::ZSet(_) => None,
+                _ => None,
             };
             let Some(current) = current else {
                 codes.push(-2);
@@ -664,6 +739,296 @@ impl Object {
             self.zrem(member);
         }
         self.zadd_one(ZAddOpts::none(), score, member);
+    }
+
+    pub fn lpush(&mut self, elem: &[u8]) -> usize {
+        self.list_mut().items.push_front(elem.into());
+        self.mem += list_elem_mem(elem);
+        self.list().items.len()
+    }
+
+    pub fn rpush(&mut self, elem: &[u8]) -> usize {
+        self.list_mut().items.push_back(elem.into());
+        self.mem += list_elem_mem(elem);
+        self.list().items.len()
+    }
+
+    pub fn lpop_one(&mut self) -> Option<Vec<u8>> {
+        let item = self.list_mut().items.pop_front()?;
+        self.mem -= list_elem_mem(&item);
+        Some(item.to_vec())
+    }
+
+    pub fn rpop_one(&mut self) -> Option<Vec<u8>> {
+        let item = self.list_mut().items.pop_back()?;
+        self.mem -= list_elem_mem(&item);
+        Some(item.to_vec())
+    }
+
+    pub fn lpop_many(&mut self, count: usize) -> Vec<Vec<u8>> {
+        let n = count.min(self.list().items.len());
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            if let Some(item) = self.lpop_one() {
+                out.push(item);
+            }
+        }
+        out
+    }
+
+    pub fn rpop_many(&mut self, count: usize) -> Vec<Vec<u8>> {
+        let n = count.min(self.list().items.len());
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            if let Some(item) = self.rpop_one() {
+                out.push(item);
+            }
+        }
+        out
+    }
+
+    pub fn llen(&self) -> usize {
+        self.list().items.len()
+    }
+
+    pub fn lrange(&self, start: i64, stop: i64) -> Vec<Vec<u8>> {
+        let l = self.list();
+        let Some((from, to)) = index_range(start, stop, l.items.len()) else {
+            return Vec::new();
+        };
+        l.items
+            .iter()
+            .skip(from)
+            .take(to - from + 1)
+            .map(|e| e.to_vec())
+            .collect()
+    }
+
+    pub fn lindex(&self, index: i64) -> Option<Vec<u8>> {
+        let l = self.list();
+        let len = l.items.len() as i64;
+        let idx = if index < 0 { len + index } else { index };
+        if idx < 0 || idx >= len {
+            return None;
+        }
+        l.items.get(idx as usize).map(|e| e.to_vec())
+    }
+
+    pub fn lset(&mut self, index: i64, elem: &[u8]) -> bool {
+        let len = self.list().items.len() as i64;
+        let idx = if index < 0 { len + index } else { index };
+        if idx < 0 || idx >= len {
+            return false;
+        }
+        let old_len = self.list().items[idx as usize].len();
+        self.list_mut().items[idx as usize] = elem.into();
+        self.add_mem(value_delta(old_len, elem.len()));
+        true
+    }
+
+    pub fn lrem(&mut self, count: i64, elem: &[u8]) -> usize {
+        let l = self.list_mut();
+        let len = l.items.len();
+        if len == 0 {
+            return 0;
+        }
+        let mut removed = 0usize;
+        if count >= 0 {
+            let limit = if count == 0 {
+                usize::MAX
+            } else {
+                count as usize
+            };
+            let items = std::mem::take(&mut l.items);
+            let mut kept = VecDeque::with_capacity(len);
+            for item in items {
+                if removed < limit && item.as_ref() == elem {
+                    removed += 1;
+                } else {
+                    kept.push_back(item);
+                }
+            }
+            l.items = kept;
+        } else {
+            let limit = count.unsigned_abs() as usize;
+            let items = std::mem::take(&mut l.items);
+            let mut kept = VecDeque::with_capacity(len);
+            for item in items.into_iter().rev() {
+                if removed < limit && item.as_ref() == elem {
+                    removed += 1;
+                } else {
+                    kept.push_front(item);
+                }
+            }
+            l.items = kept;
+        }
+        self.mem -= removed * list_elem_mem(elem);
+        removed
+    }
+
+    pub fn ltrim(&mut self, start: i64, stop: i64) {
+        let len = self.list().items.len();
+        let Some((from, to)) = index_range(start, stop, len) else {
+            let drained: VecDeque<Box<[u8]>> = std::mem::take(&mut self.list_mut().items);
+            for item in drained {
+                self.mem -= list_elem_mem(&item);
+            }
+            return;
+        };
+        for _ in 0..from {
+            if let Some(item) = self.list_mut().items.pop_front() {
+                self.mem -= list_elem_mem(&item);
+            }
+        }
+        for _ in 0..(len - 1 - to) {
+            if let Some(item) = self.list_mut().items.pop_back() {
+                self.mem -= list_elem_mem(&item);
+            }
+        }
+    }
+
+    pub fn list_elements(&self) -> Vec<Vec<u8>> {
+        let Body::List(l) = &self.body else {
+            return Vec::new();
+        };
+        l.items.iter().map(|e| e.to_vec()).collect()
+    }
+
+    pub fn restore_list(&mut self, elements: &[Vec<u8>]) {
+        for elem in elements {
+            self.rpush(elem);
+        }
+    }
+
+    pub fn sadd(&mut self, member: &[u8]) -> bool {
+        if self.set().members.contains(member) {
+            return false;
+        }
+        self.set_mut().members.insert(member.into());
+        self.mem += member_mem(member);
+        true
+    }
+
+    pub fn srem(&mut self, member: &[u8]) -> bool {
+        if self.set_mut().members.remove(member) {
+            self.mem -= member_mem(member);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn sismember(&self, member: &[u8]) -> bool {
+        self.set().members.contains(member)
+    }
+
+    pub fn scard(&self) -> usize {
+        self.set().members.len()
+    }
+
+    pub fn set_members(&self) -> Vec<Vec<u8>> {
+        let Body::Set(s) = &self.body else {
+            return Vec::new();
+        };
+        s.members.iter().map(|m| m.to_vec()).collect()
+    }
+
+    pub fn spop_one(&mut self, rng: u64) -> Option<Vec<u8>> {
+        let len = self.set().members.len();
+        if len == 0 {
+            return None;
+        }
+        let idx = (rng as usize) % len;
+        let picked = self.set().members.iter().nth(idx)?.to_vec();
+        self.srem(&picked);
+        Some(picked)
+    }
+
+    pub fn spop_many(&mut self, count: usize, next_rand: &mut impl FnMut() -> u64) -> Vec<Vec<u8>> {
+        let len = self.set().members.len();
+        if count == 0 || len == 0 {
+            return Vec::new();
+        }
+        if count >= len {
+            let members: Vec<Vec<u8>> =
+                self.set_mut().members.drain().map(|m| m.to_vec()).collect();
+            for m in &members {
+                self.mem -= member_mem(m);
+            }
+            return members;
+        }
+        let mut all: Vec<Vec<u8>> = self.set().members.iter().map(|m| m.to_vec()).collect();
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let j = i + ((next_rand() as usize) % (all.len() - i));
+            all.swap(i, j);
+            let picked = all[i].clone();
+            self.srem(&picked);
+            out.push(picked);
+        }
+        out
+    }
+
+    pub fn srand_one(&self, rng: u64) -> Option<Vec<u8>> {
+        let len = self.set().members.len();
+        if len == 0 {
+            return None;
+        }
+        let idx = (rng as usize) % len;
+        self.set().members.iter().nth(idx).map(|m| m.to_vec())
+    }
+
+    pub fn srand_many(&self, count: i64, next_rand: &mut impl FnMut() -> u64) -> Vec<Vec<u8>> {
+        let len = self.set().members.len();
+        if count == 0 || len == 0 {
+            return Vec::new();
+        }
+        let mut all: Vec<&[u8]> = self.set().members.iter().map(|m| m.as_ref()).collect();
+        if count > 0 {
+            let n = (count as usize).min(len);
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let j = i + ((next_rand() as usize) % (all.len() - i));
+                all.swap(i, j);
+                out.push(all[i].to_vec());
+            }
+            out
+        } else {
+            let n = count.unsigned_abs() as usize;
+            let mut out = Vec::with_capacity(n);
+            for _ in 0..n {
+                let idx = (next_rand() as usize) % len;
+                out.push(all[idx].to_vec());
+            }
+            out
+        }
+    }
+
+    pub fn sscan(&self, cursor: u64, pattern: Option<&[u8]>, count: usize) -> (u64, Vec<Vec<u8>>) {
+        let s = self.set();
+        let start = cursor as usize;
+        let len = s.members.len();
+        if start >= len {
+            return (0, Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut seen = 0usize;
+        for m in s.members.iter().skip(start).take(count) {
+            seen += 1;
+            if pattern.is_some_and(|p| !crate::util::glob_match(p, m, false)) {
+                continue;
+            }
+            out.push(m.to_vec());
+        }
+        let next_pos = start + seen;
+        let next = if next_pos >= len { 0 } else { next_pos as u64 };
+        (next, out)
+    }
+
+    pub fn restore_set(&mut self, members: &[Vec<u8>]) {
+        for m in members {
+            self.sadd(m);
+        }
     }
 }
 

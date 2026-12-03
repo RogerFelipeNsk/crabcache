@@ -45,6 +45,18 @@ pub fn null(out: &mut Vec<u8>, resp3: bool) {
     out.extend_from_slice(if resp3 { b"_\r\n" } else { b"$-1\r\n" });
 }
 
+/// Null array reply: `*-1` in RESP2, `_` in RESP3 (used by BLPOP/BRPOP timeout and LPOP/RPOP count on missing key).
+pub fn null_array(out: &mut Vec<u8>, resp3: bool) {
+    out.extend_from_slice(if resp3 { b"_\r\n" } else { b"*-1\r\n" });
+}
+
+/// Set header for `len` unique items: `~n` in RESP3, `*n` in RESP2.
+pub fn set(out: &mut Vec<u8>, len: usize, resp3: bool) {
+    out.push(if resp3 { b'~' } else { b'*' });
+    out.extend_from_slice(itoa::Buffer::new().format(len).as_bytes());
+    out.extend_from_slice(b"\r\n");
+}
+
 /// Map header for `pairs` key/value pairs: `%n` in RESP3, a flat array of `2n` items in RESP2.
 pub fn map(out: &mut Vec<u8>, pairs: usize, resp3: bool) {
     if resp3 {

@@ -430,7 +430,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         loop {
             match parser.parse(&buf[pos..], &limits) {
                 Ok(Parsed::Command { consumed, inline }) => {
-                    {
+                    let block = {
                         let base: &[u8] = if inline { &parser.scratch } else { &buf[pos..] };
                         let args = Args::new(base, &parser.args);
                         session.pressure_sample = session.pressure_sample.wrapping_add(1);
@@ -438,16 +438,27 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                             && shared.db.codec.enabled()
                             && shared.db.codec.adaptive_maintenance();
                         let start = sampled.then(Instant::now);
-                        commands::execute(shared, &mut session, &args, clock, &mut out);
+                        let block = commands::execute(shared, &mut session, &args, clock, &mut out);
                         if let Some(start) = start {
                             shared.db.codec.observe_request(
                                 start.elapsed().as_micros() as u64,
                                 shared.db.maintenance_clock_ms(),
                             );
                         }
-                    }
+                        block
+                    };
                     pos += consumed;
                     executed += 1;
+                    if let Some(req) = block {
+                        if !out.is_empty() {
+                            stream.write_all(&out).await?;
+                            out.clear();
+                        }
+                        commands::wait_block_list(shared, &session, req, &mut out).await;
+                        stream.write_all(&out).await?;
+                        out.clear();
+                        continue;
+                    }
                     if session.close {
                         break;
                     }

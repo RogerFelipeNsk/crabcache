@@ -23,9 +23,10 @@ pub use spill::{SpillLoc, SpillSnapshot, SpillStore};
 use ahash::RandomState;
 use parking_lot::{Mutex, MutexGuard};
 use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
@@ -105,6 +106,88 @@ impl OutOfMemory {
 #[repr(align(128))]
 struct Padded<T>(T);
 
+type WaitQueue = VecDeque<(u64, Weak<Notify>)>;
+type WaitBucket = Mutex<HashMap<Vec<u8>, WaitQueue, RandomState>>;
+
+/// Per-key FIFO waiter registry for `BLPOP` / `BRPOP`, sharded into buckets to limit contention.
+pub struct ListWaiters {
+    buckets: Box<[WaitBucket]>,
+    hasher: RandomState,
+    next_id: AtomicU64,
+}
+
+impl ListWaiters {
+    fn new(hasher: RandomState) -> Self {
+        let buckets = (0..64)
+            .map(|_| Mutex::new(HashMap::with_hasher(hasher.clone())))
+            .collect();
+        Self {
+            buckets,
+            hasher,
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    fn bucket(&self, key: &[u8]) -> &WaitBucket {
+        let h = self.hasher.hash_one(key);
+        &self.buckets[(h as usize) & (self.buckets.len() - 1)]
+    }
+
+    pub fn alloc(&self) -> (u64, Arc<Notify>) {
+        (self.next_id.fetch_add(1, Relaxed), Arc::new(Notify::new()))
+    }
+
+    pub fn register(&self, key: &[u8], waiter_id: u64, notify: &Arc<Notify>) {
+        let mut map = self.bucket(key).lock();
+        let queue = map.entry(key.to_vec()).or_default();
+        if !queue.iter().any(|(id, _)| *id == waiter_id) {
+            queue.push_back((waiter_id, Arc::downgrade(notify)));
+        }
+    }
+
+    /// Removes `waiter_id` from `key`'s queue. Returns true if it was still queued.
+    pub fn unregister(&self, key: &[u8], waiter_id: u64) -> bool {
+        let mut map = self.bucket(key).lock();
+        let Some(queue) = map.get_mut(key) else {
+            return false;
+        };
+        let before = queue.len();
+        queue.retain(|(id, weak)| *id != waiter_id && weak.strong_count() > 0);
+        let found = queue.len() < before;
+        if queue.is_empty() {
+            map.remove(key);
+        }
+        found
+    }
+
+    /// Wakes up to `count` live waiters queued on `key` in FIFO order.
+    pub fn notify(&self, key: &[u8], count: usize) {
+        if count == 0 {
+            return;
+        }
+        let mut to_wake = Vec::new();
+        {
+            let mut map = self.bucket(key).lock();
+            if let Some(queue) = map.get_mut(key) {
+                while to_wake.len() < count {
+                    let Some((_, weak)) = queue.pop_front() else {
+                        break;
+                    };
+                    if let Some(notify) = weak.upgrade() {
+                        to_wake.push(notify);
+                    }
+                }
+                if queue.is_empty() {
+                    map.remove(key);
+                }
+            }
+        }
+        for notify in to_wake {
+            notify.notify_one();
+        }
+    }
+}
+
 pub struct Db {
     shards: Box<[Padded<Mutex<Shard>>]>,
     hasher: RandomState,
@@ -118,6 +201,8 @@ pub struct Db {
     start: Instant,
     /// Wakes the background evictor when a writer could not free enough memory in its own shard.
     pub evict_notify: Notify,
+    /// Waiters blocked on `BLPOP` / `BRPOP`.
+    pub list_waiters: ListWaiters,
     /// CrabPack value compression (disabled until configured).
     pub codec: Codec,
     /// Global prefix generations, quotas, and per-prefix stats.
@@ -176,6 +261,7 @@ impl Db {
                 )))
             })
             .collect();
+        let list_waiters = ListWaiters::new(hasher.clone());
         Self {
             shards,
             hasher,
@@ -188,6 +274,7 @@ impl Db {
             samples: AtomicUsize::new(samples),
             start: Instant::now(),
             evict_notify: Notify::new(),
+            list_waiters,
             codec,
             prefixes,
             spill,

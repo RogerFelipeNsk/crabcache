@@ -5,11 +5,15 @@
 
 mod hashes;
 mod keys;
+mod lists;
 mod prefix;
 mod server;
+mod sets;
 mod strings;
 mod swr;
 mod zsets;
+
+pub use lists::wait_block_list;
 
 use crate::config::Config;
 use crate::persistence::Persist;
@@ -138,6 +142,13 @@ impl Session {
     }
 }
 
+/// Deferred blocking pop request returned by `BLPOP`/`BRPOP` when all target lists are empty.
+pub struct BlockListReq {
+    pub keys: Vec<Vec<u8>>,
+    pub left: bool,
+    pub timeout: Option<std::time::Duration>,
+}
+
 /// Everything a command handler needs.
 pub struct Ctx<'a> {
     pub shared: &'a Shared,
@@ -145,6 +156,7 @@ pub struct Ctx<'a> {
     pub session: &'a mut Session,
     pub clock: Clock,
     pub out: &'a mut Vec<u8>,
+    pub block: Option<BlockListReq>,
 }
 
 /// Arity as in the Redis command table: `n` exact, `-n` at least n (both counting the command name).
@@ -162,7 +174,7 @@ pub fn execute(
     args: &Args,
     clock: Clock,
     out: &mut Vec<u8>,
-) {
+) -> Option<BlockListReq> {
     let name = args.get(0);
     let mut upper = [0u8; 24];
     let cmd: &[u8] = if name.len() <= upper.len() {
@@ -180,6 +192,7 @@ pub fn execute(
         session,
         clock,
         out,
+        block: None,
     };
     let c = &mut ctx;
 
@@ -191,38 +204,43 @@ pub fn execute(
                     b"EXEC" => "exec",
                     _ => "discard",
                 };
-                return reply::wrong_arity(c.out, lname);
+                reply::wrong_arity(c.out, lname);
+                return None;
             }
             if !c.session.authenticated {
-                return reply::error(c.out, "NOAUTH Authentication required.");
+                reply::error(c.out, "NOAUTH Authentication required.");
+                return None;
             }
-            return match cmd {
+            match cmd {
                 b"MULTI" => multi(c),
                 b"EXEC" => exec_txn(c, clock),
                 _ => discard(c),
-            };
+            }
+            return None;
         }
         if cmd == b"RESET" && args.len() == 1 {
             c.session.txn = None;
         } else if c.session.txn.is_some() {
-            return queue_command(c, args, cmd);
+            queue_command(c, args, cmd);
+            return None;
         }
     }
 
     let Some((handler, arity, lname)) = command_spec(cmd) else {
         unknown_command(c.out, args);
-        return;
+        return None;
     };
     if !arity_ok(args.len(), arity) {
         reply::wrong_arity(c.out, lname);
-        return;
+        return None;
     }
     // Same order as Redis: unknown command and arity errors come before NOAUTH.
     if !c.session.authenticated && !matches!(cmd, b"AUTH" | b"HELLO" | b"QUIT" | b"RESET") {
         reply::error(c.out, "NOAUTH Authentication required.");
-        return;
+        return None;
     }
     handler(c, args);
+    ctx.block
 }
 
 type Handler = fn(&mut Ctx, &Args);
@@ -314,6 +332,30 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"ZRANGEBYSCORE" => (zsets::zrangebyscore, -4, "zrangebyscore"),
         b"ZREMRANGEBYSCORE" => (zsets::zremrangebyscore, 4, "zremrangebyscore"),
         b"ZINCRBY" => (zsets::zincrby, 4, "zincrby"),
+        b"LPUSH" => (lists::lpush, -3, "lpush"),
+        b"RPUSH" => (lists::rpush, -3, "rpush"),
+        b"LPOP" => (lists::lpop, -2, "lpop"),
+        b"RPOP" => (lists::rpop, -2, "rpop"),
+        b"LLEN" => (lists::llen, 2, "llen"),
+        b"LRANGE" => (lists::lrange, 4, "lrange"),
+        b"LINDEX" => (lists::lindex, 3, "lindex"),
+        b"LSET" => (lists::lset, 4, "lset"),
+        b"LREM" => (lists::lrem, 4, "lrem"),
+        b"LTRIM" => (lists::ltrim, 4, "ltrim"),
+        b"BLPOP" => (lists::blpop, -3, "blpop"),
+        b"BRPOP" => (lists::brpop, -3, "brpop"),
+        b"SADD" => (sets::sadd, -3, "sadd"),
+        b"SREM" => (sets::srem, -3, "srem"),
+        b"SMEMBERS" => (sets::smembers, 2, "smembers"),
+        b"SISMEMBER" => (sets::sismember, 3, "sismember"),
+        b"SMISMEMBER" => (sets::smismember, -3, "smismember"),
+        b"SCARD" => (sets::scard, 2, "scard"),
+        b"SPOP" => (sets::spop, -2, "spop"),
+        b"SRANDMEMBER" => (sets::srandmember, -2, "srandmember"),
+        b"SUNION" => (sets::sunion, -2, "sunion"),
+        b"SINTER" => (sets::sinter, -2, "sinter"),
+        b"SDIFF" => (sets::sdiff, -2, "sdiff"),
+        b"SSCAN" => (sets::sscan, -3, "sscan"),
         b"PREFIX.DEL" => (prefix::del, 2, "prefix.del"),
         b"PREFIX.BUMP" => (prefix::del, 2, "prefix.bump"),
         b"PREFIX.CONFIG" => (prefix::config, -3, "prefix.config"),

@@ -52,6 +52,8 @@ pub enum SnapKind {
     Hash(Vec<(Vec<u8>, Vec<u8>, u64)>),
     /// `(member, score_bits)`.
     ZSet(Vec<(Vec<u8>, u64)>),
+    List(Vec<Vec<u8>>),
+    Set(Vec<Vec<u8>>),
 }
 
 /// A key lifted out of a shard so RENAME can put it back under a new name.
@@ -199,6 +201,8 @@ fn snap_object(o: &Object) -> SnapEntry {
     let kind = match o.kind() {
         ObjKind::Hash => SnapKind::Hash(o.hash_fields()),
         ObjKind::ZSet => SnapKind::ZSet(o.zset_members()),
+        ObjKind::List => SnapKind::List(o.list_elements()),
+        ObjKind::Set => SnapKind::Set(o.set_members()),
     };
     SnapEntry {
         key: o.key().to_vec(),
@@ -1915,6 +1919,8 @@ impl Shard {
         Some(match self.objects[i].kind() {
             ObjKind::Hash => "hash",
             ObjKind::ZSet => "zset",
+            ObjKind::List => "list",
+            ObjKind::Set => "set",
         })
     }
 
@@ -2015,6 +2021,26 @@ impl Shard {
         self.with_kind(hash, key, access, ObjKind::ZSet, f)
     }
 
+    pub fn with_list<T>(
+        &mut self,
+        hash: u64,
+        key: &[u8],
+        access: ObjAccess,
+        f: impl FnOnce(&mut Object) -> T,
+    ) -> Result<Option<T>, TypeMismatch> {
+        self.with_kind(hash, key, access, ObjKind::List, f)
+    }
+
+    pub fn with_set<T>(
+        &mut self,
+        hash: u64,
+        key: &[u8],
+        access: ObjAccess,
+        f: impl FnOnce(&mut Object) -> T,
+    ) -> Result<Option<T>, TypeMismatch> {
+        self.with_kind(hash, key, access, ObjKind::Set, f)
+    }
+
     fn with_kind<T>(
         &mut self,
         hash: u64,
@@ -2065,6 +2091,8 @@ impl Shard {
         let mut obj = match kind {
             ObjKind::Hash => Object::new_hash(key, access.meta),
             ObjKind::ZSet => Object::new_zset(key, access.meta),
+            ObjKind::List => Object::new_list(key, access.meta),
+            ObjKind::Set => Object::new_set(key, access.meta),
         };
         let out = f(&mut obj);
         if !obj.is_empty() {

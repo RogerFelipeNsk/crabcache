@@ -286,6 +286,8 @@ pub fn type_(c: &mut Ctx, args: &Args) {
     let t: &[u8] = match g.value_kind(h, key, c.clock.ms) {
         Some("hash") => b"hash",
         Some("zset") => b"zset",
+        Some("list") => b"list",
+        Some("set") => b"set",
         Some(_) => b"string",
         None => b"none",
     };
@@ -366,7 +368,10 @@ pub fn scan(c: &mut Ctx, args: &Args) {
             }
         } else if eq_ic(a, "TYPE") {
             let name = v.to_ascii_lowercase();
-            if name != b"string" && name != b"hash" && name != b"zset" {
+            if !matches!(
+                name.as_slice(),
+                b"string" | b"hash" | b"zset" | b"list" | b"set"
+            ) {
                 return reply::error(c.out, "ERR unknown type name");
             }
             type_filter = Some(name);
@@ -432,6 +437,8 @@ pub fn scan(c: &mut Ctx, args: &Args) {
                 let name: &[u8] = match g.object_kind(idx) {
                     ObjKind::Hash => b"hash",
                     ObjKind::ZSet => b"zset",
+                    ObjKind::List => b"list",
+                    ObjKind::Set => b"set",
                 };
                 let key = g.object_key(idx);
                 if want(&type_filter, name)
@@ -520,7 +527,7 @@ fn rename_generic(c: &mut Ctx, args: &Args, nx: bool) {
     let (src, dst) = (args.get(1), args.get(2));
     let (hs, hd) = (c.db.hash(src), c.db.hash(dst));
     let (ss, sd) = (c.db.shard_index(hs), c.db.shard_index(hd));
-    let result: Result<bool, &str> = if ss == sd {
+    let result: Result<Option<bool>, &str> = if ss == sd {
         let mut g = c.db.lock(ss);
         rename_same_shard(&mut g, (src, hs), (dst, hd), c.clock, nx)
     } else {
@@ -535,19 +542,26 @@ fn rename_generic(c: &mut Ctx, args: &Args, nx: bool) {
     };
     match result {
         Err(e) => reply::error(c.out, e),
-        Ok(true) => {
+        Ok(Some(is_list)) => {
             c.shared.persist.note(WalOp::Rename {
                 from: src.to_vec(),
                 to: dst.to_vec(),
             });
+            if is_list {
+                c.db.list_waiters.notify(dst, usize::MAX);
+            }
             if nx {
                 reply::int(c.out, 1);
             } else {
                 reply::ok(c.out);
             }
         }
-        Ok(false) => reply::int(c.out, 0),
+        Ok(None) => reply::int(c.out, 0),
     }
+}
+
+fn is_held_list(held: &crate::store::Held) -> bool {
+    matches!(held, crate::store::Held::Obj(o) if o.kind() == ObjKind::List)
 }
 
 fn rename_same_shard(
@@ -556,24 +570,25 @@ fn rename_same_shard(
     (dst, hd): (&[u8], u64),
     clock: Clock,
     nx: bool,
-) -> Result<bool, &'static str> {
+) -> Result<Option<bool>, &'static str> {
     if g.value_kind(hs, src, clock.ms).is_none() {
         return Err("ERR no such key");
     }
     if src == dst {
-        return Ok(!nx);
+        return Ok(if nx { None } else { Some(false) });
     }
     if g.value_kind(hd, dst, clock.ms).is_some() {
         if nx {
-            return Ok(false);
+            return Ok(None);
         }
         let _ = g.take_key(hd, dst, clock.ms);
     }
     let Some(held) = g.take_key(hs, src, clock.ms) else {
         return Err("ERR no such key");
     };
+    let is_list = is_held_list(&held);
     g.put_held(hd, held.with_key(dst), clock.secs);
-    Ok(true)
+    Ok(Some(is_list))
 }
 
 fn rename_across(
@@ -583,21 +598,22 @@ fn rename_across(
     (dst, hd): (&[u8], u64),
     clock: Clock,
     nx: bool,
-) -> Result<bool, &'static str> {
+) -> Result<Option<bool>, &'static str> {
     if gs.value_kind(hs, src, clock.ms).is_none() {
         return Err("ERR no such key");
     }
     if gd.value_kind(hd, dst, clock.ms).is_some() {
         if nx {
-            return Ok(false);
+            return Ok(None);
         }
         let _ = gd.take_key(hd, dst, clock.ms);
     }
     let Some(held) = gs.take_key(hs, src, clock.ms) else {
         return Err("ERR no such key");
     };
+    let is_list = is_held_list(&held);
     gd.put_held(hd, held.with_key(dst), clock.secs);
-    Ok(true)
+    Ok(Some(is_list))
 }
 
 pub fn rename(c: &mut Ctx, args: &Args) {
