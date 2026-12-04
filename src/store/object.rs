@@ -242,6 +242,24 @@ impl Object {
         }
     }
 
+    /// Approximate number of heap-allocated elements owned by this object, used to decide
+    /// whether `UNLINK` offloads destruction to the background `crab-lazyfree` worker.
+    pub fn element_count(&self) -> usize {
+        match &self.body {
+            Body::Hash(h) => h.fields.len().max(h.order.len()),
+            Body::ZSet(z) => z.scores.len(),
+            Body::List(l) => l.items.len(),
+            Body::Set(s) => s.members.len(),
+            Body::Stream(s) => {
+                s.xlen()
+                    + s.groups
+                        .values()
+                        .map(|g| 1 + g.pel.len() + g.consumers.len())
+                        .sum::<usize>()
+            }
+        }
+    }
+
     fn add_mem(&mut self, delta: isize) {
         if delta >= 0 {
             self.mem += delta as usize;

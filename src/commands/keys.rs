@@ -6,13 +6,16 @@ use crate::protocol::{Args, reply};
 use crate::store::{Clock, ObjKind, Shard};
 use crate::util::{eq_ic, glob_match, parse_i64};
 
-pub fn del(c: &mut Ctx, args: &Args) {
+const LAZY_FREE_THRESHOLD: usize = 64;
+
+fn delete_keys(c: &mut Ctx, args: &Args, lazy: bool) {
     let mut n = 0;
     for key in args.iter().skip(1) {
         let (mut g, h) = c.db.lock_key(key);
         if let Some(i) = g.lookup(h, key, c.clock.ms) {
-            g.remove_at(i, h);
+            let entry = g.remove_at(i, h);
             drop(g);
+            drop(entry);
             c.shared.persist.note(WalOp::Del { key: key.to_vec() });
             n += 1;
         } else if g.lookup_spilled(key, c.clock.ms) {
@@ -20,14 +23,33 @@ pub fn del(c: &mut Ctx, args: &Args) {
             drop(g);
             c.shared.persist.note(WalOp::Del { key: key.to_vec() });
             n += 1;
-        } else if g.lookup_object(h, key, c.clock.ms).is_some() {
-            g.discard_object(h, key);
-            drop(g);
-            c.shared.persist.note(WalOp::Del { key: key.to_vec() });
+        } else if let Some(i) = g.lookup_object(h, key, c.clock.ms) {
+            let obj = g.remove_object_at(i, h);
+            if lazy {
+                drop(g);
+                c.shared.persist.note(WalOp::Del { key: key.to_vec() });
+                if obj.element_count() > LAZY_FREE_THRESHOLD {
+                    c.db.lazy_free(obj);
+                } else {
+                    drop(obj);
+                }
+            } else {
+                drop(obj);
+                drop(g);
+                c.shared.persist.note(WalOp::Del { key: key.to_vec() });
+            }
             n += 1;
         }
     }
     reply::int(c.out, n);
+}
+
+pub fn del(c: &mut Ctx, args: &Args) {
+    delete_keys(c, args, false);
+}
+
+pub fn unlink(c: &mut Ctx, args: &Args) {
+    delete_keys(c, args, true);
 }
 
 fn count_existing(c: &mut Ctx, args: &Args, touch: bool) {
