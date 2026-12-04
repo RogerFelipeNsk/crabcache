@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="782" viewBox="0 0 880 782" role="img" aria-labelledby="title desc">
+<title id="title">Head-to-Head Local vs Redis 8.10.2 (11 Workloads)</title>
+<desc id="desc">Comparação de throughput (RPS) em 11 workloads entre CrabCache v0.13.0 e Redis 8.10.2.</desc>
+<style>
+  .surface { fill: #fcfcfb; }
+  .ring { fill: none; stroke: #e2e8f0; stroke-width: 1; }
+  .card { fill: #f8fafc; stroke: #e2e8f0; stroke-width: 1; }
+  .card-accent { fill: #f0fdf4; stroke: #bbf7d0; stroke-width: 1; }
+  .title { fill: #0f172a; font-size: 17px; font-weight: 700; }
+  .subtitle { fill: #475569; font-size: 12px; }
+  .sec-title { fill: #0f172a; font-size: 13.5px; font-weight: 700; }
+  .panel-title { fill: #0f172a; font-size: 12.5px; font-weight: 600; }
+  .panel-sub { fill: #64748b; font-size: 11px; }
+  .label { fill: #334155; font-size: 11.5px; }
+  .label-bold { fill: #0f172a; font-size: 11.5px; font-weight: 600; }
+  .tick { fill: #64748b; font-size: 10px; font-variant-numeric: tabular-nums; }
+  .value { fill: #0f172a; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .delta-good { fill: #047857; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .delta-warn { fill: #b45309; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .delta-muted { fill: #64748b; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .axis { stroke: #cbd5e1; stroke-width: 1; }
+  .grid { stroke: #e2e8f0; stroke-width: 1; stroke-dasharray: 2,3; }
+  .s-redis { fill: #2563eb; }
+  .s-crab { fill: #ea580c; }
+  .s-lz4 { fill: #0891b2; }
+  .s-auto { fill: #059669; }
+  .note { fill: #64748b; font-size: 10.5px; }
+  @media (prefers-color-scheme: dark) {
+    .surface { fill: #16181d; }
+    .ring { stroke: #2b313c; }
+    .card { fill: #1e222a; stroke: #2b313c; }
+    .card-accent { fill: #0b291e; stroke: #14532d; }
+    .title, .sec-title, .panel-title, .label-bold, .value { fill: #f8fafc; }
+    .subtitle, .label { fill: #cbd5e1; }
+    .panel-sub, .tick, .delta-muted, .note { fill: #94a3b8; }
+    .delta-good { fill: #34d399; }
+    .delta-warn { fill: #fbbf24; }
+    .axis { stroke: #334155; }
+    .grid { stroke: #262b34; }
+    .s-redis { fill: #3b82f6; }
+    .s-crab { fill: #f97316; }
+    .s-lz4 { fill: #06b6d4; }
+    .s-auto { fill: #10b981; }
+  }
+  text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+</style>
+<rect class="surface" x="0.5" y="0.5" width="879" height="781" rx="12"/>
+<rect class="ring" x="0.5" y="0.5" width="879" height="781" rx="12"/>
+<text class="title" x="24" y="32">Head-to-Head Local vs Redis 8.10.2 — Todos os 11 Workloads (v0.13.0)</text>
+<text class="subtitle" x="24" y="52">Apple Silicon (Darwin arm64) · 50 conexões · 50k chaves · mediana de 3–5 rodadas alternadas · maior é melhor</text>
+<rect class="s-crab" x="24.0" y="68.0" width="11" height="11" rx="2.5"/>
+<text class="label" x="40.0" y="78.0">CrabCache v0.13.0</text>
+<rect class="s-redis" x="170.5" y="68.0" width="11" height="11" rx="2.5"/>
+<text class="label" x="186.5" y="78.0">Redis 8.10.2</text>
+<rect class="card" x="24" y="104" width="832" height="200" rx="8"/>
+<text class="sec-title" x="38" y="126">Pipeline P=64 · Throughput Máximo (50 conexões, 50k chaves)</text>
+<line class="axis" x1="224.0" y1="142" x2="224.0" y2="274"/>
+<text class="tick" x="224.0" y="288" text-anchor="middle">0</text>
+<line class="grid" x1="328.9" y1="142" x2="328.9" y2="274"/>
+<text class="tick" x="328.9" y="288" text-anchor="middle">1M</text>
+<line class="grid" x1="433.8" y1="142" x2="433.8" y2="274"/>
+<text class="tick" x="433.8" y="288" text-anchor="middle">2M</text>
+<line class="grid" x1="538.7" y1="142" x2="538.7" y2="274"/>
+<text class="tick" x="538.7" y="288" text-anchor="middle">3M</text>
+<line class="grid" x1="643.7" y1="142" x2="643.7" y2="274"/>
+<text class="tick" x="643.7" y="288" text-anchor="middle">4M</text>
+<text class="label-bold" x="212" y="161" text-anchor="end">GET_P64</text>
+<path class="s-crab" d="M224.0,149.0 H650.5 Q654.0,149.0 654.0,152.5 V158.5 Q654.0,162.0 650.5,162.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,165.0 H443.7 Q447.2,165.0 447.2,168.5 V174.5 Q447.2,178.0 443.7,178.0 H224.0 Z"/>
+<text class="value" x="662.0" y="159.5">4.098.623 req/s<tspan class="delta-good" dx="8">1,93×</tspan></text>
+<text class="delta-muted" x="455.2" y="175.5">2.127.796 req/s</text>
+<text class="label-bold" x="212" y="205" text-anchor="end">SET_P64</text>
+<path class="s-crab" d="M224.0,193.0 H575.0 Q578.5,193.0 578.5,196.5 V202.5 Q578.5,206.0 575.0,206.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,209.0 H398.3 Q401.8,209.0 401.8,212.5 V218.5 Q401.8,222.0 398.3,222.0 H224.0 Z"/>
+<text class="value" x="586.5" y="203.5">3.378.594 req/s<tspan class="delta-good" dx="8">1,99×</tspan></text>
+<text class="delta-muted" x="409.8" y="219.5">1.695.024 req/s</text>
+<text class="label-bold" x="212" y="249" text-anchor="end">LUA_EVALSHA_P64</text>
+<text class="panel-sub" x="212" y="263" text-anchor="end">v0.13.0</text>
+<path class="s-crab" d="M224.0,237.0 H311.3 Q314.8,237.0 314.8,240.5 V246.5 Q314.8,250.0 311.3,250.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,253.0 H270.0 Q273.5,253.0 273.5,256.5 V262.5 Q273.5,266.0 270.0,266.0 H224.0 Z"/>
+<text class="value" x="322.8" y="247.5">865.801 req/s<tspan class="delta-good" dx="8">1,84×</tspan></text>
+<text class="delta-muted" x="281.5" y="263.5">471.698 req/s</text>
+<rect class="card" x="24" y="320" width="832" height="420" rx="8"/>
+<text class="sec-title" x="38" y="342">Pipeline P=16 · Comandos Nativos &amp; Lua 5.1 (50 conexões)</text>
+<line class="axis" x1="224.0" y1="358" x2="224.0" y2="710"/>
+<text class="tick" x="224.0" y="724" text-anchor="middle">0</text>
+<line class="grid" x1="331.5" y1="358" x2="331.5" y2="710"/>
+<text class="tick" x="331.5" y="724" text-anchor="middle">350k</text>
+<line class="grid" x1="439.0" y1="358" x2="439.0" y2="710"/>
+<text class="tick" x="439.0" y="724" text-anchor="middle">700k</text>
+<line class="grid" x1="546.5" y1="358" x2="546.5" y2="710"/>
+<text class="tick" x="546.5" y="724" text-anchor="middle">1,05M</text>
+<line class="grid" x1="654.0" y1="358" x2="654.0" y2="710"/>
+<text class="tick" x="654.0" y="724" text-anchor="middle">1,40M</text>
+<text class="label-bold" x="212" y="377" text-anchor="end">HSET_P16</text>
+<path class="s-crab" d="M224.0,365.0 H643.2 Q646.7,365.0 646.7,368.5 V374.5 Q646.7,378.0 643.2,378.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,381.0 H526.6 Q530.1,381.0 530.1,384.5 V390.5 Q530.1,394.0 526.6,394.0 H224.0 Z"/>
+<text class="value" x="654.7" y="375.5">1.376.147 req/s<tspan class="delta-good" dx="8">1,38×</tspan></text>
+<text class="delta-muted" x="538.1" y="391.5">996.678 req/s</text>
+<text class="label-bold" x="212" y="421" text-anchor="end">SET_P16</text>
+<path class="s-crab" d="M224.0,409.0 H609.3 Q612.8,409.0 612.8,412.5 V418.5 Q612.8,422.0 609.3,422.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,425.0 H539.3 Q542.8,425.0 542.8,428.5 V434.5 Q542.8,438.0 539.3,438.0 H224.0 Z"/>
+<text class="value" x="620.8" y="419.5">1.265.823 req/s<tspan class="delta-good" dx="8">1,22×</tspan></text>
+<text class="delta-muted" x="550.8" y="435.5">1.038.062 req/s</text>
+<text class="label-bold" x="212" y="465" text-anchor="end">LPUSH_P16</text>
+<path class="s-crab" d="M224.0,453.0 H609.3 Q612.8,453.0 612.8,456.5 V462.5 Q612.8,466.0 609.3,466.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,469.0 H558.0 Q561.5,469.0 561.5,472.5 V478.5 Q561.5,482.0 558.0,482.0 H224.0 Z"/>
+<text class="value" x="620.8" y="463.5">1.265.823 req/s<tspan class="delta-good" dx="8">1,15×</tspan></text>
+<text class="delta-muted" x="569.5" y="479.5">1.098.901 req/s</text>
+<text class="label-bold" x="212" y="509" text-anchor="end">SADD_P16</text>
+<path class="s-crab" d="M224.0,497.0 H601.3 Q604.8,497.0 604.8,500.5 V506.5 Q604.8,510.0 601.3,510.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,513.0 H558.0 Q561.5,513.0 561.5,516.5 V522.5 Q561.5,526.0 558.0,526.0 H224.0 Z"/>
+<text class="value" x="612.8" y="507.5">1.239.669 req/s<tspan class="delta-good" dx="8">1,13×</tspan></text>
+<text class="delta-muted" x="569.5" y="523.5">1.098.901 req/s</text>
+<text class="label-bold" x="212" y="553" text-anchor="end">LPOP_P16</text>
+<path class="s-crab" d="M224.0,541.0 H598.1 Q601.6,541.0 601.6,544.5 V550.5 Q601.6,554.0 598.1,554.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,557.0 H512.1 Q515.6,557.0 515.6,560.5 V566.5 Q515.6,570.0 512.1,570.0 H224.0 Z"/>
+<text class="value" x="609.6" y="551.5">1.229.508 req/s<tspan class="delta-good" dx="8">1,30×</tspan></text>
+<text class="delta-muted" x="523.6" y="567.5">949.367 req/s</text>
+<text class="label-bold" x="212" y="597" text-anchor="end">GET_P16</text>
+<path class="s-crab" d="M224.0,585.0 H584.7 Q588.2,585.0 588.2,588.5 V594.5 Q588.2,598.0 584.7,598.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,601.0 H609.3 Q612.8,601.0 612.8,604.5 V610.5 Q612.8,614.0 609.3,614.0 H224.0 Z"/>
+<text class="value" x="596.2" y="595.5">1.185.771 req/s<tspan class="delta-warn" dx="8">0,94×</tspan></text>
+<text class="delta-muted" x="620.8" y="611.5">1.265.823 req/s</text>
+<text class="label-bold" x="212" y="641" text-anchor="end">LUA_EVALSHA_P16</text>
+<text class="panel-sub" x="212" y="655" text-anchor="end">v0.13.0</text>
+<path class="s-crab" d="M224.0,629.0 H434.5 Q438.0,629.0 438.0,632.5 V638.5 Q438.0,642.0 434.5,642.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,645.0 H332.6 Q336.1,645.0 336.1,648.5 V654.5 Q336.1,658.0 332.6,658.0 H224.0 Z"/>
+<text class="value" x="446.0" y="639.5">696.864 req/s<tspan class="delta-good" dx="8">1,91×</tspan></text>
+<text class="delta-muted" x="344.1" y="655.5">364.964 req/s</text>
+<text class="label-bold" x="212" y="685" text-anchor="end">LUA_EVALSHA_HOTKEY_P16</text>
+<text class="panel-sub" x="212" y="699" text-anchor="end">mesma chave</text>
+<path class="s-crab" d="M224.0,673.0 H340.0 Q343.5,673.0 343.5,676.5 V682.5 Q343.5,686.0 340.0,686.0 H224.0 Z"/>
+<path class="s-redis" d="M224.0,689.0 H350.4 Q353.9,689.0 353.9,692.5 V698.5 Q353.9,702.0 350.4,702.0 H224.0 Z"/>
+<text class="value" x="351.5" y="683.5">389.105 req/s<tspan class="delta-warn" dx="8">0,92×</tspan></text>
+<text class="delta-muted" x="361.9" y="699.5">422.833 req/s</text>
+<text class="note" x="24" y="766">Fontes: 2026-12-03-full-parity/benchmark-vs-redis.json e 2026-12-03-lua-pool/benchmark-lua-vs-redis.json.</text>
+</svg>

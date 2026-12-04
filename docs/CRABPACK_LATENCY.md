@@ -159,7 +159,16 @@ dos binários identificados, não garantia de qualquer commit posterior ou da la
 
 ---
 
-## Resumo histórico de leituras (`v0.3.0` — 11/10/2026)
+## Resumo histórico de memória e leituras (`v0.3.0` — 09/10 e 11/10/2026)
+
+<!-- crabpack-memory-summary:start -->
+**Novidade na v0.3.0 — CrabPack:** compressão opcional de valores semelhantes, como sessões e
+respostas de API. Na auditoria de 09/10/2026, com **300 mil chaves por conjunto**, a economia mediana
+de RAM incremental foi de **55–63% em relação ao Redis**, nos JSONs sintéticos medidos.
+Esse ganho depende do volume e dos dados: bases pequenas podem consumir mais RAM após o treino,
+e descomprimir custa CPU. Veja [CPU, latência e memória](#cpu-latência-e-memória-do-crabpack).
+A opção vem desligada; ative por flag, variável de ambiente ou `CONFIG SET`; veja [como usar](#ativando-o-crabpack).
+<!-- crabpack-memory-summary:end -->
 
 <!-- crabpack-read-summary:start -->
 ### CPU, latência e memória do CrabPack

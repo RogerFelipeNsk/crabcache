@@ -67,6 +67,8 @@ Todos os números abaixo têm metodologia, saídas brutas e hashes SHA-256 versi
 
 Ambiente reproduzível em `us-east-1` ([benchmarks/aws_experiment/](benchmarks/aws_experiment/), [relatório completo](docs/experimento-aws.md)): LoadGen `c7g.2xlarge`, Caches `c7g.xlarge` (4 vCPU, 8 GiB), PostgreSQL 16 `m7g.xlarge`, dataset determinístico de **100.000 usuários (`300.000` chaves, `494,7 MiB` JSON bruto)**, 3 repetições em ordem alternada (mediana):
 
+<p align="center"><img src="docs/img-v013/aws-highlights.svg" alt="Destaques auditáveis do experimento real na AWS Graviton3 ARM64 (E1–E7): CrabCache vs Redis 8." width="880"></p>
+
 | Experimento | Cenário | CrabCache | Redis 8 | Destaque |
 |---|---|---:|---:|---|
 | **E1** | Cache Quente (500w seq, 4 vCPU) | **173.084 req/s** (`519k ops/s`, P99 `6,58 ms`) | 59.668 req/s (`179k ops/s`, P99 `15,12 ms`) | **2,90×** throughput |
@@ -87,6 +89,8 @@ Ambiente reproduzível em `us-east-1` ([benchmarks/aws_experiment/](benchmarks/a
 ### 2. Head-to-Head Local vs Redis 8.10.2 (`v0.12.0` + `v0.13.0` Lua Pool)
 
 Apple Silicon (`Darwin arm64`), 50 conexões, 50k chaves, repetições alternadas (3 rodadas nos comandos nativos em [2026-12-03-full-parity/REPORT.md](docs/validation/2026-12-03-full-parity/REPORT.md); 5 rodadas em Lua em [2026-12-03-lua-pool/REPORT.md](docs/validation/2026-12-03-lua-pool/REPORT.md)):
+
+<p align="center"><img src="docs/img-v013/head-to-head-ops.svg" alt="Benchmark local head-to-head em 11 workloads (CrabCache v0.13.0 vs Redis 8.10.2)." width="880"></p>
 
 | Workload | CrabCache (Mediana RPS) | CrabCache `p50 / p99` | Redis 8.10.2 (Mediana RPS) | Redis `p50 / p99` | Ratio |
 |---|---:|---:|---:|---:|---:|
@@ -123,30 +127,21 @@ Todas as evidências abaixo acompanham `sha256sums.txt` verificáveis via `shasu
 
 ## CrabPack: Compressão que Aprende com os Seus Dados
 
-<!-- crabpack-memory-summary:start -->
-**Novidade na v0.3.0 — CrabPack:** compressão opcional de valores semelhantes, como sessões e
-respostas de API. Na auditoria de 09/10/2026, com **300 mil chaves por conjunto**, a economia mediana
-de RAM incremental foi de **55–63% em relação ao Redis**, nos JSONs sintéticos medidos.
-Esse ganho depende do volume e dos dados: bases pequenas podem consumir mais RAM após o treino,
-e descomprimir custa CPU. Veja [CPU, latência e memória](#cpu-latência-e-memória-do-crabpack).
-A opção vem desligada; ative por flag, variável de ambiente ou `CONFIG SET`; veja [como usar](#ativando-o-crabpack).
-<!-- crabpack-memory-summary:end -->
+O **CrabPack v2** (`v0.13.0`) comprime automaticamente valores ociosos semelhantes — como sessões, perfis e respostas de API — agrupando chaves por prefixo e escolhendo de forma adaptativa entre **Zstd com dicionário compartilhado**, **LZ4** ou **Plain**, sempre com **verificação de economia líquida** (nunca infla bases pequenas) e retreinamento automático em *schema drift*:
 
-Valores de cache costumam ser pequenos (centenas de bytes) e parecidos entre si: mesmos campos, mesmos
-formatos, mesmos enums. O CrabPack usa essa estrutura **em comum** para comprimir valores
-individualmente com um dicionário compartilhado:
-
-1. Agrupa as chaves pelo prefixo (`user:`, `session:`, `product:`…) e coleta amostras em background.
-2. Treina um dicionário zstd por prefixo e só o mantém se atingir ganho líquido real (incluindo as estruturas preparadas do dicionário). No modo `auto` (v0.5.0+), escolhe dinamicamente entre **Zstd com dicionário**, **LZ4** ou **Plain**, com retreinamento automático em *schema drift*.
+1. Agrupa as chaves pelo prefixo (`user:`, `session:`, `product:`…) e coleta amostras em background sem bloquear leituras.
+2. Treina um dicionário zstd por prefixo e só o mantém se o ganho líquido real pagar o cabeçalho `PACKED_BYTES` (8 B) e as estruturas preparadas do dicionário. No modo `auto` (padrão quando ativado), roteia dinamicamente entre **Zstd com dicionário**, **LZ4** ou **Plain**, com *cost-benefit skip* para valores sem ganho.
 3. Comprime valores ociosos (`--compression-min-idle`, 60 s por padrão). Chaves quentes continuam sem compressão e escritas sempre gravam sem compressão.
-4. Descomprime de forma transparente: o `GET` devolve exatamente os bytes originais, sem mudar o cliente.
+4. Descomprime de forma transparente: o `GET` devolve exatamente os bytes originais, sem mudar o cliente. A opção vem desligada por padrão; veja [como ativar](#ativando-o-crabpack).
 
-<p align="center"><img src="docs/img/bench-crabpack.svg" alt="Memória incremental por chave com JSON sintético de sessões, produtos e API; mediana de três rodadas, após comprimir 100% das chaves." width="720"></p>
+<p align="center"><img src="docs/img-v013/crabpack-memory-v013.svg" alt="Consumo de memória (used_memory em MiB) do CrabPack v2 (v0.13.0) vs CrabCache Plain e Redis 8.10.2 nos 4 datasets de 100k chaves e na base pequena de 10k chaves." width="880"></p>
 
 <a id="cpu-latência-e-memória-do-crabpack"></a>
 ### CPU, latência e memória do CrabPack (v0.13.0)
 
 Campanha auditável de **03/12/2026** na `v0.13.0` (`--threads 1`, loopback TCP, **100.000 chaves por conjunto**, 3 repetições alternadas de 4 s, 100% conferido **byte a byte** com `0` mismatches/misses contra `Redis 8.10.2` no Apple M1 Pro/macOS):
+
+<p align="center"><img src="docs/img-v013/crabpack-throughput-cpu-v013.svg" alt="Throughput (48×P16 GET/s) e custo de CPU por GET (µs) entre CrabCache Plain, CrabPack LZ4, CrabPack Auto e Redis 8.10.2 nos 4 datasets de 100k chaves." width="880"></p>
 
 | Objeto JSON | Valor médio | GET 1-conn média (µs) `plain / auto / lz4 / Redis` | `48×P16` (GET/s) `plain / auto / lz4 / Redis` | CPU (µs/GET) `plain / auto / lz4 / Redis` | `used_memory` (MiB) `plain / auto / lz4 / Redis` |
 |---|---:|---:|---:|---:|---:|
@@ -316,6 +311,7 @@ python3 scripts/bench-lua.py --repeats 5
 
 # Verificar consistência dos relatórios e gráficos publicados (executado no CI)
 python3 scripts/report-read-analysis.py --check
+python3 scripts/gen-charts-v013.py --check
 ```
 
 O CI executa `fmt`, `clippy -D warnings`, build na MSRV (Rust 1.99), testes completos em Linux e macOS (com `CRABCACHE_REQUIRE_REDIS=1` e `100` seeds diferenciais), `cargo audit`, validação de documentos/gráficos e smoke test da imagem Docker. Instruções de soak de longa duração (1h–12h em Linux/AWS) estão em [docs/HARDENING.md](docs/HARDENING.md).
