@@ -1,0 +1,4874 @@
+{
+  "metadata": {
+    "date": "2026-12-03",
+    "timestamp_utc": "2026-12-04T02:44:18Z",
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "cpu_count": 10,
+    "git_branch": "test/prod-pains-benchmarks",
+    "git_commit": "b701f073a3340ef1ba5658bf11c917a6e69db707",
+    "binary_relpath": "~/Projects/RogerFelipe/CrabCache/crabcache-prod-pains/target/release/crabcache",
+    "binary_size_bytes": 5628872,
+    "binary_sha256": "580dfac66537fcee535c8cba33bd751abe8e8aa759886a5dcfec1292dda60746",
+    "crabcache_version": "crabcache 0.13.0",
+    "redis_version": "Redis server v=8.10.2 sha=00000000:1 malloc=libc bits=64 build=764b3e45065a66fb",
+    "redis_benchmark_version": "redis-benchmark 8.10.2",
+    "memtier_version": "memtier_benchmark v=2.5.1 sha=00000000:0 bits=64 libevent=2.1.13-stable openssl=OpenSSL 3.6.3 9 Jun 2026 prometheus=yes",
+    "cpu_model": "Apple M1 Pro"
+  },
+  "scenarios": {
+    "T03": {
+      "scenario": "T03",
+      "repeats": 3,
+      "summary": {
+        "crabcache_spread": {
+          "cmd": [
+            "target/release/crabcache",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51076",
+            "--threads",
+            "4",
+            "--io-conns-per-thread",
+            "1"
+          ],
+          "lua_p50_ms": {
+            "median": 50.4097,
+            "min": 50.2431,
+            "max": 61.3862,
+            "samples": [
+              50.2431,
+              50.4097,
+              61.3862
+            ]
+          },
+          "get_B_p50_ms": {
+            "median": 0.1786,
+            "min": 0.1745,
+            "max": 0.246,
+            "samples": [
+              0.1786,
+              0.1745,
+              0.246
+            ]
+          },
+          "get_B_p99_ms": {
+            "median": 0.2792,
+            "min": 0.2306,
+            "max": 2.3689,
+            "samples": [
+              0.2792,
+              0.2306,
+              2.3689
+            ]
+          },
+          "get_B_max_ms": {
+            "median": 4.4409,
+            "min": 0.3535,
+            "max": 9.7275,
+            "samples": [
+              4.4409,
+              0.3535,
+              9.7275
+            ]
+          },
+          "get_A_p50_ms": {
+            "median": 0.1277,
+            "min": 0.0937,
+            "max": 0.1603,
+            "samples": [
+              0.1277,
+              0.1603,
+              0.0937
+            ]
+          },
+          "get_A_p99_ms": {
+            "median": 0.1899,
+            "min": 0.182,
+            "max": 0.9279,
+            "samples": [
+              0.1899,
+              0.182,
+              0.9279
+            ]
+          },
+          "get_A_max_ms": {
+            "median": 0.4584,
+            "min": 0.2113,
+            "max": 3.1914,
+            "samples": [
+              0.4584,
+              0.2113,
+              3.1914
+            ]
+          },
+          "evalsha_B_p50_ms": {
+            "median": 0.2121,
+            "min": 0.1911,
+            "max": 0.3066,
+            "samples": [
+              0.1911,
+              0.2121,
+              0.3066
+            ]
+          },
+          "evalsha_B_p99_ms": {
+            "median": 3.9853,
+            "min": 0.3132,
+            "max": 4.5539,
+            "samples": [
+              0.3132,
+              4.5539,
+              3.9853
+            ]
+          },
+          "evalsha_A_p50_ms": {
+            "median": 48.7292,
+            "min": 47.4298,
+            "max": 54.6505,
+            "samples": [
+              47.4298,
+              48.7292,
+              54.6505
+            ]
+          },
+          "evalsha_A_p99_ms": {
+            "median": 91.1828,
+            "min": 48.2106,
+            "max": 113.0182,
+            "samples": [
+              48.2106,
+              91.1828,
+              113.0182
+            ]
+          }
+        },
+        "crabcache_default": {
+          "cmd": [
+            "target/release/crabcache",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51084"
+          ],
+          "lua_p50_ms": {
+            "median": 50.5641,
+            "min": 49.7627,
+            "max": 63.8859,
+            "samples": [
+              49.7627,
+              50.5641,
+              63.8859
+            ]
+          },
+          "get_B_p50_ms": {
+            "median": 50.6345,
+            "min": 49.5468,
+            "max": 61.4161,
+            "samples": [
+              49.5468,
+              50.6345,
+              61.4161
+            ]
+          },
+          "get_B_p99_ms": {
+            "median": 53.16,
+            "min": 50.3849,
+            "max": 91.8074,
+            "samples": [
+              50.3849,
+              53.16,
+              91.8074
+            ]
+          },
+          "get_B_max_ms": {
+            "median": 53.6349,
+            "min": 50.4999,
+            "max": 92.2809,
+            "samples": [
+              50.4999,
+              53.6349,
+              92.2809
+            ]
+          },
+          "get_A_p50_ms": {
+            "median": 50.5067,
+            "min": 49.7032,
+            "max": 60.9037,
+            "samples": [
+              49.7032,
+              50.5067,
+              60.9037
+            ]
+          },
+          "get_A_p99_ms": {
+            "median": 52.1584,
+            "min": 50.1366,
+            "max": 94.8262,
+            "samples": [
+              50.1366,
+              52.1584,
+              94.8262
+            ]
+          },
+          "get_A_max_ms": {
+            "median": 52.3215,
+            "min": 50.1802,
+            "max": 101.649,
+            "samples": [
+              50.1802,
+              52.3215,
+              101.649
+            ]
+          },
+          "evalsha_B_p50_ms": {
+            "median": 50.8104,
+            "min": 49.3416,
+            "max": 63.17,
+            "samples": [
+              49.3416,
+              50.8104,
+              63.17
+            ]
+          },
+          "evalsha_B_p99_ms": {
+            "median": 51.1806,
+            "min": 49.9841,
+            "max": 95.3257,
+            "samples": [
+              49.9841,
+              51.1806,
+              95.3257
+            ]
+          },
+          "evalsha_A_p50_ms": {
+            "median": 50.6746,
+            "min": 49.7244,
+            "max": 67.8928,
+            "samples": [
+              49.7244,
+              50.6746,
+              67.8928
+            ]
+          },
+          "evalsha_A_p99_ms": {
+            "median": 51.389,
+            "min": 50.2144,
+            "max": 86.1191,
+            "samples": [
+              50.2144,
+              51.389,
+              86.1191
+            ]
+          }
+        },
+        "redis": {
+          "cmd": [
+            "redis-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51093",
+            "--save",
+            "",
+            "--appendonly",
+            "no"
+          ],
+          "lua_p50_ms": {
+            "median": 50.2142,
+            "min": 49.9497,
+            "max": 61.5621,
+            "samples": [
+              49.9497,
+              50.2142,
+              61.5621
+            ]
+          },
+          "get_B_p50_ms": {
+            "median": 50.007,
+            "min": 49.6888,
+            "max": 60.9912,
+            "samples": [
+              49.6888,
+              50.007,
+              60.9912
+            ]
+          },
+          "get_B_p99_ms": {
+            "median": 51.3262,
+            "min": 50.6131,
+            "max": 109.3818,
+            "samples": [
+              51.3262,
+              50.6131,
+              109.3818
+            ]
+          },
+          "get_B_max_ms": {
+            "median": 52.7855,
+            "min": 50.6462,
+            "max": 125.0666,
+            "samples": [
+              52.7855,
+              50.6462,
+              125.0666
+            ]
+          },
+          "get_A_p50_ms": {
+            "median": 50.0135,
+            "min": 49.8357,
+            "max": 61.9839,
+            "samples": [
+              49.8357,
+              50.0135,
+              61.9839
+            ]
+          },
+          "get_A_p99_ms": {
+            "median": 51.3283,
+            "min": 50.295,
+            "max": 123.1726,
+            "samples": [
+              50.295,
+              51.3283,
+              123.1726
+            ]
+          },
+          "get_A_max_ms": {
+            "median": 51.4773,
+            "min": 50.4867,
+            "max": 141.2866,
+            "samples": [
+              50.4867,
+              51.4773,
+              141.2866
+            ]
+          },
+          "evalsha_B_p50_ms": {
+            "median": 49.3848,
+            "min": 48.1779,
+            "max": 59.409,
+            "samples": [
+              49.3848,
+              48.1779,
+              59.409
+            ]
+          },
+          "evalsha_B_p99_ms": {
+            "median": 50.1001,
+            "min": 48.9585,
+            "max": 95.8265,
+            "samples": [
+              50.1001,
+              48.9585,
+              95.8265
+            ]
+          },
+          "evalsha_A_p50_ms": {
+            "median": 49.7401,
+            "min": 48.3455,
+            "max": 60.9793,
+            "samples": [
+              49.7401,
+              48.3455,
+              60.9793
+            ]
+          },
+          "evalsha_A_p99_ms": {
+            "median": 50.0655,
+            "min": 49.2641,
+            "max": 104.3263,
+            "samples": [
+              50.0655,
+              49.2641,
+              104.3263
+            ]
+          }
+        }
+      },
+      "runs": {
+        "crabcache_spread": [
+          {
+            "arm": "crabcache_spread",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51076",
+              "--threads",
+              "4",
+              "--io-conns-per-thread",
+              "1"
+            ],
+            "lua_iters": 4346829,
+            "lua_calibrated_ms": 50.67,
+            "lua_calls": 92,
+            "lua_actual_ms": {
+              "count": 92,
+              "p50_ms": 50.2431,
+              "p95_ms": 50.7717,
+              "p99_ms": 53.5119,
+              "max_ms": 55.5956,
+              "mean_ms": 50.2392
+            },
+            "get_key_B": {
+              "count": 1611,
+              "p50_ms": 0.1786,
+              "p95_ms": 0.2335,
+              "p99_ms": 0.2792,
+              "max_ms": 4.4409,
+              "mean_ms": 0.1848
+            },
+            "get_key_A": {
+              "count": 1611,
+              "p50_ms": 0.1277,
+              "p95_ms": 0.1709,
+              "p99_ms": 0.1899,
+              "max_ms": 0.4584,
+              "mean_ms": 0.1339
+            },
+            "evalsha_key_B": {
+              "count": 51,
+              "p50_ms": 0.1911,
+              "p95_ms": 0.2639,
+              "p99_ms": 0.3132,
+              "max_ms": 0.3566,
+              "mean_ms": 0.2004
+            },
+            "evalsha_key_A": {
+              "count": 51,
+              "p50_ms": 47.4298,
+              "p95_ms": 48.0424,
+              "p99_ms": 48.2106,
+              "max_ms": 48.2684,
+              "mean_ms": 46.8506
+            },
+            "repeat": 1
+          },
+          {
+            "arm": "crabcache_spread",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51134",
+              "--threads",
+              "4",
+              "--io-conns-per-thread",
+              "1"
+            ],
+            "lua_iters": 4543586,
+            "lua_calibrated_ms": 50.32,
+            "lua_calls": 91,
+            "lua_actual_ms": {
+              "count": 91,
+              "p50_ms": 50.4097,
+              "p95_ms": 51.059,
+              "p99_ms": 51.4747,
+              "max_ms": 52.5539,
+              "mean_ms": 50.5042
+            },
+            "get_key_B": {
+              "count": 1609,
+              "p50_ms": 0.1745,
+              "p95_ms": 0.2,
+              "p99_ms": 0.2306,
+              "max_ms": 0.3535,
+              "mean_ms": 0.1707
+            },
+            "get_key_A": {
+              "count": 1609,
+              "p50_ms": 0.1603,
+              "p95_ms": 0.1708,
+              "p99_ms": 0.182,
+              "max_ms": 0.2113,
+              "mean_ms": 0.1546
+            },
+            "evalsha_key_B": {
+              "count": 45,
+              "p50_ms": 0.2121,
+              "p95_ms": 0.6012,
+              "p99_ms": 4.5539,
+              "max_ms": 4.5595,
+              "mean_ms": 0.4293
+            },
+            "evalsha_key_A": {
+              "count": 45,
+              "p50_ms": 48.7292,
+              "p95_ms": 81.3331,
+              "p99_ms": 91.1828,
+              "max_ms": 97.1197,
+              "mean_ms": 53.627
+            },
+            "repeat": 2
+          },
+          {
+            "arm": "crabcache_spread",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51143",
+              "--threads",
+              "4",
+              "--io-conns-per-thread",
+              "1"
+            ],
+            "lua_iters": 3789976,
+            "lua_calibrated_ms": 50.23,
+            "lua_calls": 74,
+            "lua_actual_ms": {
+              "count": 74,
+              "p50_ms": 61.3862,
+              "p95_ms": 85.7396,
+              "p99_ms": 94.4411,
+              "max_ms": 104.709,
+              "mean_ms": 62.1273
+            },
+            "get_key_B": {
+              "count": 1465,
+              "p50_ms": 0.246,
+              "p95_ms": 0.5834,
+              "p99_ms": 2.3689,
+              "max_ms": 9.7275,
+              "mean_ms": 0.329
+            },
+            "get_key_A": {
+              "count": 1465,
+              "p50_ms": 0.0937,
+              "p95_ms": 0.2212,
+              "p99_ms": 0.9279,
+              "max_ms": 3.1914,
+              "mean_ms": 0.1326
+            },
+            "evalsha_key_B": {
+              "count": 51,
+              "p50_ms": 0.3066,
+              "p95_ms": 1.9611,
+              "p99_ms": 3.9853,
+              "max_ms": 4.0195,
+              "mean_ms": 0.5468
+            },
+            "evalsha_key_A": {
+              "count": 51,
+              "p50_ms": 54.6505,
+              "p95_ms": 88.5844,
+              "p99_ms": 113.0182,
+              "max_ms": 128.0066,
+              "mean_ms": 45.7953
+            },
+            "repeat": 3
+          }
+        ],
+        "crabcache_default": [
+          {
+            "arm": "crabcache_default",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51084"
+            ],
+            "lua_iters": 4293979,
+            "lua_calibrated_ms": 49.71,
+            "lua_calls": 95,
+            "lua_actual_ms": {
+              "count": 95,
+              "p50_ms": 49.7627,
+              "p95_ms": 50.1466,
+              "p99_ms": 50.3003,
+              "max_ms": 50.5062,
+              "mean_ms": 49.6437
+            },
+            "get_key_B": {
+              "count": 53,
+              "p50_ms": 49.5468,
+              "p95_ms": 50.1006,
+              "p99_ms": 50.3849,
+              "max_ms": 50.4999,
+              "mean_ms": 42.3718
+            },
+            "get_key_A": {
+              "count": 53,
+              "p50_ms": 49.7032,
+              "p95_ms": 50.0844,
+              "p99_ms": 50.1366,
+              "max_ms": 50.1802,
+              "mean_ms": 44.0698
+            },
+            "evalsha_key_B": {
+              "count": 28,
+              "p50_ms": 49.3416,
+              "p95_ms": 49.9028,
+              "p99_ms": 49.9841,
+              "max_ms": 49.9952,
+              "mean_ms": 42.6102
+            },
+            "evalsha_key_A": {
+              "count": 28,
+              "p50_ms": 49.7244,
+              "p95_ms": 50.1521,
+              "p99_ms": 50.2144,
+              "max_ms": 50.22,
+              "mean_ms": 47.9037
+            },
+            "repeat": 1
+          },
+          {
+            "arm": "crabcache_default",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51108"
+            ],
+            "lua_iters": 4510234,
+            "lua_calibrated_ms": 51.12,
+            "lua_calls": 92,
+            "lua_actual_ms": {
+              "count": 92,
+              "p50_ms": 50.5641,
+              "p95_ms": 51.913,
+              "p99_ms": 52.6671,
+              "max_ms": 53.6405,
+              "mean_ms": 50.7339
+            },
+            "get_key_B": {
+              "count": 46,
+              "p50_ms": 50.6345,
+              "p95_ms": 51.9239,
+              "p99_ms": 53.16,
+              "max_ms": 53.6349,
+              "mean_ms": 48.9298
+            },
+            "get_key_A": {
+              "count": 46,
+              "p50_ms": 50.5067,
+              "p95_ms": 51.8282,
+              "p99_ms": 52.1584,
+              "max_ms": 52.3215,
+              "mean_ms": 49.586
+            },
+            "evalsha_key_B": {
+              "count": 26,
+              "p50_ms": 50.8104,
+              "p95_ms": 51.1563,
+              "p99_ms": 51.1806,
+              "max_ms": 51.1876,
+              "mean_ms": 47.5436
+            },
+            "evalsha_key_A": {
+              "count": 26,
+              "p50_ms": 50.6746,
+              "p95_ms": 51.1674,
+              "p99_ms": 51.389,
+              "max_ms": 51.4623,
+              "mean_ms": 48.6704
+            },
+            "repeat": 2
+          },
+          {
+            "arm": "crabcache_default",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51151"
+            ],
+            "lua_iters": 3708702,
+            "lua_calibrated_ms": 52.94,
+            "lua_calls": 72,
+            "lua_actual_ms": {
+              "count": 72,
+              "p50_ms": 63.8859,
+              "p95_ms": 87.7073,
+              "p99_ms": 95.1212,
+              "max_ms": 101.7733,
+              "mean_ms": 65.6618
+            },
+            "get_key_B": {
+              "count": 42,
+              "p50_ms": 61.4161,
+              "p95_ms": 86.9762,
+              "p99_ms": 91.8074,
+              "max_ms": 92.2809,
+              "mean_ms": 53.7236
+            },
+            "get_key_A": {
+              "count": 42,
+              "p50_ms": 60.9037,
+              "p95_ms": 81.8931,
+              "p99_ms": 94.8262,
+              "max_ms": 101.649,
+              "mean_ms": 55.8014
+            },
+            "evalsha_key_B": {
+              "count": 21,
+              "p50_ms": 63.17,
+              "p95_ms": 83.7649,
+              "p99_ms": 95.3257,
+              "max_ms": 98.2159,
+              "mean_ms": 57.1286
+            },
+            "evalsha_key_A": {
+              "count": 21,
+              "p50_ms": 67.8928,
+              "p95_ms": 85.2644,
+              "p99_ms": 86.1191,
+              "max_ms": 86.3328,
+              "mean_ms": 64.1956
+            },
+            "repeat": 3
+          }
+        ],
+        "redis": [
+          {
+            "arm": "redis",
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51093",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "lua_iters": 4304682,
+            "lua_calibrated_ms": 50.04,
+            "lua_calls": 94,
+            "lua_actual_ms": {
+              "count": 94,
+              "p50_ms": 49.9497,
+              "p95_ms": 50.1406,
+              "p99_ms": 50.5968,
+              "max_ms": 52.8025,
+              "mean_ms": 49.8942
+            },
+            "get_key_B": {
+              "count": 60,
+              "p50_ms": 49.6888,
+              "p95_ms": 50.0761,
+              "p99_ms": 51.3262,
+              "max_ms": 52.7855,
+              "mean_ms": 36.001
+            },
+            "get_key_A": {
+              "count": 60,
+              "p50_ms": 49.8357,
+              "p95_ms": 50.0839,
+              "p99_ms": 50.295,
+              "max_ms": 50.4867,
+              "mean_ms": 39.9137
+            },
+            "evalsha_key_B": {
+              "count": 30,
+              "p50_ms": 49.3848,
+              "p95_ms": 50.0553,
+              "p99_ms": 50.1001,
+              "max_ms": 50.1133,
+              "mean_ms": 40.043
+            },
+            "evalsha_key_A": {
+              "count": 30,
+              "p50_ms": 49.7401,
+              "p95_ms": 50.0489,
+              "p99_ms": 50.0655,
+              "max_ms": 50.0702,
+              "mean_ms": 43.1397
+            },
+            "repeat": 1
+          },
+          {
+            "arm": "redis",
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51100",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "lua_iters": 4340064,
+            "lua_calibrated_ms": 50.83,
+            "lua_calls": 93,
+            "lua_actual_ms": {
+              "count": 93,
+              "p50_ms": 50.2142,
+              "p95_ms": 50.6991,
+              "p99_ms": 51.2648,
+              "max_ms": 51.4562,
+              "mean_ms": 50.1072
+            },
+            "get_key_B": {
+              "count": 56,
+              "p50_ms": 50.007,
+              "p95_ms": 50.5458,
+              "p99_ms": 50.6131,
+              "max_ms": 50.6462,
+              "mean_ms": 38.7561
+            },
+            "get_key_A": {
+              "count": 56,
+              "p50_ms": 50.0135,
+              "p95_ms": 50.6262,
+              "p99_ms": 51.3283,
+              "max_ms": 51.4773,
+              "mean_ms": 42.0433
+            },
+            "evalsha_key_B": {
+              "count": 30,
+              "p50_ms": 48.1779,
+              "p95_ms": 48.4159,
+              "p99_ms": 48.9585,
+              "max_ms": 49.1725,
+              "mean_ms": 40.4693
+            },
+            "evalsha_key_A": {
+              "count": 30,
+              "p50_ms": 48.3455,
+              "p95_ms": 48.9166,
+              "p99_ms": 49.2641,
+              "max_ms": 49.4042,
+              "mean_ms": 45.2007
+            },
+            "repeat": 2
+          },
+          {
+            "arm": "redis",
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51159",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "lua_iters": 3691523,
+            "lua_calibrated_ms": 49.93,
+            "lua_calls": 74,
+            "lua_actual_ms": {
+              "count": 74,
+              "p50_ms": 61.5621,
+              "p95_ms": 80.2784,
+              "p99_ms": 104.7074,
+              "max_ms": 141.5138,
+              "mean_ms": 63.0339
+            },
+            "get_key_B": {
+              "count": 37,
+              "p50_ms": 60.9912,
+              "p95_ms": 77.8449,
+              "p99_ms": 109.3818,
+              "max_ms": 125.0666,
+              "mean_ms": 62.5155
+            },
+            "get_key_A": {
+              "count": 37,
+              "p50_ms": 61.9839,
+              "p95_ms": 83.3316,
+              "p99_ms": 123.1726,
+              "max_ms": 141.2866,
+              "mean_ms": 59.6735
+            },
+            "evalsha_key_B": {
+              "count": 20,
+              "p50_ms": 59.409,
+              "p95_ms": 73.5906,
+              "p99_ms": 95.8265,
+              "max_ms": 101.3855,
+              "mean_ms": 61.219
+            },
+            "evalsha_key_A": {
+              "count": 20,
+              "p50_ms": 60.9793,
+              "p95_ms": 95.094,
+              "p99_ms": 104.3263,
+              "max_ms": 106.6344,
+              "mean_ms": 65.5117
+            },
+            "repeat": 3
+          }
+        ]
+      }
+    },
+    "T09": {
+      "scenario": "T09",
+      "config": {
+        "clients": 50,
+        "pipeline": 16,
+        "ops": 200000,
+        "repeats": 3
+      },
+      "summary": {
+        "crabcache": {
+          "cmd": [
+            "target/release/crabcache",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51167"
+          ],
+          "rps": {
+            "median": 896860.94,
+            "min": 598802.44,
+            "max": 1081081.12,
+            "samples": [
+              598802.44,
+              896860.94,
+              1081081.12
+            ]
+          },
+          "p50_ms": {
+            "median": 0.191,
+            "min": 0.143,
+            "max": 0.215,
+            "samples": [
+              0.143,
+              0.215,
+              0.191
+            ]
+          },
+          "p99_ms": {
+            "median": 11.279,
+            "min": 10.351,
+            "max": 16.943,
+            "samples": [
+              16.943,
+              11.279,
+              10.351
+            ]
+          },
+          "max_ms": {
+            "median": 61.151,
+            "min": 30.495,
+            "max": 71.615,
+            "samples": [
+              71.615,
+              30.495,
+              61.151
+            ]
+          },
+          "cpu_seconds": {
+            "median": 0.17,
+            "min": 0.16,
+            "max": 0.18,
+            "samples": [
+              0.17,
+              0.18,
+              0.16
+            ]
+          }
+        },
+        "redis_default": {
+          "cmd": [
+            "redis-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51221",
+            "--save",
+            "",
+            "--appendonly",
+            "no"
+          ],
+          "rps": {
+            "median": 938967.12,
+            "min": 909090.94,
+            "max": 980392.19,
+            "samples": [
+              938967.12,
+              980392.19,
+              909090.94
+            ]
+          },
+          "p50_ms": {
+            "median": 0.519,
+            "min": 0.495,
+            "max": 0.567,
+            "samples": [
+              0.567,
+              0.495,
+              0.519
+            ]
+          },
+          "p99_ms": {
+            "median": 2.551,
+            "min": 2.391,
+            "max": 2.687,
+            "samples": [
+              2.391,
+              2.687,
+              2.551
+            ]
+          },
+          "max_ms": {
+            "median": 4.119,
+            "min": 3.279,
+            "max": 6.767,
+            "samples": [
+              3.279,
+              6.767,
+              4.119
+            ]
+          },
+          "cpu_seconds": {
+            "median": 0.18,
+            "min": 0.18,
+            "max": 0.18,
+            "samples": [
+              0.18,
+              0.18,
+              0.18
+            ]
+          }
+        },
+        "redis_tuned": {
+          "cmd": [
+            "redis-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51275",
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+            "--io-threads",
+            "4",
+            "--io-threads-do-reads",
+            "yes"
+          ],
+          "rps": {
+            "median": 1015228.44,
+            "min": 938967.12,
+            "max": 1030927.81,
+            "samples": [
+              938967.12,
+              1030927.81,
+              1015228.44
+            ]
+          },
+          "p50_ms": {
+            "median": 0.463,
+            "min": 0.399,
+            "max": 0.487,
+            "samples": [
+              0.463,
+              0.399,
+              0.487
+            ]
+          },
+          "p99_ms": {
+            "median": 2.799,
+            "min": 1.463,
+            "max": 2.831,
+            "samples": [
+              2.831,
+              2.799,
+              1.463
+            ]
+          },
+          "max_ms": {
+            "median": 5.151,
+            "min": 1.975,
+            "max": 8.055,
+            "samples": [
+              5.151,
+              8.055,
+              1.975
+            ]
+          },
+          "cpu_seconds": {
+            "median": 0.32,
+            "min": 0.31,
+            "max": 0.33,
+            "samples": [
+              0.32,
+              0.31,
+              0.33
+            ]
+          }
+        }
+      },
+      "runs": {
+        "crabcache": [
+          {
+            "arm": "crabcache",
+            "repeat": 1,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51167"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.17,
+            "rps": 598802.44,
+            "avg_ms": 1.166,
+            "p50_ms": 0.143,
+            "p95_ms": 4.751,
+            "p99_ms": 16.943,
+            "max_ms": 71.615
+          },
+          {
+            "arm": "crabcache",
+            "repeat": 2,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51437"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.18,
+            "rps": 896860.94,
+            "avg_ms": 0.727,
+            "p50_ms": 0.215,
+            "p95_ms": 1.287,
+            "p99_ms": 11.279,
+            "max_ms": 30.495
+          },
+          {
+            "arm": "crabcache",
+            "repeat": 3,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51491"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.16,
+            "rps": 1081081.12,
+            "avg_ms": 0.62,
+            "p50_ms": 0.191,
+            "p95_ms": 0.839,
+            "p99_ms": 10.351,
+            "max_ms": 61.151
+          }
+        ],
+        "redis_default": [
+          {
+            "arm": "redis_default",
+            "repeat": 1,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51221",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.18,
+            "rps": 938967.12,
+            "avg_ms": 0.686,
+            "p50_ms": 0.567,
+            "p95_ms": 1.391,
+            "p99_ms": 2.391,
+            "max_ms": 3.279
+          },
+          {
+            "arm": "redis_default",
+            "repeat": 2,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51383",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.18,
+            "rps": 980392.19,
+            "avg_ms": 0.648,
+            "p50_ms": 0.495,
+            "p95_ms": 1.463,
+            "p99_ms": 2.687,
+            "max_ms": 6.767
+          },
+          {
+            "arm": "redis_default",
+            "repeat": 3,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51545",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.18,
+            "rps": 909090.94,
+            "avg_ms": 0.688,
+            "p50_ms": 0.519,
+            "p95_ms": 1.591,
+            "p99_ms": 2.551,
+            "max_ms": 4.119
+          }
+        ],
+        "redis_tuned": [
+          {
+            "arm": "redis_tuned",
+            "repeat": 1,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51275",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--io-threads",
+              "4",
+              "--io-threads-do-reads",
+              "yes"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.32,
+            "rps": 938967.12,
+            "avg_ms": 0.603,
+            "p50_ms": 0.463,
+            "p95_ms": 1.607,
+            "p99_ms": 2.831,
+            "max_ms": 5.151
+          },
+          {
+            "arm": "redis_tuned",
+            "repeat": 2,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51329",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--io-threads",
+              "4",
+              "--io-threads-do-reads",
+              "yes"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.31,
+            "rps": 1030927.81,
+            "avg_ms": 0.545,
+            "p50_ms": 0.399,
+            "p95_ms": 1.263,
+            "p99_ms": 2.799,
+            "max_ms": 8.055
+          },
+          {
+            "arm": "redis_tuned",
+            "repeat": 3,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51599",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--io-threads",
+              "4",
+              "--io-threads-do-reads",
+              "yes"
+            ],
+            "ops": 200000,
+            "final_counter": 200000,
+            "cpu_seconds": 0.33,
+            "rps": 1015228.44,
+            "avg_ms": 0.549,
+            "p50_ms": 0.487,
+            "p95_ms": 1.119,
+            "p99_ms": 1.463,
+            "max_ms": 1.975
+          }
+        ]
+      }
+    },
+    "T19": {
+      "scenario": "T19",
+      "redis_tls_supported": true,
+      "config": {
+        "clients": 20,
+        "pipeline": 16,
+        "value_bytes": 100,
+        "keyspace": 50000,
+        "ops": 300000,
+        "repeats": 3
+      },
+      "summary": {
+        "crabcache_tcp": {
+          "cmd": [
+            "target/release/crabcache",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51653"
+          ],
+          "SET_rps": {
+            "median": 628930.81,
+            "min": 501672.25,
+            "max": 804289.56,
+            "samples": [
+              628930.81,
+              804289.56,
+              501672.25
+            ]
+          },
+          "SET_p50_ms": {
+            "median": 0.263,
+            "min": 0.239,
+            "max": 0.423,
+            "samples": [
+              0.263,
+              0.239,
+              0.423
+            ]
+          },
+          "SET_p99_ms": {
+            "median": 1.999,
+            "min": 1.183,
+            "max": 2.711,
+            "samples": [
+              1.999,
+              1.183,
+              2.711
+            ]
+          },
+          "GET_rps": {
+            "median": 542495.5,
+            "min": 522648.09,
+            "max": 826446.25,
+            "samples": [
+              826446.25,
+              522648.09,
+              542495.5
+            ]
+          },
+          "GET_p50_ms": {
+            "median": 0.215,
+            "min": 0.207,
+            "max": 0.255,
+            "samples": [
+              0.215,
+              0.207,
+              0.255
+            ]
+          },
+          "GET_p99_ms": {
+            "median": 4.855,
+            "min": 1.615,
+            "max": 5.103,
+            "samples": [
+              1.615,
+              5.103,
+              4.855
+            ]
+          },
+          "cpu_seconds": {
+            "median": 0.82,
+            "min": 0.68,
+            "max": 0.83,
+            "samples": [
+              0.68,
+              0.82,
+              0.83
+            ]
+          }
+        },
+        "crabcache_tls": {
+          "cmd": [
+            "target/release/crabcache",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51699",
+            "--tls-port",
+            "51698",
+            "--tls-cert-file",
+            "<tmp>/server.crt",
+            "--tls-key-file",
+            "<tmp>/server.key"
+          ],
+          "SET_rps": {
+            "median": 603621.75,
+            "min": 488599.34,
+            "max": 847457.62,
+            "samples": [
+              847457.62,
+              603621.75,
+              488599.34
+            ]
+          },
+          "SET_p50_ms": {
+            "median": 0.263,
+            "min": 0.239,
+            "max": 0.263,
+            "samples": [
+              0.239,
+              0.263,
+              0.263
+            ]
+          },
+          "SET_p99_ms": {
+            "median": 1.919,
+            "min": 1.311,
+            "max": 7.191,
+            "samples": [
+              1.311,
+              1.919,
+              7.191
+            ]
+          },
+          "GET_rps": {
+            "median": 465116.28,
+            "min": 413793.09,
+            "max": 598802.44,
+            "samples": [
+              598802.44,
+              413793.09,
+              465116.28
+            ]
+          },
+          "GET_p50_ms": {
+            "median": 0.287,
+            "min": 0.231,
+            "max": 0.399,
+            "samples": [
+              0.231,
+              0.399,
+              0.287
+            ]
+          },
+          "GET_p99_ms": {
+            "median": 5.519,
+            "min": 3.719,
+            "max": 6.647,
+            "samples": [
+              3.719,
+              6.647,
+              5.519
+            ]
+          },
+          "cpu_seconds": {
+            "median": 0.85,
+            "min": 0.68,
+            "max": 0.87,
+            "samples": [
+              0.68,
+              0.87,
+              0.85
+            ]
+          }
+        },
+        "redis_tcp": {
+          "cmd": [
+            "redis-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51745",
+            "--save",
+            "",
+            "--appendonly",
+            "no"
+          ],
+          "SET_rps": {
+            "median": 463678.5,
+            "min": 455235.22,
+            "max": 538599.69,
+            "samples": [
+              538599.69,
+              463678.5,
+              455235.22
+            ]
+          },
+          "SET_p50_ms": {
+            "median": 0.343,
+            "min": 0.327,
+            "max": 0.447,
+            "samples": [
+              0.327,
+              0.343,
+              0.447
+            ]
+          },
+          "SET_p99_ms": {
+            "median": 2.967,
+            "min": 1.999,
+            "max": 5.415,
+            "samples": [
+              1.999,
+              5.415,
+              2.967
+            ]
+          },
+          "GET_rps": {
+            "median": 606060.62,
+            "min": 380710.66,
+            "max": 635593.19,
+            "samples": [
+              635593.19,
+              606060.62,
+              380710.66
+            ]
+          },
+          "GET_p50_ms": {
+            "median": 0.279,
+            "min": 0.239,
+            "max": 0.407,
+            "samples": [
+              0.279,
+              0.239,
+              0.407
+            ]
+          },
+          "GET_p99_ms": {
+            "median": 3.863,
+            "min": 3.167,
+            "max": 7.463,
+            "samples": [
+              3.167,
+              3.863,
+              7.463
+            ]
+          },
+          "cpu_seconds": {
+            "median": 0.81,
+            "min": 0.8,
+            "max": 0.96,
+            "samples": [
+              0.81,
+              0.8,
+              0.96
+            ]
+          }
+        },
+        "redis_tls": {
+          "cmd": [
+            "redis-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "51791",
+            "--tls-port",
+            "51790",
+            "--tls-cert-file",
+            "<tmp>/server.crt",
+            "--tls-key-file",
+            "<tmp>/server.key",
+            "--tls-auth-clients",
+            "no",
+            "--save",
+            "",
+            "--appendonly",
+            "no"
+          ],
+          "SET_rps": {
+            "median": 471698.12,
+            "min": 307692.31,
+            "max": 566037.75,
+            "samples": [
+              566037.75,
+              471698.12,
+              307692.31
+            ]
+          },
+          "SET_p50_ms": {
+            "median": 0.359,
+            "min": 0.335,
+            "max": 0.519,
+            "samples": [
+              0.335,
+              0.359,
+              0.519
+            ]
+          },
+          "SET_p99_ms": {
+            "median": 3.239,
+            "min": 2.343,
+            "max": 7.879,
+            "samples": [
+              2.343,
+              3.239,
+              7.879
+            ]
+          },
+          "GET_rps": {
+            "median": 434782.62,
+            "min": 409836.06,
+            "max": 459418.06,
+            "samples": [
+              459418.06,
+              434782.62,
+              409836.06
+            ]
+          },
+          "GET_p50_ms": {
+            "median": 0.351,
+            "min": 0.343,
+            "max": 0.399,
+            "samples": [
+              0.351,
+              0.343,
+              0.399
+            ]
+          },
+          "GET_p99_ms": {
+            "median": 5.039,
+            "min": 3.839,
+            "max": 6.831,
+            "samples": [
+              3.839,
+              6.831,
+              5.039
+            ]
+          },
+          "cpu_seconds": {
+            "median": 0.99,
+            "min": 0.95,
+            "max": 1.13,
+            "samples": [
+              0.95,
+              0.99,
+              1.13
+            ]
+          }
+        }
+      },
+      "runs": {
+        "crabcache_tcp": [
+          {
+            "arm": "crabcache_tcp",
+            "repeat": 1,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51653"
+            ],
+            "tls": false,
+            "cpu_seconds": 0.68,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 628930.81,
+              "avg_ms": 0.417,
+              "p50_ms": 0.263,
+              "p95_ms": 1.031,
+              "p99_ms": 1.999,
+              "max_ms": 5.631
+            },
+            "GET": {
+              "rps": 826446.25,
+              "avg_ms": 0.349,
+              "p50_ms": 0.215,
+              "p95_ms": 1.007,
+              "p99_ms": 1.615,
+              "max_ms": 8.823
+            }
+          },
+          {
+            "arm": "crabcache_tcp",
+            "repeat": 2,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51974"
+            ],
+            "tls": false,
+            "cpu_seconds": 0.82,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 804289.56,
+              "avg_ms": 0.351,
+              "p50_ms": 0.239,
+              "p95_ms": 0.911,
+              "p99_ms": 1.183,
+              "max_ms": 4.631
+            },
+            "GET": {
+              "rps": 522648.09,
+              "avg_ms": 0.467,
+              "p50_ms": 0.207,
+              "p95_ms": 0.951,
+              "p99_ms": 5.103,
+              "max_ms": 54.399
+            }
+          },
+          {
+            "arm": "crabcache_tcp",
+            "repeat": 3,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "52019"
+            ],
+            "tls": false,
+            "cpu_seconds": 0.83,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 501672.25,
+              "avg_ms": 0.558,
+              "p50_ms": 0.423,
+              "p95_ms": 1.119,
+              "p99_ms": 2.711,
+              "max_ms": 17.391
+            },
+            "GET": {
+              "rps": 542495.5,
+              "avg_ms": 0.535,
+              "p50_ms": 0.255,
+              "p95_ms": 1.087,
+              "p99_ms": 4.855,
+              "max_ms": 21.791
+            }
+          }
+        ],
+        "crabcache_tls": [
+          {
+            "arm": "crabcache_tls",
+            "repeat": 1,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51699",
+              "--tls-port",
+              "51698",
+              "--tls-cert-file",
+              "<tmp>/server.crt",
+              "--tls-key-file",
+              "<tmp>/server.key"
+            ],
+            "tls": true,
+            "cpu_seconds": 0.68,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 847457.62,
+              "avg_ms": 0.319,
+              "p50_ms": 0.239,
+              "p95_ms": 0.927,
+              "p99_ms": 1.311,
+              "max_ms": 17.231
+            },
+            "GET": {
+              "rps": 598802.44,
+              "avg_ms": 0.435,
+              "p50_ms": 0.231,
+              "p95_ms": 1.103,
+              "p99_ms": 3.719,
+              "max_ms": 14.015
+            }
+          },
+          {
+            "arm": "crabcache_tls",
+            "repeat": 2,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51929",
+              "--tls-port",
+              "51928",
+              "--tls-cert-file",
+              "<tmp>/server.crt",
+              "--tls-key-file",
+              "<tmp>/server.key"
+            ],
+            "tls": true,
+            "cpu_seconds": 0.87,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 603621.75,
+              "avg_ms": 0.445,
+              "p50_ms": 0.263,
+              "p95_ms": 1.127,
+              "p99_ms": 1.919,
+              "max_ms": 11.879
+            },
+            "GET": {
+              "rps": 413793.09,
+              "avg_ms": 0.665,
+              "p50_ms": 0.399,
+              "p95_ms": 1.343,
+              "p99_ms": 6.647,
+              "max_ms": 25.055
+            }
+          },
+          {
+            "arm": "crabcache_tls",
+            "repeat": 3,
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "52065",
+              "--tls-port",
+              "52064",
+              "--tls-cert-file",
+              "<tmp>/server.crt",
+              "--tls-key-file",
+              "<tmp>/server.key"
+            ],
+            "tls": true,
+            "cpu_seconds": 0.85,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 488599.34,
+              "avg_ms": 0.524,
+              "p50_ms": 0.263,
+              "p95_ms": 1.143,
+              "p99_ms": 7.191,
+              "max_ms": 11.575
+            },
+            "GET": {
+              "rps": 465116.28,
+              "avg_ms": 0.594,
+              "p50_ms": 0.287,
+              "p95_ms": 1.263,
+              "p99_ms": 5.519,
+              "max_ms": 21.167
+            }
+          }
+        ],
+        "redis_tcp": [
+          {
+            "arm": "redis_tcp",
+            "repeat": 1,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51745",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "tls": false,
+            "cpu_seconds": 0.81,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 538599.69,
+              "avg_ms": 0.499,
+              "p50_ms": 0.327,
+              "p95_ms": 1.383,
+              "p99_ms": 1.999,
+              "max_ms": 5.671
+            },
+            "GET": {
+              "rps": 635593.19,
+              "avg_ms": 0.454,
+              "p50_ms": 0.279,
+              "p95_ms": 1.167,
+              "p99_ms": 3.167,
+              "max_ms": 10.679
+            }
+          },
+          {
+            "arm": "redis_tcp",
+            "repeat": 2,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51883",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "tls": false,
+            "cpu_seconds": 0.8,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 463678.5,
+              "avg_ms": 0.591,
+              "p50_ms": 0.343,
+              "p95_ms": 1.463,
+              "p99_ms": 5.415,
+              "max_ms": 25.535
+            },
+            "GET": {
+              "rps": 606060.62,
+              "avg_ms": 0.462,
+              "p50_ms": 0.239,
+              "p95_ms": 1.215,
+              "p99_ms": 3.863,
+              "max_ms": 13.927
+            }
+          },
+          {
+            "arm": "redis_tcp",
+            "repeat": 3,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "52110",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "tls": false,
+            "cpu_seconds": 0.96,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 455235.22,
+              "avg_ms": 0.602,
+              "p50_ms": 0.447,
+              "p95_ms": 1.447,
+              "p99_ms": 2.967,
+              "max_ms": 8.983
+            },
+            "GET": {
+              "rps": 380710.66,
+              "avg_ms": 0.716,
+              "p50_ms": 0.407,
+              "p95_ms": 2.007,
+              "p99_ms": 7.463,
+              "max_ms": 16.687
+            }
+          }
+        ],
+        "redis_tls": [
+          {
+            "arm": "redis_tls",
+            "repeat": 1,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51791",
+              "--tls-port",
+              "51790",
+              "--tls-cert-file",
+              "<tmp>/server.crt",
+              "--tls-key-file",
+              "<tmp>/server.key",
+              "--tls-auth-clients",
+              "no",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "tls": true,
+            "cpu_seconds": 0.95,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 566037.75,
+              "avg_ms": 0.481,
+              "p50_ms": 0.335,
+              "p95_ms": 1.311,
+              "p99_ms": 2.343,
+              "max_ms": 20.255
+            },
+            "GET": {
+              "rps": 459418.06,
+              "avg_ms": 0.589,
+              "p50_ms": 0.351,
+              "p95_ms": 1.527,
+              "p99_ms": 3.839,
+              "max_ms": 32.671
+            }
+          },
+          {
+            "arm": "redis_tls",
+            "repeat": 2,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51837",
+              "--tls-port",
+              "51836",
+              "--tls-cert-file",
+              "<tmp>/server.crt",
+              "--tls-key-file",
+              "<tmp>/server.key",
+              "--tls-auth-clients",
+              "no",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "tls": true,
+            "cpu_seconds": 0.99,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 471698.12,
+              "avg_ms": 0.578,
+              "p50_ms": 0.359,
+              "p95_ms": 1.439,
+              "p99_ms": 3.239,
+              "max_ms": 11.815
+            },
+            "GET": {
+              "rps": 434782.62,
+              "avg_ms": 0.601,
+              "p50_ms": 0.343,
+              "p95_ms": 1.431,
+              "p99_ms": 6.831,
+              "max_ms": 55.135
+            }
+          },
+          {
+            "arm": "redis_tls",
+            "repeat": 3,
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "52156",
+              "--tls-port",
+              "52155",
+              "--tls-cert-file",
+              "<tmp>/server.crt",
+              "--tls-key-file",
+              "<tmp>/server.key",
+              "--tls-auth-clients",
+              "no",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "tls": true,
+            "cpu_seconds": 1.13,
+            "keyspace_misses_delta": 0,
+            "SET": {
+              "rps": 307692.31,
+              "avg_ms": 0.884,
+              "p50_ms": 0.519,
+              "p95_ms": 2.263,
+              "p99_ms": 7.879,
+              "max_ms": 19.503
+            },
+            "GET": {
+              "rps": 409836.06,
+              "avg_ms": 0.658,
+              "p50_ms": 0.399,
+              "p95_ms": 1.623,
+              "p99_ms": 5.039,
+              "max_ms": 15.975
+            }
+          }
+        ]
+      }
+    },
+    "T20": {
+      "scenario": "T20",
+      "main_30k_incompressible": {
+        "pack_auto": {
+          "arm": "crabcache_pack_auto",
+          "cmd": [
+            "target/release/crabcache",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "52201",
+            "--compression",
+            "--compression-algorithm",
+            "auto",
+            "--compression-min-idle",
+            "0"
+          ],
+          "keys": 30000,
+          "raw_value_bytes": 30770000,
+          "errors": 0,
+          "verified_keys": 30000,
+          "integrity_mismatches": 0,
+          "used_memory_before": 0,
+          "used_memory_after": 32396670,
+          "used_memory_rss_after": 47202304,
+          "physical_footprint_delta_bytes": 57212928,
+          "compressed_keys": 0,
+          "compressed_zstd_keys": 0,
+          "compressed_lz4_keys": 0,
+          "compression_dicts": 0,
+          "compression_dicts_rejected": 3,
+          "compression_cost_benefit_skips": 6541,
+          "compression_pack_input_bytes": 6800062,
+          "compression_access_clock_bytes": 120000,
+          "compression_sample_bytes": 0,
+          "compression_net_memory_saved_bytes": -120000,
+          "timeline": [
+            {
+              "t_s": 0.5,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 0,
+              "cost_benefit_skips": 0,
+              "sample_bytes": 265272,
+              "net_saved_bytes": -385272,
+              "access_clock_bytes": 120000
+            },
+            {
+              "t_s": 1.01,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 0,
+              "cost_benefit_skips": 0,
+              "sample_bytes": 399242,
+              "net_saved_bytes": -519242,
+              "access_clock_bytes": 120000
+            },
+            {
+              "t_s": 1.51,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 0,
+              "cost_benefit_skips": 0,
+              "sample_bytes": 594182,
+              "net_saved_bytes": -714182,
+              "access_clock_bytes": 120000
+            },
+            {
+              "t_s": 2.02,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 0,
+              "cost_benefit_skips": 0,
+              "sample_bytes": 728049,
+              "net_saved_bytes": -848049,
+              "access_clock_bytes": 120000
+            },
+            {
+              "t_s": 2.53,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 2,
+              "cost_benefit_skips": 1515,
+              "sample_bytes": 255488,
+              "net_saved_bytes": -375488,
+              "access_clock_bytes": 120000
+            },
+            {
+              "t_s": 3.04,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 3,
+              "cost_benefit_skips": 2527,
+              "sample_bytes": 0,
+              "net_saved_bytes": -120000,
+              "access_clock_bytes": 120000
+            },
+            {
+              "t_s": 3.54,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 3,
+              "cost_benefit_skips": 4045,
+              "sample_bytes": 0,
+              "net_saved_bytes": -120000,
+              "access_clock_bytes": 120000
+            },
+            {
+              "t_s": 4.05,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 3,
+              "cost_benefit_skips": 5057,
+              "sample_bytes": 0,
+              "net_saved_bytes": -120000,
+              "access_clock_bytes": 120000
+            },
+            {
+              "t_s": 4.55,
+              "compressed_keys": 0,
+              "dicts": 0,
+              "dicts_rejected": 3,
+              "cost_benefit_skips": 6541,
+              "sample_bytes": 0,
+              "net_saved_bytes": -120000,
+              "access_clock_bytes": 120000
+            }
+          ]
+        },
+        "plain": {
+          "arm": "crabcache_plain",
+          "cmd": [
+            "target/release/crabcache",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "52206"
+          ],
+          "keys": 30000,
+          "raw_value_bytes": 30770000,
+          "errors": 0,
+          "verified_keys": 30000,
+          "integrity_mismatches": 0,
+          "used_memory_before": 0,
+          "used_memory_after": 32276670,
+          "used_memory_rss_after": 45203456,
+          "physical_footprint_delta_bytes": 43646976,
+          "compressed_keys": 0,
+          "compressed_zstd_keys": 0,
+          "compressed_lz4_keys": 0,
+          "compression_dicts": 0,
+          "compression_dicts_rejected": 0,
+          "compression_cost_benefit_skips": 0,
+          "compression_pack_input_bytes": 0,
+          "compression_access_clock_bytes": 0,
+          "compression_sample_bytes": 0,
+          "compression_net_memory_saved_bytes": 0,
+          "timeline": []
+        },
+        "used_memory_delta_bytes": 120000,
+        "used_memory_inflation_pct": 0.372
+      },
+      "aux_10k_ascii_uuid": {
+        "arm": "crabcache_pack_auto",
+        "cmd": [
+          "target/release/crabcache",
+          "--bind",
+          "127.0.0.1",
+          "--port",
+          "52211",
+          "--compression",
+          "--compression-algorithm",
+          "auto",
+          "--compression-min-idle",
+          "0"
+        ],
+        "keys": 10000,
+        "raw_value_bytes": 10350000,
+        "errors": 0,
+        "verified_keys": 10000,
+        "integrity_mismatches": 0,
+        "used_memory_before": 0,
+        "used_memory_after": 6426184,
+        "used_memory_rss_after": 24346624,
+        "physical_footprint_delta_bytes": 18415616,
+        "compressed_keys": 10000,
+        "compressed_zstd_keys": 10000,
+        "compressed_lz4_keys": 0,
+        "compression_dicts": 1,
+        "compression_dicts_rejected": 0,
+        "compression_cost_benefit_skips": 0,
+        "compression_pack_input_bytes": 10740382,
+        "compression_access_clock_bytes": 40000,
+        "compression_sample_bytes": 0,
+        "compression_net_memory_saved_bytes": 4266527,
+        "timeline": [
+          {
+            "t_s": 0.51,
+            "compressed_keys": 0,
+            "dicts": 0,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 200512,
+            "net_saved_bytes": -240512,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 1.01,
+            "compressed_keys": 539,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 90314,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 1.52,
+            "compressed_keys": 1172,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 369593,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 2.02,
+            "compressed_keys": 1477,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 504623,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 2.53,
+            "compressed_keys": 1853,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 670429,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 3.04,
+            "compressed_keys": 1985,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 729574,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 3.55,
+            "compressed_keys": 2325,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 880031,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 4.06,
+            "compressed_keys": 3023,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 1187669,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 4.56,
+            "compressed_keys": 3599,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 1441346,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 5.06,
+            "compressed_keys": 4306,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 1752832,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 5.57,
+            "compressed_keys": 4765,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 1954881,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 6.08,
+            "compressed_keys": 5395,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 2233273,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 6.59,
+            "compressed_keys": 6091,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 2539399,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 7.09,
+            "compressed_keys": 6620,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 2773229,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 7.6,
+            "compressed_keys": 6896,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 2894859,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 8.11,
+            "compressed_keys": 7517,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 3169327,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 8.61,
+            "compressed_keys": 8598,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 3645959,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 9.12,
+            "compressed_keys": 9306,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 3958560,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 9.62,
+            "compressed_keys": 9800,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4176513,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 10.13,
+            "compressed_keys": 9849,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4198571,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 10.63,
+            "compressed_keys": 9895,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4219262,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 11.14,
+            "compressed_keys": 9909,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4225560,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 11.64,
+            "compressed_keys": 9970,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4253009,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 12.15,
+            "compressed_keys": 9977,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4256163,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 12.66,
+            "compressed_keys": 10000,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4266527,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 13.16,
+            "compressed_keys": 10000,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4266527,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 13.67,
+            "compressed_keys": 10000,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4266527,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 14.17,
+            "compressed_keys": 10000,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4266527,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 14.67,
+            "compressed_keys": 10000,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4266527,
+            "access_clock_bytes": 40000
+          },
+          {
+            "t_s": 15.18,
+            "compressed_keys": 10000,
+            "dicts": 1,
+            "dicts_rejected": 0,
+            "cost_benefit_skips": 0,
+            "sample_bytes": 0,
+            "net_saved_bytes": 4266527,
+            "access_clock_bytes": 40000
+          }
+        ]
+      }
+    },
+    "T21": {
+      "scenario": "T21",
+      "config": {
+        "keyspace": 150000,
+        "value_bytes": 512,
+        "ratio": "80% GET / 20% SET",
+        "test_secs": 10,
+        "repeats": 3
+      },
+      "summary": {
+        "crabcache": {
+          "cmd": [
+            "target/release/crabcache",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "52219",
+            "--dir",
+            "<tmp>/cc-pains-t21-crabcache-ra7xeyz8",
+            "--appendonly",
+            "true",
+            "--appendfsync",
+            "everysec",
+            "--aof-compact-on-save",
+            "true"
+          ],
+          "memtier_ops_s": {
+            "median": 625863.1,
+            "min": 463009.98,
+            "max": 639907.53,
+            "samples": [
+              463009.98,
+              625863.1,
+              639907.53
+            ]
+          },
+          "memtier_p50_ms": {
+            "median": 0.911,
+            "min": 0.815,
+            "max": 0.919,
+            "samples": [
+              0.815,
+              0.919,
+              0.911
+            ]
+          },
+          "memtier_p99_ms": {
+            "median": 1.191,
+            "min": 1.119,
+            "max": 4.671,
+            "samples": [
+              4.671,
+              1.191,
+              1.119
+            ]
+          },
+          "probe_outside_p99_ms": {
+            "median": 2.0406,
+            "min": 1.962,
+            "max": 5.632,
+            "samples": [
+              5.632,
+              1.962,
+              2.0406
+            ]
+          },
+          "probe_during_bgsave_p50_ms": {
+            "median": 0.9839,
+            "min": 0.9761,
+            "max": 1.1196,
+            "samples": [
+              1.1196,
+              0.9839,
+              0.9761
+            ]
+          },
+          "probe_during_bgsave_p99_ms": {
+            "median": 17.2582,
+            "min": 13.5984,
+            "max": 24.2083,
+            "samples": [
+              24.2083,
+              17.2582,
+              13.5984
+            ]
+          },
+          "probe_during_bgsave_max_ms": {
+            "median": 1068.9698,
+            "min": 1028.685,
+            "max": 1070.4968,
+            "samples": [
+              1028.685,
+              1068.9698,
+              1070.4968
+            ]
+          },
+          "bgsave_duration_ms": {
+            "median": 1160.33,
+            "min": 1159.42,
+            "max": 1170.205,
+            "samples": [
+              1160.33,
+              1159.42,
+              1170.205
+            ]
+          },
+          "snapshot_bytes": {
+            "median": 81488944,
+            "min": 81488944,
+            "max": 81488944,
+            "samples": [
+              81488944,
+              81488944,
+              81488944
+            ]
+          },
+          "wal_or_aof_bytes": {
+            "median": 236814692,
+            "min": 189761978,
+            "max": 241567345,
+            "samples": [
+              189761978,
+              236814692,
+              241567345
+            ]
+          },
+          "wal_post_bgsave_bytes": {
+            "median": 20857438,
+            "min": 17295233,
+            "max": 23293606,
+            "samples": [
+              17295233,
+              20857438,
+              23293606
+            ]
+          },
+          "aof_rewrite_runs": 0,
+          "rss_peak_bytes": {
+            "median": 655523840,
+            "min": 504102912,
+            "max": 660439040,
+            "samples": [
+              504102912,
+              660439040,
+              655523840
+            ]
+          },
+          "recovery_ms": {
+            "median": 1152.82,
+            "min": 1101.11,
+            "max": 1186.34,
+            "samples": [
+              1101.11,
+              1152.82,
+              1186.34
+            ]
+          },
+          "cpu_seconds": {
+            "median": 21.27,
+            "min": 17.84,
+            "max": 21.38,
+            "samples": [
+              17.84,
+              21.27,
+              21.38
+            ]
+          }
+        },
+        "redis": {
+          "cmd": [
+            "redis-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            "52436",
+            "--dir",
+            "<tmp>/cc-pains-t21-redis-znerbh74",
+            "--save",
+            "",
+            "--appendonly",
+            "yes",
+            "--appendfsync",
+            "everysec"
+          ],
+          "memtier_ops_s": {
+            "median": 581412.32,
+            "min": 505924.52,
+            "max": 590120.08,
+            "samples": [
+              505924.52,
+              581412.32,
+              590120.08
+            ]
+          },
+          "memtier_p50_ms": {
+            "median": 0.815,
+            "min": 0.775,
+            "max": 0.879,
+            "samples": [
+              0.879,
+              0.775,
+              0.815
+            ]
+          },
+          "memtier_p99_ms": {
+            "median": 2.255,
+            "min": 1.423,
+            "max": 3.135,
+            "samples": [
+              3.135,
+              2.255,
+              1.423
+            ]
+          },
+          "probe_outside_p99_ms": {
+            "median": 2.6772,
+            "min": 1.6857,
+            "max": 3.4374,
+            "samples": [
+              3.4374,
+              2.6772,
+              1.6857
+            ]
+          },
+          "probe_during_bgsave_p50_ms": {
+            "median": 0.6832,
+            "min": 0.633,
+            "max": 0.8074,
+            "samples": [
+              0.8074,
+              0.633,
+              0.6832
+            ]
+          },
+          "probe_during_bgsave_p99_ms": {
+            "median": 2.5001,
+            "min": 2.3553,
+            "max": 5.2898,
+            "samples": [
+              5.2898,
+              2.5001,
+              2.3553
+            ]
+          },
+          "probe_during_bgsave_max_ms": {
+            "median": 8.843,
+            "min": 6.9113,
+            "max": 10.1764,
+            "samples": [
+              8.843,
+              10.1764,
+              6.9113
+            ]
+          },
+          "bgsave_duration_ms": {
+            "median": 220.305,
+            "min": 206.43,
+            "max": 309.94,
+            "samples": [
+              309.94,
+              220.305,
+              206.43
+            ]
+          },
+          "snapshot_bytes": {
+            "median": 4088993,
+            "min": 4088993,
+            "max": 4088993,
+            "samples": [
+              4088993,
+              4088993,
+              4088993
+            ]
+          },
+          "wal_or_aof_bytes": {
+            "median": 37963099,
+            "min": 34881619,
+            "max": 38677128,
+            "samples": [
+              34881619,
+              38677128,
+              37963099
+            ]
+          },
+          "wal_post_bgsave_bytes": {
+            "median": 56409984,
+            "min": 27536539,
+            "max": 78861128,
+            "samples": [
+              56409984,
+              78861128,
+              27536539
+            ]
+          },
+          "aof_rewrite_runs": 1,
+          "rss_peak_bytes": {
+            "median": 226672640,
+            "min": 225017856,
+            "max": 227393536,
+            "samples": [
+              227393536,
+              225017856,
+              226672640
+            ]
+          },
+          "recovery_ms": {
+            "median": 373.96,
+            "min": 320.43,
+            "max": 376.47,
+            "samples": [
+              373.96,
+              320.43,
+              376.47
+            ]
+          },
+          "cpu_seconds": {
+            "median": 9.06,
+            "min": 8.55,
+            "max": 9.63,
+            "samples": [
+              8.55,
+              9.06,
+              9.63
+            ]
+          }
+        }
+      },
+      "runs": {
+        "crabcache": [
+          {
+            "arm": "crabcache",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "52219",
+              "--dir",
+              "<tmp>/cc-pains-t21-crabcache-ra7xeyz8",
+              "--appendonly",
+              "true",
+              "--appendfsync",
+              "everysec",
+              "--aof-compact-on-save",
+              "true"
+            ],
+            "keyspace": 150000,
+            "val_size": 512,
+            "memtier_ops_s": 463009.98,
+            "memtier_p50_ms": 0.815,
+            "memtier_p95_ms": 2.383,
+            "memtier_p99_ms": 4.671,
+            "memtier_misses_s": 0.0,
+            "cpu_seconds": 17.84,
+            "wall_seconds": 10.0586,
+            "bgsave_windows_ms": [
+              1388.28,
+              932.38
+            ],
+            "aof_rewrite_seen": false,
+            "aof_sizes_post_bgsave": [
+              18407899,
+              17295233
+            ],
+            "probe_outside_bgsave": {
+              "count": 4683,
+              "p50_ms": 1.0059,
+              "p95_ms": 3.0367,
+              "p99_ms": 5.632,
+              "max_ms": 40.0977,
+              "mean_ms": 1.3049
+            },
+            "probe_during_bgsave": {
+              "count": 339,
+              "p50_ms": 1.1196,
+              "p95_ms": 4.8877,
+              "p99_ms": 24.2083,
+              "max_ms": 1028.685,
+              "mean_ms": 6.5877
+            },
+            "rss_baseline_bytes": 123682816,
+            "rss_peak_bytes": 504102912,
+            "snapshot_bytes": 81488944,
+            "wal_or_aof_bytes": 189761978,
+            "total_persist_bytes": 271272063,
+            "persist_files": {
+              "appendonly.wal": 189761978,
+              "dump.crab": 81488944,
+              "memtier.json": 21141
+            },
+            "recovery_ms": 1101.11,
+            "recovered_dbsize": 150000,
+            "info_aof_current_size": 189761978,
+            "repeat": 1
+          },
+          {
+            "arm": "crabcache",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "52651",
+              "--dir",
+              "<tmp>/cc-pains-t21-crabcache-gsdvh6cm",
+              "--appendonly",
+              "true",
+              "--appendfsync",
+              "everysec",
+              "--aof-compact-on-save",
+              "true"
+            ],
+            "keyspace": 150000,
+            "val_size": 512,
+            "memtier_ops_s": 625863.1,
+            "memtier_p50_ms": 0.919,
+            "memtier_p95_ms": 1.063,
+            "memtier_p99_ms": 1.191,
+            "memtier_misses_s": 0.0,
+            "cpu_seconds": 21.27,
+            "wall_seconds": 10.0489,
+            "bgsave_windows_ms": [
+              1359.14,
+              959.7
+            ],
+            "aof_rewrite_seen": false,
+            "aof_sizes_post_bgsave": [
+              23206843,
+              20857438
+            ],
+            "probe_outside_bgsave": {
+              "count": 6255,
+              "p50_ms": 0.9481,
+              "p95_ms": 1.1418,
+              "p99_ms": 1.962,
+              "max_ms": 10.8729,
+              "mean_ms": 0.9617
+            },
+            "probe_during_bgsave": {
+              "count": 378,
+              "p50_ms": 0.9839,
+              "p95_ms": 1.3834,
+              "p99_ms": 17.2582,
+              "max_ms": 1068.9698,
+              "mean_ms": 5.8609
+            },
+            "rss_baseline_bytes": 116719616,
+            "rss_peak_bytes": 660439040,
+            "snapshot_bytes": 81488944,
+            "wal_or_aof_bytes": 236814692,
+            "total_persist_bytes": 318322030,
+            "persist_files": {
+              "appendonly.wal": 236814692,
+              "dump.crab": 81488944,
+              "memtier.json": 18394
+            },
+            "recovery_ms": 1152.82,
+            "recovered_dbsize": 150000,
+            "info_aof_current_size": 236814692,
+            "repeat": 2
+          },
+          {
+            "arm": "crabcache",
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53005",
+              "--dir",
+              "<tmp>/cc-pains-t21-crabcache-eso9dh5r",
+              "--appendonly",
+              "true",
+              "--appendfsync",
+              "everysec",
+              "--aof-compact-on-save",
+              "true"
+            ],
+            "keyspace": 150000,
+            "val_size": 512,
+            "memtier_ops_s": 639907.53,
+            "memtier_p50_ms": 0.911,
+            "memtier_p95_ms": 1.039,
+            "memtier_p99_ms": 1.119,
+            "memtier_misses_s": 0.0,
+            "cpu_seconds": 21.38,
+            "wall_seconds": 10.0519,
+            "bgsave_windows_ms": [
+              1359.22,
+              981.19
+            ],
+            "aof_rewrite_seen": false,
+            "aof_sizes_post_bgsave": [
+              23058949,
+              23293606
+            ],
+            "probe_outside_bgsave": {
+              "count": 6327,
+              "p50_ms": 0.9355,
+              "p95_ms": 1.0887,
+              "p99_ms": 2.0406,
+              "max_ms": 6.9819,
+              "mean_ms": 0.9463
+            },
+            "probe_during_bgsave": {
+              "count": 408,
+              "p50_ms": 0.9761,
+              "p95_ms": 1.3796,
+              "p99_ms": 13.5984,
+              "max_ms": 1070.4968,
+              "mean_ms": 5.4689
+            },
+            "rss_baseline_bytes": 116965376,
+            "rss_peak_bytes": 655523840,
+            "snapshot_bytes": 81488944,
+            "wal_or_aof_bytes": 241567345,
+            "total_persist_bytes": 323074259,
+            "persist_files": {
+              "appendonly.wal": 241567345,
+              "dump.crab": 81488944,
+              "memtier.json": 17970
+            },
+            "recovery_ms": 1186.34,
+            "recovered_dbsize": 150000,
+            "info_aof_current_size": 241567345,
+            "repeat": 3
+          }
+        ],
+        "redis": [
+          {
+            "arm": "redis",
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "52436",
+              "--dir",
+              "<tmp>/cc-pains-t21-redis-znerbh74",
+              "--save",
+              "",
+              "--appendonly",
+              "yes",
+              "--appendfsync",
+              "everysec"
+            ],
+            "keyspace": 150000,
+            "val_size": 512,
+            "memtier_ops_s": 505924.52,
+            "memtier_p50_ms": 0.879,
+            "memtier_p95_ms": 1.719,
+            "memtier_p99_ms": 3.135,
+            "memtier_misses_s": 0.0,
+            "cpu_seconds": 8.55,
+            "wall_seconds": 10.0516,
+            "bgsave_windows_ms": [
+              300.45,
+              319.43
+            ],
+            "aof_rewrite_seen": false,
+            "aof_sizes_post_bgsave": [
+              61173892,
+              56409984
+            ],
+            "probe_outside_bgsave": {
+              "count": 7899,
+              "p50_ms": 0.6915,
+              "p95_ms": 1.8349,
+              "p99_ms": 3.4374,
+              "max_ms": 22.2407,
+              "mean_ms": 0.8705
+            },
+            "probe_during_bgsave": {
+              "count": 425,
+              "p50_ms": 0.8074,
+              "p95_ms": 2.9333,
+              "p99_ms": 5.2898,
+              "max_ms": 8.843,
+              "mean_ms": 1.1202
+            },
+            "rss_baseline_bytes": 212566016,
+            "rss_peak_bytes": 227393536,
+            "snapshot_bytes": 4088993,
+            "wal_or_aof_bytes": 34881619,
+            "total_persist_bytes": 38990943,
+            "persist_files": {
+              "dump.rdb": 4088993,
+              "memtier.json": 20331,
+              "appendonlydir/appendonly.aof.10.base.rdb": 4088993,
+              "appendonlydir/appendonly.aof.10.incr.aof": 30792496,
+              "appendonlydir/appendonly.aof.manifest": 130
+            },
+            "recovery_ms": 373.96,
+            "recovered_dbsize": 150000,
+            "info_aof_current_size": 34881489,
+            "repeat": 1
+          },
+          {
+            "arm": "redis",
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "52539",
+              "--dir",
+              "<tmp>/cc-pains-t21-redis-nk0zk7g9",
+              "--save",
+              "",
+              "--appendonly",
+              "yes",
+              "--appendfsync",
+              "everysec"
+            ],
+            "keyspace": 150000,
+            "val_size": 512,
+            "memtier_ops_s": 581412.32,
+            "memtier_p50_ms": 0.775,
+            "memtier_p95_ms": 1.359,
+            "memtier_p99_ms": 2.255,
+            "memtier_misses_s": 0.0,
+            "cpu_seconds": 9.06,
+            "wall_seconds": 10.0505,
+            "bgsave_windows_ms": [
+              245.26,
+              195.35
+            ],
+            "aof_rewrite_seen": false,
+            "aof_sizes_post_bgsave": [
+              73031790,
+              78861128
+            ],
+            "probe_outside_bgsave": {
+              "count": 9749,
+              "p50_ms": 0.551,
+              "p95_ms": 1.3124,
+              "p99_ms": 2.6772,
+              "max_ms": 23.0721,
+              "mean_ms": 0.696
+            },
+            "probe_during_bgsave": {
+              "count": 419,
+              "p50_ms": 0.633,
+              "p95_ms": 1.2349,
+              "p99_ms": 2.5001,
+              "max_ms": 10.1764,
+              "mean_ms": 0.7633
+            },
+            "rss_baseline_bytes": 114769920,
+            "rss_peak_bytes": 225017856,
+            "snapshot_bytes": 4088993,
+            "wal_or_aof_bytes": 38677128,
+            "total_persist_bytes": 42786130,
+            "persist_files": {
+              "dump.rdb": 4088993,
+              "memtier.json": 20009,
+              "appendonlydir/appendonly.aof.11.base.rdb": 4088993,
+              "appendonlydir/appendonly.aof.11.incr.aof": 34588005,
+              "appendonlydir/appendonly.aof.manifest": 130
+            },
+            "recovery_ms": 320.43,
+            "recovered_dbsize": 150000,
+            "info_aof_current_size": 38676998,
+            "repeat": 2
+          },
+          {
+            "arm": "redis",
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53237",
+              "--dir",
+              "<tmp>/cc-pains-t21-redis-2vvmbfxs",
+              "--save",
+              "",
+              "--appendonly",
+              "yes",
+              "--appendfsync",
+              "everysec"
+            ],
+            "keyspace": 150000,
+            "val_size": 512,
+            "memtier_ops_s": 590120.08,
+            "memtier_p50_ms": 0.815,
+            "memtier_p95_ms": 1.103,
+            "memtier_p99_ms": 1.423,
+            "memtier_misses_s": 0.0,
+            "cpu_seconds": 9.63,
+            "wall_seconds": 10.042,
+            "bgsave_windows_ms": [
+              234.6,
+              178.26
+            ],
+            "aof_rewrite_seen": true,
+            "aof_sizes_post_bgsave": [
+              78985695,
+              27536539
+            ],
+            "probe_outside_bgsave": {
+              "count": 10617,
+              "p50_ms": 0.5606,
+              "p95_ms": 0.9169,
+              "p99_ms": 1.6857,
+              "max_ms": 19.9802,
+              "mean_ms": 0.6392
+            },
+            "probe_during_bgsave": {
+              "count": 388,
+              "p50_ms": 0.6832,
+              "p95_ms": 1.1959,
+              "p99_ms": 2.3553,
+              "max_ms": 6.9113,
+              "mean_ms": 0.7942
+            },
+            "rss_baseline_bytes": 116604928,
+            "rss_peak_bytes": 226672640,
+            "snapshot_bytes": 4088993,
+            "wal_or_aof_bytes": 37963099,
+            "total_persist_bytes": 42071347,
+            "persist_files": {
+              "dump.rdb": 4088993,
+              "memtier.json": 19255,
+              "appendonlydir/appendonly.aof.11.base.rdb": 4088993,
+              "appendonlydir/appendonly.aof.11.incr.aof": 33873976,
+              "appendonlydir/appendonly.aof.manifest": 130
+            },
+            "recovery_ms": 376.47,
+            "recovered_dbsize": 150000,
+            "info_aof_current_size": 37962969,
+            "repeat": 3
+          }
+        ]
+      }
+    },
+    "T23": {
+      "scenario": "T23",
+      "config": {
+        "clients": 50,
+        "value_bytes": 100,
+        "keyspace": 50000,
+        "repeats": 3
+      },
+      "summary": {
+        "SET_P16": {
+          "crabcache": {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53376"
+            ],
+            "rps": {
+              "median": 1168224.25,
+              "min": 1041666.69,
+              "max": 1240694.75,
+              "samples": [
+                1041666.69,
+                1168224.25,
+                1240694.75
+              ]
+            },
+            "p50_ms": {
+              "median": 0.439,
+              "min": 0.431,
+              "max": 0.479,
+              "samples": [
+                0.479,
+                0.439,
+                0.431
+              ]
+            },
+            "p99_ms": {
+              "median": 0.895,
+              "min": 0.871,
+              "max": 2.015,
+              "samples": [
+                0.871,
+                2.015,
+                0.895
+              ]
+            },
+            "cpu_seconds": {
+              "median": 1.01,
+              "min": 1.0,
+              "max": 1.23,
+              "samples": [
+                1.23,
+                1.01,
+                1.0
+              ]
+            }
+          },
+          "redis_default": {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53485",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "rps": {
+              "median": 1035196.69,
+              "min": 889679.75,
+              "max": 1288659.75,
+              "samples": [
+                889679.75,
+                1035196.69,
+                1288659.75
+              ]
+            },
+            "p50_ms": {
+              "median": 0.623,
+              "min": 0.519,
+              "max": 0.775,
+              "samples": [
+                0.775,
+                0.623,
+                0.519
+              ]
+            },
+            "p99_ms": {
+              "median": 1.239,
+              "min": 0.895,
+              "max": 1.311,
+              "samples": [
+                1.311,
+                1.239,
+                0.895
+              ]
+            },
+            "cpu_seconds": {
+              "median": 0.84,
+              "min": 0.77,
+              "max": 1.07,
+              "samples": [
+                1.07,
+                0.84,
+                0.77
+              ]
+            }
+          },
+          "redis_tuned": {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53590",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--io-threads",
+              "4",
+              "--io-threads-do-reads",
+              "yes"
+            ],
+            "rps": {
+              "median": 1010101.0,
+              "min": 959692.88,
+              "max": 1016260.12,
+              "samples": [
+                1010101.0,
+                1016260.12,
+                959692.88
+              ]
+            },
+            "p50_ms": {
+              "median": 0.527,
+              "min": 0.503,
+              "max": 0.535,
+              "samples": [
+                0.527,
+                0.535,
+                0.503
+              ]
+            },
+            "p99_ms": {
+              "median": 0.871,
+              "min": 0.863,
+              "max": 2.039,
+              "samples": [
+                0.863,
+                0.871,
+                2.039
+              ]
+            },
+            "cpu_seconds": {
+              "median": 2.12,
+              "min": 2.02,
+              "max": 2.13,
+              "samples": [
+                2.13,
+                2.12,
+                2.02
+              ]
+            }
+          }
+        },
+        "GET_P16": {
+          "crabcache": {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53376"
+            ],
+            "rps": {
+              "median": 1228501.25,
+              "min": 1010101.0,
+              "max": 1265822.75,
+              "samples": [
+                1010101.0,
+                1265822.75,
+                1228501.25
+              ]
+            },
+            "p50_ms": {
+              "median": 0.439,
+              "min": 0.391,
+              "max": 0.543,
+              "samples": [
+                0.543,
+                0.391,
+                0.439
+              ]
+            },
+            "p99_ms": {
+              "median": 0.863,
+              "min": 0.855,
+              "max": 0.903,
+              "samples": [
+                0.903,
+                0.863,
+                0.855
+              ]
+            },
+            "cpu_seconds": {
+              "median": 1.01,
+              "min": 1.0,
+              "max": 1.23,
+              "samples": [
+                1.23,
+                1.01,
+                1.0
+              ]
+            }
+          },
+          "redis_default": {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53485",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "rps": {
+              "median": 1305483.12,
+              "min": 952381.0,
+              "max": 1369863.0,
+              "samples": [
+                952381.0,
+                1369863.0,
+                1305483.12
+              ]
+            },
+            "p50_ms": {
+              "median": 0.479,
+              "min": 0.463,
+              "max": 0.711,
+              "samples": [
+                0.711,
+                0.463,
+                0.479
+              ]
+            },
+            "p99_ms": {
+              "median": 1.031,
+              "min": 0.999,
+              "max": 1.151,
+              "samples": [
+                1.151,
+                0.999,
+                1.031
+              ]
+            },
+            "cpu_seconds": {
+              "median": 0.84,
+              "min": 0.77,
+              "max": 1.07,
+              "samples": [
+                1.07,
+                0.84,
+                0.77
+              ]
+            }
+          },
+          "redis_tuned": {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53590",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--io-threads",
+              "4",
+              "--io-threads-do-reads",
+              "yes"
+            ],
+            "rps": {
+              "median": 1004016.06,
+              "min": 986193.25,
+              "max": 1006036.19,
+              "samples": [
+                1004016.06,
+                1006036.19,
+                986193.25
+              ]
+            },
+            "p50_ms": {
+              "median": 0.519,
+              "min": 0.519,
+              "max": 0.527,
+              "samples": [
+                0.519,
+                0.527,
+                0.519
+              ]
+            },
+            "p99_ms": {
+              "median": 0.855,
+              "min": 0.855,
+              "max": 0.871,
+              "samples": [
+                0.855,
+                0.871,
+                0.855
+              ]
+            },
+            "cpu_seconds": {
+              "median": 2.12,
+              "min": 2.02,
+              "max": 2.13,
+              "samples": [
+                2.13,
+                2.12,
+                2.02
+              ]
+            }
+          }
+        },
+        "SET_P64": {
+          "crabcache": {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "54331"
+            ],
+            "rps": {
+              "median": 3289473.75,
+              "min": 3144654.25,
+              "max": 3636363.5,
+              "samples": [
+                3144654.25,
+                3289473.75,
+                3636363.5
+              ]
+            },
+            "p50_ms": {
+              "median": 0.783,
+              "min": 0.591,
+              "max": 0.815,
+              "samples": [
+                0.783,
+                0.815,
+                0.591
+              ]
+            },
+            "p99_ms": {
+              "median": 1.399,
+              "min": 1.351,
+              "max": 1.399,
+              "samples": [
+                1.399,
+                1.399,
+                1.351
+              ]
+            },
+            "cpu_seconds": {
+              "median": 1.0,
+              "min": 0.94,
+              "max": 1.16,
+              "samples": [
+                1.16,
+                1.0,
+                0.94
+              ]
+            }
+          },
+          "redis_default": {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "54436",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "rps": {
+              "median": 1633987.0,
+              "min": 1540832.12,
+              "max": 1769911.5,
+              "samples": [
+                1540832.12,
+                1769911.5,
+                1633987.0
+              ]
+            },
+            "p50_ms": {
+              "median": 1.735,
+              "min": 1.663,
+              "max": 1.903,
+              "samples": [
+                1.903,
+                1.663,
+                1.735
+              ]
+            },
+            "p99_ms": {
+              "median": 2.743,
+              "min": 2.111,
+              "max": 2.863,
+              "samples": [
+                2.743,
+                2.111,
+                2.863
+              ]
+            },
+            "cpu_seconds": {
+              "median": 1.07,
+              "min": 1.02,
+              "max": 1.2,
+              "samples": [
+                1.2,
+                1.02,
+                1.07
+              ]
+            }
+          },
+          "redis_tuned": {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "55343",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--io-threads",
+              "4",
+              "--io-threads-do-reads",
+              "yes"
+            ],
+            "rps": {
+              "median": 1876172.62,
+              "min": 1792114.62,
+              "max": 1879699.25,
+              "samples": [
+                1792114.62,
+                1876172.62,
+                1879699.25
+              ]
+            },
+            "p50_ms": {
+              "median": 1.623,
+              "min": 1.623,
+              "max": 1.695,
+              "samples": [
+                1.695,
+                1.623,
+                1.623
+              ]
+            },
+            "p99_ms": {
+              "median": 1.983,
+              "min": 1.927,
+              "max": 2.599,
+              "samples": [
+                2.599,
+                1.927,
+                1.983
+              ]
+            },
+            "cpu_seconds": {
+              "median": 1.41,
+              "min": 1.33,
+              "max": 1.48,
+              "samples": [
+                1.48,
+                1.33,
+                1.41
+              ]
+            }
+          }
+        },
+        "GET_P64": {
+          "crabcache": {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "54331"
+            ],
+            "rps": {
+              "median": 3968254.0,
+              "min": 3144654.25,
+              "max": 4115226.25,
+              "samples": [
+                3144654.25,
+                4115226.25,
+                3968254.0
+              ]
+            },
+            "p50_ms": {
+              "median": 0.551,
+              "min": 0.511,
+              "max": 0.583,
+              "samples": [
+                0.583,
+                0.511,
+                0.551
+              ]
+            },
+            "p99_ms": {
+              "median": 0.999,
+              "min": 0.871,
+              "max": 1.031,
+              "samples": [
+                0.871,
+                0.999,
+                1.031
+              ]
+            },
+            "cpu_seconds": {
+              "median": 1.0,
+              "min": 0.94,
+              "max": 1.16,
+              "samples": [
+                1.16,
+                1.0,
+                0.94
+              ]
+            }
+          },
+          "redis_default": {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "54436",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "rps": {
+              "median": 2100840.25,
+              "min": 1763668.5,
+              "max": 2169197.5,
+              "samples": [
+                1763668.5,
+                2169197.5,
+                2100840.25
+              ]
+            },
+            "p50_ms": {
+              "median": 1.327,
+              "min": 1.327,
+              "max": 1.615,
+              "samples": [
+                1.615,
+                1.327,
+                1.327
+              ]
+            },
+            "p99_ms": {
+              "median": 2.111,
+              "min": 1.815,
+              "max": 2.879,
+              "samples": [
+                2.879,
+                1.815,
+                2.111
+              ]
+            },
+            "cpu_seconds": {
+              "median": 1.07,
+              "min": 1.02,
+              "max": 1.2,
+              "samples": [
+                1.2,
+                1.02,
+                1.07
+              ]
+            }
+          },
+          "redis_tuned": {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "55343",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--io-threads",
+              "4",
+              "--io-threads-do-reads",
+              "yes"
+            ],
+            "rps": {
+              "median": 2531645.5,
+              "min": 2403846.0,
+              "max": 2544529.25,
+              "samples": [
+                2531645.5,
+                2544529.25,
+                2403846.0
+              ]
+            },
+            "p50_ms": {
+              "median": 1.167,
+              "min": 1.159,
+              "max": 1.247,
+              "samples": [
+                1.167,
+                1.159,
+                1.247
+              ]
+            },
+            "p99_ms": {
+              "median": 1.567,
+              "min": 1.535,
+              "max": 1.671,
+              "samples": [
+                1.535,
+                1.671,
+                1.567
+              ]
+            },
+            "cpu_seconds": {
+              "median": 1.41,
+              "min": 1.33,
+              "max": 1.48,
+              "samples": [
+                1.48,
+                1.33,
+                1.41
+              ]
+            }
+          }
+        }
+      },
+      "runs": {
+        "SET_P16": {
+          "crabcache": [
+            {
+              "arm": "crabcache",
+              "repeat": 1,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53376"
+              ],
+              "cpu_seconds": 1.23,
+              "keyspace_misses_delta": 0,
+              "rps": 1041666.69,
+              "avg_ms": 0.553,
+              "p50_ms": 0.479,
+              "p95_ms": 0.839,
+              "p99_ms": 0.871,
+              "max_ms": 0.943
+            },
+            {
+              "arm": "crabcache",
+              "repeat": 2,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53911"
+              ],
+              "cpu_seconds": 1.01,
+              "keyspace_misses_delta": 0,
+              "rps": 1168224.25,
+              "avg_ms": 0.506,
+              "p50_ms": 0.439,
+              "p95_ms": 0.831,
+              "p99_ms": 2.015,
+              "max_ms": 2.431
+            },
+            {
+              "arm": "crabcache",
+              "repeat": 3,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54016"
+              ],
+              "cpu_seconds": 1.0,
+              "keyspace_misses_delta": 0,
+              "rps": 1240694.75,
+              "avg_ms": 0.459,
+              "p50_ms": 0.431,
+              "p95_ms": 0.823,
+              "p99_ms": 0.895,
+              "max_ms": 0.983
+            }
+          ],
+          "redis_default": [
+            {
+              "arm": "redis_default",
+              "repeat": 1,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53485",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 1.07,
+              "keyspace_misses_delta": 0,
+              "rps": 889679.75,
+              "avg_ms": 0.799,
+              "p50_ms": 0.775,
+              "p95_ms": 1.167,
+              "p99_ms": 1.311,
+              "max_ms": 1.487
+            },
+            {
+              "arm": "redis_default",
+              "repeat": 2,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53800",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 0.84,
+              "keyspace_misses_delta": 0,
+              "rps": 1035196.69,
+              "avg_ms": 0.675,
+              "p50_ms": 0.623,
+              "p95_ms": 1.055,
+              "p99_ms": 1.239,
+              "max_ms": 1.463
+            },
+            {
+              "arm": "redis_default",
+              "repeat": 3,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54121",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 0.77,
+              "keyspace_misses_delta": 0,
+              "rps": 1288659.75,
+              "avg_ms": 0.529,
+              "p50_ms": 0.519,
+              "p95_ms": 0.679,
+              "p99_ms": 0.895,
+              "max_ms": 1.303
+            }
+          ],
+          "redis_tuned": [
+            {
+              "arm": "redis_tuned",
+              "repeat": 1,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53590",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 2.13,
+              "keyspace_misses_delta": 0,
+              "rps": 1010101.0,
+              "avg_ms": 0.55,
+              "p50_ms": 0.527,
+              "p95_ms": 0.807,
+              "p99_ms": 0.863,
+              "max_ms": 1.711
+            },
+            {
+              "arm": "redis_tuned",
+              "repeat": 2,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53695",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 2.12,
+              "keyspace_misses_delta": 0,
+              "rps": 1016260.12,
+              "avg_ms": 0.562,
+              "p50_ms": 0.535,
+              "p95_ms": 0.823,
+              "p99_ms": 0.871,
+              "max_ms": 1.031
+            },
+            {
+              "arm": "redis_tuned",
+              "repeat": 3,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54226",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 2.02,
+              "keyspace_misses_delta": 0,
+              "rps": 959692.88,
+              "avg_ms": 0.564,
+              "p50_ms": 0.503,
+              "p95_ms": 0.799,
+              "p99_ms": 2.039,
+              "max_ms": 2.319
+            }
+          ]
+        },
+        "GET_P16": {
+          "crabcache": [
+            {
+              "arm": "crabcache",
+              "repeat": 1,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53376"
+              ],
+              "cpu_seconds": 1.23,
+              "keyspace_misses_delta": 0,
+              "rps": 1010101.0,
+              "avg_ms": 0.602,
+              "p50_ms": 0.543,
+              "p95_ms": 0.863,
+              "p99_ms": 0.903,
+              "max_ms": 1.167
+            },
+            {
+              "arm": "crabcache",
+              "repeat": 2,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53911"
+              ],
+              "cpu_seconds": 1.01,
+              "keyspace_misses_delta": 0,
+              "rps": 1265822.75,
+              "avg_ms": 0.458,
+              "p50_ms": 0.391,
+              "p95_ms": 0.831,
+              "p99_ms": 0.863,
+              "max_ms": 0.951
+            },
+            {
+              "arm": "crabcache",
+              "repeat": 3,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54016"
+              ],
+              "cpu_seconds": 1.0,
+              "keyspace_misses_delta": 0,
+              "rps": 1228501.25,
+              "avg_ms": 0.47,
+              "p50_ms": 0.439,
+              "p95_ms": 0.823,
+              "p99_ms": 0.855,
+              "max_ms": 0.903
+            }
+          ],
+          "redis_default": [
+            {
+              "arm": "redis_default",
+              "repeat": 1,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53485",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 1.07,
+              "keyspace_misses_delta": 0,
+              "rps": 952381.0,
+              "avg_ms": 0.719,
+              "p50_ms": 0.711,
+              "p95_ms": 1.039,
+              "p99_ms": 1.151,
+              "max_ms": 1.527
+            },
+            {
+              "arm": "redis_default",
+              "repeat": 2,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53800",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 0.84,
+              "keyspace_misses_delta": 0,
+              "rps": 1369863.0,
+              "avg_ms": 0.49,
+              "p50_ms": 0.463,
+              "p95_ms": 0.791,
+              "p99_ms": 0.999,
+              "max_ms": 1.167
+            },
+            {
+              "arm": "redis_default",
+              "repeat": 3,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54121",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 0.77,
+              "keyspace_misses_delta": 0,
+              "rps": 1305483.12,
+              "avg_ms": 0.509,
+              "p50_ms": 0.479,
+              "p95_ms": 0.839,
+              "p99_ms": 1.031,
+              "max_ms": 1.247
+            }
+          ],
+          "redis_tuned": [
+            {
+              "arm": "redis_tuned",
+              "repeat": 1,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53590",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 2.13,
+              "keyspace_misses_delta": 0,
+              "rps": 1004016.06,
+              "avg_ms": 0.536,
+              "p50_ms": 0.519,
+              "p95_ms": 0.799,
+              "p99_ms": 0.855,
+              "max_ms": 0.975
+            },
+            {
+              "arm": "redis_tuned",
+              "repeat": 2,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "53695",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 2.12,
+              "keyspace_misses_delta": 0,
+              "rps": 1006036.19,
+              "avg_ms": 0.555,
+              "p50_ms": 0.527,
+              "p95_ms": 0.823,
+              "p99_ms": 0.871,
+              "max_ms": 1.007
+            },
+            {
+              "arm": "redis_tuned",
+              "repeat": 3,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54226",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 2.02,
+              "keyspace_misses_delta": 0,
+              "rps": 986193.25,
+              "avg_ms": 0.564,
+              "p50_ms": 0.519,
+              "p95_ms": 0.807,
+              "p99_ms": 0.855,
+              "max_ms": 0.959
+            }
+          ]
+        },
+        "SET_P64": {
+          "crabcache": [
+            {
+              "arm": "crabcache",
+              "repeat": 1,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54331"
+              ],
+              "cpu_seconds": 1.16,
+              "keyspace_misses_delta": 0,
+              "rps": 3144654.25,
+              "avg_ms": 0.804,
+              "p50_ms": 0.783,
+              "p95_ms": 1.287,
+              "p99_ms": 1.399,
+              "max_ms": 1.879
+            },
+            {
+              "arm": "crabcache",
+              "repeat": 2,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55661"
+              ],
+              "cpu_seconds": 1.0,
+              "keyspace_misses_delta": 0,
+              "rps": 3289473.75,
+              "avg_ms": 0.849,
+              "p50_ms": 0.815,
+              "p95_ms": 1.327,
+              "p99_ms": 1.399,
+              "max_ms": 1.567
+            },
+            {
+              "arm": "crabcache",
+              "repeat": 3,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55766"
+              ],
+              "cpu_seconds": 0.94,
+              "keyspace_misses_delta": 0,
+              "rps": 3636363.5,
+              "avg_ms": 0.702,
+              "p50_ms": 0.591,
+              "p95_ms": 1.295,
+              "p99_ms": 1.351,
+              "max_ms": 1.447
+            }
+          ],
+          "redis_default": [
+            {
+              "arm": "redis_default",
+              "repeat": 1,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54436",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 1.2,
+              "keyspace_misses_delta": 0,
+              "rps": 1540832.12,
+              "avg_ms": 1.942,
+              "p50_ms": 1.903,
+              "p95_ms": 2.431,
+              "p99_ms": 2.743,
+              "max_ms": 3.311
+            },
+            {
+              "arm": "redis_default",
+              "repeat": 2,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55556",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 1.02,
+              "keyspace_misses_delta": 0,
+              "rps": 1769911.5,
+              "avg_ms": 1.672,
+              "p50_ms": 1.663,
+              "p95_ms": 1.951,
+              "p99_ms": 2.111,
+              "max_ms": 2.375
+            },
+            {
+              "arm": "redis_default",
+              "repeat": 3,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55871",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 1.07,
+              "keyspace_misses_delta": 0,
+              "rps": 1633987.0,
+              "avg_ms": 1.819,
+              "p50_ms": 1.735,
+              "p95_ms": 2.575,
+              "p99_ms": 2.863,
+              "max_ms": 3.711
+            }
+          ],
+          "redis_tuned": [
+            {
+              "arm": "redis_tuned",
+              "repeat": 1,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55343",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 1.48,
+              "keyspace_misses_delta": 0,
+              "rps": 1792114.62,
+              "avg_ms": 1.712,
+              "p50_ms": 1.695,
+              "p95_ms": 2.047,
+              "p99_ms": 2.599,
+              "max_ms": 6.039
+            },
+            {
+              "arm": "redis_tuned",
+              "repeat": 2,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55450",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 1.33,
+              "keyspace_misses_delta": 0,
+              "rps": 1876172.62,
+              "avg_ms": 1.627,
+              "p50_ms": 1.623,
+              "p95_ms": 1.823,
+              "p99_ms": 1.927,
+              "max_ms": 5.319
+            },
+            {
+              "arm": "redis_tuned",
+              "repeat": 3,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55977",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 1.41,
+              "keyspace_misses_delta": 0,
+              "rps": 1879699.25,
+              "avg_ms": 1.632,
+              "p50_ms": 1.623,
+              "p95_ms": 1.871,
+              "p99_ms": 1.983,
+              "max_ms": 3.511
+            }
+          ]
+        },
+        "GET_P64": {
+          "crabcache": [
+            {
+              "arm": "crabcache",
+              "repeat": 1,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54331"
+              ],
+              "cpu_seconds": 1.16,
+              "keyspace_misses_delta": 0,
+              "rps": 3144654.25,
+              "avg_ms": 0.584,
+              "p50_ms": 0.583,
+              "p95_ms": 0.743,
+              "p99_ms": 0.871,
+              "max_ms": 1.735
+            },
+            {
+              "arm": "crabcache",
+              "repeat": 2,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55661"
+              ],
+              "cpu_seconds": 1.0,
+              "keyspace_misses_delta": 0,
+              "rps": 4115226.25,
+              "avg_ms": 0.534,
+              "p50_ms": 0.511,
+              "p95_ms": 0.967,
+              "p99_ms": 0.999,
+              "max_ms": 1.239
+            },
+            {
+              "arm": "crabcache",
+              "repeat": 3,
+              "cmd": [
+                "target/release/crabcache",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55766"
+              ],
+              "cpu_seconds": 0.94,
+              "keyspace_misses_delta": 0,
+              "rps": 3968254.0,
+              "avg_ms": 0.597,
+              "p50_ms": 0.551,
+              "p95_ms": 0.991,
+              "p99_ms": 1.031,
+              "max_ms": 1.159
+            }
+          ],
+          "redis_default": [
+            {
+              "arm": "redis_default",
+              "repeat": 1,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "54436",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 1.2,
+              "keyspace_misses_delta": 0,
+              "rps": 1763668.5,
+              "avg_ms": 1.654,
+              "p50_ms": 1.615,
+              "p95_ms": 2.287,
+              "p99_ms": 2.879,
+              "max_ms": 4.647
+            },
+            {
+              "arm": "redis_default",
+              "repeat": 2,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55556",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 1.02,
+              "keyspace_misses_delta": 0,
+              "rps": 2169197.5,
+              "avg_ms": 1.334,
+              "p50_ms": 1.327,
+              "p95_ms": 1.615,
+              "p99_ms": 1.815,
+              "max_ms": 2.671
+            },
+            {
+              "arm": "redis_default",
+              "repeat": 3,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55871",
+                "--save",
+                "",
+                "--appendonly",
+                "no"
+              ],
+              "cpu_seconds": 1.07,
+              "keyspace_misses_delta": 0,
+              "rps": 2100840.25,
+              "avg_ms": 1.379,
+              "p50_ms": 1.327,
+              "p95_ms": 1.871,
+              "p99_ms": 2.111,
+              "max_ms": 3.255
+            }
+          ],
+          "redis_tuned": [
+            {
+              "arm": "redis_tuned",
+              "repeat": 1,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55343",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 1.48,
+              "keyspace_misses_delta": 0,
+              "rps": 2531645.5,
+              "avg_ms": 1.187,
+              "p50_ms": 1.167,
+              "p95_ms": 1.415,
+              "p99_ms": 1.535,
+              "max_ms": 4.055
+            },
+            {
+              "arm": "redis_tuned",
+              "repeat": 2,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55450",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 1.33,
+              "keyspace_misses_delta": 0,
+              "rps": 2544529.25,
+              "avg_ms": 1.181,
+              "p50_ms": 1.159,
+              "p95_ms": 1.399,
+              "p99_ms": 1.671,
+              "max_ms": 4.415
+            },
+            {
+              "arm": "redis_tuned",
+              "repeat": 3,
+              "cmd": [
+                "redis-server",
+                "--bind",
+                "127.0.0.1",
+                "--port",
+                "55977",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--io-threads",
+                "4",
+                "--io-threads-do-reads",
+                "yes"
+              ],
+              "cpu_seconds": 1.41,
+              "keyspace_misses_delta": 0,
+              "rps": 2403846.0,
+              "avg_ms": 1.269,
+              "p50_ms": 1.247,
+              "p95_ms": 1.479,
+              "p99_ms": 1.567,
+              "max_ms": 4.687
+            }
+          ]
+        }
+      }
+    }
+  }
+}
