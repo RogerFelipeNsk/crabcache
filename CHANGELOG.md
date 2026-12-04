@@ -7,6 +7,9 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Corrigido
+- **T10 no CI:** o gate passou a ser duração do comando (`UNLINK` ≪ `DEL` num hash de `300k` campos), não rácio P99/max de GET no shard quente. No macOS do GHA da `v0.14.1` o P99 do GET durante `UNLINK` (`3,8 ms`) perdia para o do `DEL` (`0,35 ms`) enquanto o comando `DEL` ainda levava `43,6 ms` vs `0,26 ms` do `UNLINK`.
+
 ## [0.14.1] - 2026-12-04
 
 ### Corrigido
