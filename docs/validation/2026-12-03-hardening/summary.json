@@ -1,0 +1,439 @@
+{
+  "date": "2026-12-03",
+  "branch": "feat/hardening-chaos-suite",
+  "overall_verdict": "PASS",
+  "stage_1_rust_release": {
+    "status": "PASS",
+    "fmt_check": "PASS",
+    "clippy_all_targets_deny_warnings": "PASS",
+    "suites": {
+      "cluster": {
+        "passed": 4,
+        "failed": 0,
+        "duration_s": 0.83
+      },
+      "persistence": {
+        "passed": 10,
+        "failed": 0,
+        "duration_s": 52.76
+      },
+      "replication": {
+        "passed": 5,
+        "failed": 0,
+        "duration_s": 8.55
+      },
+      "hardening_chaos_ignored": {
+        "passed": 1,
+        "failed": 0,
+        "test_duration_s": 12.15,
+        "wall_s": 12.41
+      }
+    },
+    "artifact": "tests-release.txt"
+  },
+  "stage_2_quick": {
+    "verdict": "PASS",
+    "profile": "quick",
+    "target_duration_s": 120.0,
+    "total_duration_s": 86.68,
+    "platform": "Darwin 27.2.0 (arm64)",
+    "scenario_1": {
+      "status": "PASS",
+      "duration_s": 51.35,
+      "rounds": [
+        {
+          "round": 0,
+          "acked_verified": 21,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1230.7,
+          "killed_node": "n0",
+          "promoted_node": "n3"
+        },
+        {
+          "round": 1,
+          "acked_verified": 42,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1237.7,
+          "killed_node": "n1",
+          "promoted_node": "n4"
+        },
+        {
+          "round": 2,
+          "acked_verified": 63,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1122.2,
+          "killed_node": "n2",
+          "promoted_node": "n5"
+        }
+      ],
+      "failover_times_ms": [
+        1230.7,
+        1237.7,
+        1122.2
+      ],
+      "ops": {
+        "string": 89758,
+        "hash": 89358,
+        "list": 89802,
+        "set": 89389,
+        "zset": 89722,
+        "stream": 90350,
+        "xack": 90350,
+        "evalsha": 89279,
+        "wait1_acked": 63,
+        "errors_nonfatal": 0
+      },
+      "acked_keys_verified": 63,
+      "rss": {
+        "sample_count": 210,
+        "peak_kb": 55568,
+        "nodes": {
+          "n0": {
+            "samples": 35,
+            "start_kb": 5872,
+            "peak_kb": 36080,
+            "end_kb": 17904,
+            "delta_kb": 12032,
+            "steady_growth_ratio": 1.249
+          },
+          "n1": {
+            "samples": 35,
+            "start_kb": 5824,
+            "peak_kb": 48000,
+            "end_kb": 21840,
+            "delta_kb": 16016,
+            "steady_growth_ratio": 0.484
+          },
+          "n2": {
+            "samples": 35,
+            "start_kb": 5824,
+            "peak_kb": 55568,
+            "end_kb": 22144,
+            "delta_kb": 16320,
+            "steady_growth_ratio": 0.448
+          },
+          "n3": {
+            "samples": 35,
+            "start_kb": 5632,
+            "peak_kb": 48704,
+            "end_kb": 48704,
+            "delta_kb": 43072,
+            "steady_growth_ratio": 1.716
+          },
+          "n4": {
+            "samples": 35,
+            "start_kb": 5632,
+            "peak_kb": 55392,
+            "end_kb": 55392,
+            "delta_kb": 49760,
+            "steady_growth_ratio": 5.384
+          },
+          "n5": {
+            "samples": 35,
+            "start_kb": 5648,
+            "peak_kb": 26432,
+            "end_kb": 26432,
+            "delta_kb": 20784,
+            "steady_growth_ratio": 2.557
+          }
+        }
+      }
+    },
+    "scenario_2": {
+      "status": "PASS",
+      "duration_s": 8.22,
+      "keys_verified": 2085,
+      "partial_resyncs_ok": 1,
+      "full_resyncs_after_overflow": 1,
+      "proxy_stats": {
+        "connections_accepted": 6,
+        "connections_active": 1,
+        "connections_rejected": 0,
+        "bytes_c2s": 4333,
+        "bytes_s2c": 786784,
+        "rsts_injected": 5,
+        "partitions_injected": 2,
+        "blackholes_injected": 0
+      },
+      "rss": {
+        "sample_count": 6,
+        "peak_kb": 27392,
+        "nodes": {
+          "s2_primary": {
+            "samples": 3,
+            "start_kb": 25264,
+            "peak_kb": 27392,
+            "end_kb": 27392,
+            "delta_kb": 2128,
+            "steady_growth_ratio": 1.084
+          },
+          "s2_replica": {
+            "samples": 3,
+            "start_kb": 5536,
+            "peak_kb": 7936,
+            "end_kb": 7936,
+            "delta_kb": 2400,
+            "steady_growth_ratio": 1.434
+          }
+        }
+      }
+    },
+    "scenario_3": {
+      "status": "PASS",
+      "duration_s": 27.08,
+      "rounds": [
+        {
+          "round": 0,
+          "checkpoint_keys": 6,
+          "dump_crab_bytes": 85460,
+          "wal_bytes": 15587265
+        },
+        {
+          "round": 1,
+          "checkpoint_keys": 12,
+          "dump_crab_bytes": 86271,
+          "wal_bytes": 15602798
+        },
+        {
+          "round": 2,
+          "checkpoint_keys": 18,
+          "dump_crab_bytes": 87150,
+          "wal_bytes": 15038836
+        }
+      ],
+      "checkpoint_keys_verified": 18,
+      "storm_keys_checked": 100,
+      "rss": {
+        "sample_count": 7,
+        "peak_kb": 38736,
+        "nodes": {
+          "s3_persist": {
+            "samples": 7,
+            "start_kb": 5024,
+            "peak_kb": 38736,
+            "end_kb": 20464,
+            "delta_kb": 15440,
+            "steady_growth_ratio": 0.532
+          }
+        }
+      }
+    }
+  },
+  "stage_3_soak_5m": {
+    "verdict": "PASS",
+    "profile": "soak",
+    "target_duration_s": 300.0,
+    "total_duration_s": 230.31,
+    "platform": "Darwin 27.2.0 (arm64)",
+    "scenario_1": {
+      "status": "PASS",
+      "duration_s": 157.64,
+      "rounds": [
+        {
+          "round": 0,
+          "acked_verified": 21,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1211.7,
+          "killed_node": "n0",
+          "promoted_node": "n3"
+        },
+        {
+          "round": 1,
+          "acked_verified": 42,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1184.1,
+          "killed_node": "n1",
+          "promoted_node": "n4"
+        },
+        {
+          "round": 2,
+          "acked_verified": 63,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1226.3,
+          "killed_node": "n2",
+          "promoted_node": "n5"
+        },
+        {
+          "round": 3,
+          "acked_verified": 84,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1102.1,
+          "killed_node": "n3",
+          "promoted_node": "n0"
+        }
+      ],
+      "failover_times_ms": [
+        1211.7,
+        1184.1,
+        1226.3,
+        1102.1
+      ],
+      "ops": {
+        "string": 322978,
+        "hash": 321853,
+        "list": 322364,
+        "set": 322655,
+        "zset": 322557,
+        "stream": 322901,
+        "xack": 322901,
+        "evalsha": 322318,
+        "wait1_acked": 84,
+        "errors_nonfatal": 0
+      },
+      "acked_keys_verified": 84,
+      "rss": {
+        "sample_count": 636,
+        "peak_kb": 112608,
+        "nodes": {
+          "n0": {
+            "samples": 106,
+            "start_kb": 5872,
+            "peak_kb": 79248,
+            "end_kb": 79248,
+            "delta_kb": 73376,
+            "steady_growth_ratio": 2.939
+          },
+          "n1": {
+            "samples": 106,
+            "start_kb": 5824,
+            "peak_kb": 47936,
+            "end_kb": 44736,
+            "delta_kb": 38912,
+            "steady_growth_ratio": 1.302
+          },
+          "n2": {
+            "samples": 106,
+            "start_kb": 5856,
+            "peak_kb": 53152,
+            "end_kb": 44336,
+            "delta_kb": 38480,
+            "steady_growth_ratio": 1.099
+          },
+          "n3": {
+            "samples": 106,
+            "start_kb": 5648,
+            "peak_kb": 66576,
+            "end_kb": 66576,
+            "delta_kb": 60928,
+            "steady_growth_ratio": 1.1
+          },
+          "n4": {
+            "samples": 106,
+            "start_kb": 5664,
+            "peak_kb": 80064,
+            "end_kb": 63056,
+            "delta_kb": 57392,
+            "steady_growth_ratio": 1.441
+          },
+          "n5": {
+            "samples": 106,
+            "start_kb": 5648,
+            "peak_kb": 112608,
+            "end_kb": 108928,
+            "delta_kb": 103280,
+            "steady_growth_ratio": 5.46
+          }
+        }
+      }
+    },
+    "scenario_2": {
+      "status": "PASS",
+      "duration_s": 7.81,
+      "keys_verified": 2085,
+      "partial_resyncs_ok": 1,
+      "full_resyncs_after_overflow": 1,
+      "proxy_stats": {
+        "connections_accepted": 6,
+        "connections_active": 1,
+        "connections_rejected": 0,
+        "bytes_c2s": 4333,
+        "bytes_s2c": 786216,
+        "rsts_injected": 5,
+        "partitions_injected": 2,
+        "blackholes_injected": 0
+      },
+      "rss": {
+        "sample_count": 6,
+        "peak_kb": 21888,
+        "nodes": {
+          "s2_primary": {
+            "samples": 3,
+            "start_kb": 19760,
+            "peak_kb": 21888,
+            "end_kb": 21888,
+            "delta_kb": 2128,
+            "steady_growth_ratio": 1.108
+          },
+          "s2_replica": {
+            "samples": 3,
+            "start_kb": 5552,
+            "peak_kb": 7920,
+            "end_kb": 7920,
+            "delta_kb": 2368,
+            "steady_growth_ratio": 1.427
+          }
+        }
+      }
+    },
+    "scenario_3": {
+      "status": "PASS",
+      "duration_s": 64.78,
+      "rounds": [
+        {
+          "round": 0,
+          "checkpoint_keys": 6,
+          "dump_crab_bytes": 85460,
+          "wal_bytes": 8712908
+        },
+        {
+          "round": 1,
+          "checkpoint_keys": 12,
+          "dump_crab_bytes": 86271,
+          "wal_bytes": 9708512
+        },
+        {
+          "round": 2,
+          "checkpoint_keys": 18,
+          "dump_crab_bytes": 87082,
+          "wal_bytes": 9379609
+        },
+        {
+          "round": 3,
+          "checkpoint_keys": 24,
+          "dump_crab_bytes": 87893,
+          "wal_bytes": 12668659
+        }
+      ],
+      "checkpoint_keys_verified": 24,
+      "storm_keys_checked": 100,
+      "rss": {
+        "sample_count": 9,
+        "peak_kb": 68752,
+        "nodes": {
+          "s3_persist": {
+            "samples": 9,
+            "start_kb": 5024,
+            "peak_kb": 68752,
+            "end_kb": 18160,
+            "delta_kb": 13136,
+            "steady_growth_ratio": 1.213
+          }
+        }
+      }
+    }
+  }
+}

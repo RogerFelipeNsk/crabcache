@@ -1,0 +1,5427 @@
+{
+  "verdict": "PASS",
+  "profile": "soak",
+  "target_duration_s": 300.0,
+  "total_duration_s": 230.31,
+  "platform": "Darwin 27.2.0 (arm64)",
+  "scenarios": {
+    "scenario_1": {
+      "status": "PASS",
+      "duration_s": 157.64,
+      "rounds": [
+        {
+          "round": 0,
+          "acked_verified": 21,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1211.7,
+          "killed_node": "n0",
+          "promoted_node": "n3"
+        },
+        {
+          "round": 1,
+          "acked_verified": 42,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1184.1,
+          "killed_node": "n1",
+          "promoted_node": "n4"
+        },
+        {
+          "round": 2,
+          "acked_verified": 63,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1226.3,
+          "killed_node": "n2",
+          "promoted_node": "n5"
+        },
+        {
+          "round": 3,
+          "acked_verified": 84,
+          "bg_checked": 672,
+          "acked_lost": 0,
+          "corrupted": 0,
+          "failover_ms": 1102.1,
+          "killed_node": "n3",
+          "promoted_node": "n0"
+        }
+      ],
+      "failover_times_ms": [
+        1211.7,
+        1184.1,
+        1226.3,
+        1102.1
+      ],
+      "ops": {
+        "string": 322978,
+        "hash": 321853,
+        "list": 322364,
+        "set": 322655,
+        "zset": 322557,
+        "stream": 322901,
+        "xack": 322901,
+        "evalsha": 322318,
+        "wait1_acked": 84,
+        "errors_nonfatal": 0
+      },
+      "acked_keys_verified": 84,
+      "rss": {
+        "sample_count": 636,
+        "peak_kb": 112608,
+        "nodes": {
+          "n0": {
+            "samples": 106,
+            "start_kb": 5872,
+            "peak_kb": 79248,
+            "end_kb": 79248,
+            "delta_kb": 73376,
+            "steady_growth_ratio": 2.939
+          },
+          "n1": {
+            "samples": 106,
+            "start_kb": 5824,
+            "peak_kb": 47936,
+            "end_kb": 44736,
+            "delta_kb": 38912,
+            "steady_growth_ratio": 1.302
+          },
+          "n2": {
+            "samples": 106,
+            "start_kb": 5856,
+            "peak_kb": 53152,
+            "end_kb": 44336,
+            "delta_kb": 38480,
+            "steady_growth_ratio": 1.099
+          },
+          "n3": {
+            "samples": 106,
+            "start_kb": 5648,
+            "peak_kb": 66576,
+            "end_kb": 66576,
+            "delta_kb": 60928,
+            "steady_growth_ratio": 1.1
+          },
+          "n4": {
+            "samples": 106,
+            "start_kb": 5664,
+            "peak_kb": 80064,
+            "end_kb": 63056,
+            "delta_kb": 57392,
+            "steady_growth_ratio": 1.441
+          },
+          "n5": {
+            "samples": 106,
+            "start_kb": 5648,
+            "peak_kb": 112608,
+            "end_kb": 108928,
+            "delta_kb": 103280,
+            "steady_growth_ratio": 5.46
+          }
+        }
+      },
+      "rss_samples": [
+        {
+          "t_rel_s": 0.36,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 5872,
+          "info_rss_bytes": 6012928,
+          "used_memory_bytes": 0
+        },
+        {
+          "t_rel_s": 0.36,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 5824,
+          "info_rss_bytes": 5963776,
+          "used_memory_bytes": 0
+        },
+        {
+          "t_rel_s": 0.36,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 5856,
+          "info_rss_bytes": 5996544,
+          "used_memory_bytes": 0
+        },
+        {
+          "t_rel_s": 0.36,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 5648,
+          "info_rss_bytes": 5783552,
+          "used_memory_bytes": 0
+        },
+        {
+          "t_rel_s": 0.36,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 5664,
+          "info_rss_bytes": 5799936,
+          "used_memory_bytes": 0
+        },
+        {
+          "t_rel_s": 0.36,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 5648,
+          "info_rss_bytes": 5783552,
+          "used_memory_bytes": 0
+        },
+        {
+          "t_rel_s": 0.39,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 5936,
+          "info_rss_bytes": 6111232,
+          "used_memory_bytes": 0
+        },
+        {
+          "t_rel_s": 0.39,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 6288,
+          "info_rss_bytes": 6471680,
+          "used_memory_bytes": 2536
+        },
+        {
+          "t_rel_s": 0.39,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 6272,
+          "info_rss_bytes": 6455296,
+          "used_memory_bytes": 3359
+        },
+        {
+          "t_rel_s": 0.39,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 5760,
+          "info_rss_bytes": 5898240,
+          "used_memory_bytes": 4908
+        },
+        {
+          "t_rel_s": 0.39,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 5792,
+          "info_rss_bytes": 5931008,
+          "used_memory_bytes": 6401
+        },
+        {
+          "t_rel_s": 0.39,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 5792,
+          "info_rss_bytes": 5931008,
+          "used_memory_bytes": 8589
+        },
+        {
+          "t_rel_s": 1.93,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 9728,
+          "info_rss_bytes": 9961472,
+          "used_memory_bytes": 350212
+        },
+        {
+          "t_rel_s": 1.93,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 10304,
+          "info_rss_bytes": 10551296,
+          "used_memory_bytes": 348472
+        },
+        {
+          "t_rel_s": 1.93,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 10224,
+          "info_rss_bytes": 10469376,
+          "used_memory_bytes": 352399
+        },
+        {
+          "t_rel_s": 1.93,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 6400,
+          "info_rss_bytes": 6553600,
+          "used_memory_bytes": 351845
+        },
+        {
+          "t_rel_s": 1.93,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 6416,
+          "info_rss_bytes": 6569984,
+          "used_memory_bytes": 350297
+        },
+        {
+          "t_rel_s": 1.93,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 6384,
+          "info_rss_bytes": 6537216,
+          "used_memory_bytes": 354714
+        },
+        {
+          "t_rel_s": 3.48,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 12912,
+          "info_rss_bytes": 13238272,
+          "used_memory_bytes": 558524
+        },
+        {
+          "t_rel_s": 3.48,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 14064,
+          "info_rss_bytes": 14401536,
+          "used_memory_bytes": 556412
+        },
+        {
+          "t_rel_s": 3.48,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 13632,
+          "info_rss_bytes": 13959168,
+          "used_memory_bytes": 557372
+        },
+        {
+          "t_rel_s": 3.48,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 6704,
+          "info_rss_bytes": 6864896,
+          "used_memory_bytes": 559772
+        },
+        {
+          "t_rel_s": 3.48,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 6736,
+          "info_rss_bytes": 6897664,
+          "used_memory_bytes": 558044
+        },
+        {
+          "t_rel_s": 3.48,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 6704,
+          "info_rss_bytes": 6864896,
+          "used_memory_bytes": 558812
+        },
+        {
+          "t_rel_s": 5.02,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 17664,
+          "info_rss_bytes": 18087936,
+          "used_memory_bytes": 763292
+        },
+        {
+          "t_rel_s": 5.02,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 15360,
+          "info_rss_bytes": 15728640,
+          "used_memory_bytes": 773948
+        },
+        {
+          "t_rel_s": 5.02,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 15056,
+          "info_rss_bytes": 15417344,
+          "used_memory_bytes": 763388
+        },
+        {
+          "t_rel_s": 5.02,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 7056,
+          "info_rss_bytes": 7225344,
+          "used_memory_bytes": 764444
+        },
+        {
+          "t_rel_s": 5.02,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 7088,
+          "info_rss_bytes": 7258112,
+          "used_memory_bytes": 775388
+        },
+        {
+          "t_rel_s": 5.02,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 7056,
+          "info_rss_bytes": 7225344,
+          "used_memory_bytes": 764540
+        },
+        {
+          "t_rel_s": 6.56,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 19216,
+          "info_rss_bytes": 19677184,
+          "used_memory_bytes": 971228
+        },
+        {
+          "t_rel_s": 6.56,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 21744,
+          "info_rss_bytes": 22265856,
+          "used_memory_bytes": 989660
+        },
+        {
+          "t_rel_s": 6.56,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 21136,
+          "info_rss_bytes": 21643264,
+          "used_memory_bytes": 975836
+        },
+        {
+          "t_rel_s": 6.56,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 7424,
+          "info_rss_bytes": 7602176,
+          "used_memory_bytes": 972764
+        },
+        {
+          "t_rel_s": 6.56,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 7456,
+          "info_rss_bytes": 7634944,
+          "used_memory_bytes": 991388
+        },
+        {
+          "t_rel_s": 6.56,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 7376,
+          "info_rss_bytes": 7553024,
+          "used_memory_bytes": 977468
+        },
+        {
+          "t_rel_s": 8.09,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 20928,
+          "info_rss_bytes": 21430272,
+          "used_memory_bytes": 1180988
+        },
+        {
+          "t_rel_s": 8.09,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 23456,
+          "info_rss_bytes": 24018944,
+          "used_memory_bytes": 1202780
+        },
+        {
+          "t_rel_s": 8.09,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 22848,
+          "info_rss_bytes": 23396352,
+          "used_memory_bytes": 1186844
+        },
+        {
+          "t_rel_s": 8.09,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 7872,
+          "info_rss_bytes": 8060928,
+          "used_memory_bytes": 1181940
+        },
+        {
+          "t_rel_s": 8.09,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 7888,
+          "info_rss_bytes": 8077312,
+          "used_memory_bytes": 1203694
+        },
+        {
+          "t_rel_s": 8.09,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 7920,
+          "info_rss_bytes": 8110080,
+          "used_memory_bytes": 1188284
+        },
+        {
+          "t_rel_s": 9.63,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 29456,
+          "info_rss_bytes": 30162944,
+          "used_memory_bytes": 1392476
+        },
+        {
+          "t_rel_s": 9.63,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 24800,
+          "info_rss_bytes": 25395200,
+          "used_memory_bytes": 1408700
+        },
+        {
+          "t_rel_s": 9.63,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 24144,
+          "info_rss_bytes": 24723456,
+          "used_memory_bytes": 1402460
+        },
+        {
+          "t_rel_s": 9.63,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 8032,
+          "info_rss_bytes": 8224768,
+          "used_memory_bytes": 1393628
+        },
+        {
+          "t_rel_s": 9.63,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 8016,
+          "info_rss_bytes": 8208384,
+          "used_memory_bytes": 1409372
+        },
+        {
+          "t_rel_s": 9.63,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 8016,
+          "info_rss_bytes": 8208384,
+          "used_memory_bytes": 1403708
+        },
+        {
+          "t_rel_s": 11.16,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 30928,
+          "info_rss_bytes": 31670272,
+          "used_memory_bytes": 1605692
+        },
+        {
+          "t_rel_s": 11.16,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 26160,
+          "info_rss_bytes": 26804224,
+          "used_memory_bytes": 1626140
+        },
+        {
+          "t_rel_s": 11.16,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 34880,
+          "info_rss_bytes": 35717120,
+          "used_memory_bytes": 1617116
+        },
+        {
+          "t_rel_s": 11.16,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 8240,
+          "info_rss_bytes": 8437760,
+          "used_memory_bytes": 1607132
+        },
+        {
+          "t_rel_s": 11.16,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 8224,
+          "info_rss_bytes": 8421376,
+          "used_memory_bytes": 1627388
+        },
+        {
+          "t_rel_s": 11.16,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 8224,
+          "info_rss_bytes": 8421376,
+          "used_memory_bytes": 1618268
+        },
+        {
+          "t_rel_s": 12.7,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 32464,
+          "info_rss_bytes": 33259520,
+          "used_memory_bytes": 1831404
+        },
+        {
+          "t_rel_s": 12.7,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 37824,
+          "info_rss_bytes": 38731776,
+          "used_memory_bytes": 1848684
+        },
+        {
+          "t_rel_s": 12.7,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 36320,
+          "info_rss_bytes": 37191680,
+          "used_memory_bytes": 1846572
+        },
+        {
+          "t_rel_s": 12.7,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 8752,
+          "info_rss_bytes": 8962048,
+          "used_memory_bytes": 1831980
+        },
+        {
+          "t_rel_s": 12.7,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 8816,
+          "info_rss_bytes": 9027584,
+          "used_memory_bytes": 1849932
+        },
+        {
+          "t_rel_s": 12.7,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 8720,
+          "info_rss_bytes": 8929280,
+          "used_memory_bytes": 1848108
+        },
+        {
+          "t_rel_s": 14.23,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 34176,
+          "info_rss_bytes": 34996224,
+          "used_memory_bytes": 2043604
+        },
+        {
+          "t_rel_s": 14.23,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 39264,
+          "info_rss_bytes": 40206336,
+          "used_memory_bytes": 2064052
+        },
+        {
+          "t_rel_s": 14.23,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 38048,
+          "info_rss_bytes": 38961152,
+          "used_memory_bytes": 2062324
+        },
+        {
+          "t_rel_s": 14.23,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 9360,
+          "info_rss_bytes": 9584640,
+          "used_memory_bytes": 2044134
+        },
+        {
+          "t_rel_s": 14.23,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 9488,
+          "info_rss_bytes": 9715712,
+          "used_memory_bytes": 2065300
+        },
+        {
+          "t_rel_s": 14.23,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 9472,
+          "info_rss_bytes": 9699328,
+          "used_memory_bytes": 2063092
+        },
+        {
+          "t_rel_s": 15.77,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 35536,
+          "info_rss_bytes": 36388864,
+          "used_memory_bytes": 2254324
+        },
+        {
+          "t_rel_s": 15.77,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 40592,
+          "info_rss_bytes": 41566208,
+          "used_memory_bytes": 2277932
+        },
+        {
+          "t_rel_s": 15.77,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 39376,
+          "info_rss_bytes": 40321024,
+          "used_memory_bytes": 2276212
+        },
+        {
+          "t_rel_s": 15.77,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 9488,
+          "info_rss_bytes": 9715712,
+          "used_memory_bytes": 2255668
+        },
+        {
+          "t_rel_s": 15.77,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 9520,
+          "info_rss_bytes": 9748480,
+          "used_memory_bytes": 2279284
+        },
+        {
+          "t_rel_s": 15.77,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 9504,
+          "info_rss_bytes": 9732096,
+          "used_memory_bytes": 2277268
+        },
+        {
+          "t_rel_s": 17.3,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 51216,
+          "info_rss_bytes": 52445184,
+          "used_memory_bytes": 2468308
+        },
+        {
+          "t_rel_s": 17.3,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 41936,
+          "info_rss_bytes": 42942464,
+          "used_memory_bytes": 2492692
+        },
+        {
+          "t_rel_s": 17.3,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 40704,
+          "info_rss_bytes": 41680896,
+          "used_memory_bytes": 2486260
+        },
+        {
+          "t_rel_s": 17.3,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 9632,
+          "info_rss_bytes": 9863168,
+          "used_memory_bytes": 2469844
+        },
+        {
+          "t_rel_s": 17.3,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 9616,
+          "info_rss_bytes": 9846784,
+          "used_memory_bytes": 2494228
+        },
+        {
+          "t_rel_s": 17.3,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 9584,
+          "info_rss_bytes": 9814016,
+          "used_memory_bytes": 2487220
+        },
+        {
+          "t_rel_s": 18.84,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 50336,
+          "info_rss_bytes": 51544064,
+          "used_memory_bytes": 2709748
+        },
+        {
+          "t_rel_s": 18.84,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 41376,
+          "info_rss_bytes": 42369024,
+          "used_memory_bytes": 2733940
+        },
+        {
+          "t_rel_s": 18.84,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 39824,
+          "info_rss_bytes": 40779776,
+          "used_memory_bytes": 2724582
+        },
+        {
+          "t_rel_s": 18.84,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 8768,
+          "info_rss_bytes": 8978432,
+          "used_memory_bytes": 2711092
+        },
+        {
+          "t_rel_s": 18.84,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 8752,
+          "info_rss_bytes": 8962048,
+          "used_memory_bytes": 2735284
+        },
+        {
+          "t_rel_s": 18.84,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 8736,
+          "info_rss_bytes": 8945664,
+          "used_memory_bytes": 2726164
+        },
+        {
+          "t_rel_s": 20.37,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 32608,
+          "info_rss_bytes": 33390592,
+          "used_memory_bytes": 2875060
+        },
+        {
+          "t_rel_s": 20.37,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 28448,
+          "info_rss_bytes": 29130752,
+          "used_memory_bytes": 2902324
+        },
+        {
+          "t_rel_s": 20.37,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 27440,
+          "info_rss_bytes": 28098560,
+          "used_memory_bytes": 2891284
+        },
+        {
+          "t_rel_s": 20.37,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 8928,
+          "info_rss_bytes": 9142272,
+          "used_memory_bytes": 2876838
+        },
+        {
+          "t_rel_s": 20.37,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 8944,
+          "info_rss_bytes": 9158656,
+          "used_memory_bytes": 2903572
+        },
+        {
+          "t_rel_s": 20.37,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 8912,
+          "info_rss_bytes": 9125888,
+          "used_memory_bytes": 2892340
+        },
+        {
+          "t_rel_s": 21.91,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 34160,
+          "info_rss_bytes": 34979840,
+          "used_memory_bytes": 3094708
+        },
+        {
+          "t_rel_s": 21.91,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 30016,
+          "info_rss_bytes": 30736384,
+          "used_memory_bytes": 3115636
+        },
+        {
+          "t_rel_s": 21.91,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 28784,
+          "info_rss_bytes": 29474816,
+          "used_memory_bytes": 3101620
+        },
+        {
+          "t_rel_s": 21.91,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 9136,
+          "info_rss_bytes": 9355264,
+          "used_memory_bytes": 3095764
+        },
+        {
+          "t_rel_s": 21.91,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 9152,
+          "info_rss_bytes": 9371648,
+          "used_memory_bytes": 3116884
+        },
+        {
+          "t_rel_s": 21.91,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 9104,
+          "info_rss_bytes": 9322496,
+          "used_memory_bytes": 3102292
+        },
+        {
+          "t_rel_s": 23.44,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 35696,
+          "info_rss_bytes": 36552704,
+          "used_memory_bytes": 3304660
+        },
+        {
+          "t_rel_s": 23.44,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 31120,
+          "info_rss_bytes": 31866880,
+          "used_memory_bytes": 3330292
+        },
+        {
+          "t_rel_s": 23.44,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 29088,
+          "info_rss_bytes": 29786112,
+          "used_memory_bytes": 3308212
+        },
+        {
+          "t_rel_s": 23.44,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 9392,
+          "info_rss_bytes": 9617408,
+          "used_memory_bytes": 3305812
+        },
+        {
+          "t_rel_s": 23.44,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 9408,
+          "info_rss_bytes": 9633792,
+          "used_memory_bytes": 3331398
+        },
+        {
+          "t_rel_s": 23.44,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 9392,
+          "info_rss_bytes": 9617408,
+          "used_memory_bytes": 3309460
+        },
+        {
+          "t_rel_s": 24.97,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 35408,
+          "info_rss_bytes": 36257792,
+          "used_memory_bytes": 3477268
+        },
+        {
+          "t_rel_s": 24.97,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 23920,
+          "info_rss_bytes": 24494080,
+          "used_memory_bytes": 3499348
+        },
+        {
+          "t_rel_s": 24.97,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 22768,
+          "info_rss_bytes": 23314432,
+          "used_memory_bytes": 3480052
+        },
+        {
+          "t_rel_s": 24.97,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 9952,
+          "info_rss_bytes": 10190848,
+          "used_memory_bytes": 3478470
+        },
+        {
+          "t_rel_s": 24.97,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 10096,
+          "info_rss_bytes": 10338304,
+          "used_memory_bytes": 3500358
+        },
+        {
+          "t_rel_s": 24.97,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 9904,
+          "info_rss_bytes": 10141696,
+          "used_memory_bytes": 3481492
+        },
+        {
+          "t_rel_s": 26.51,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 37904,
+          "info_rss_bytes": 38813696,
+          "used_memory_bytes": 3699116
+        },
+        {
+          "t_rel_s": 26.51,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 26384,
+          "info_rss_bytes": 27017216,
+          "used_memory_bytes": 3702772
+        },
+        {
+          "t_rel_s": 26.51,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 25248,
+          "info_rss_bytes": 25853952,
+          "used_memory_bytes": 3693172
+        },
+        {
+          "t_rel_s": 26.51,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 11072,
+          "info_rss_bytes": 11337728,
+          "used_memory_bytes": 3699980
+        },
+        {
+          "t_rel_s": 26.51,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 11184,
+          "info_rss_bytes": 11485184,
+          "used_memory_bytes": 3703636
+        },
+        {
+          "t_rel_s": 26.51,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 11088,
+          "info_rss_bytes": 11354112,
+          "used_memory_bytes": 3694228
+        },
+        {
+          "t_rel_s": 28.04,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 39808,
+          "info_rss_bytes": 40763392,
+          "used_memory_bytes": 3911572
+        },
+        {
+          "t_rel_s": 28.04,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 28288,
+          "info_rss_bytes": 28966912,
+          "used_memory_bytes": 3917236
+        },
+        {
+          "t_rel_s": 28.04,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 27056,
+          "info_rss_bytes": 27705344,
+          "used_memory_bytes": 3912724
+        },
+        {
+          "t_rel_s": 28.04,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 11600,
+          "info_rss_bytes": 11878400,
+          "used_memory_bytes": 3912428
+        },
+        {
+          "t_rel_s": 28.04,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 11712,
+          "info_rss_bytes": 11993088,
+          "used_memory_bytes": 3918388
+        },
+        {
+          "t_rel_s": 28.04,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 11520,
+          "info_rss_bytes": 11796480,
+          "used_memory_bytes": 3913780
+        },
+        {
+          "t_rel_s": 29.57,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 41168,
+          "info_rss_bytes": 42156032,
+          "used_memory_bytes": 4116244
+        },
+        {
+          "t_rel_s": 29.57,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 29632,
+          "info_rss_bytes": 30343168,
+          "used_memory_bytes": 4131412
+        },
+        {
+          "t_rel_s": 29.57,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 28432,
+          "info_rss_bytes": 29114368,
+          "used_memory_bytes": 4120852
+        },
+        {
+          "t_rel_s": 29.57,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 11648,
+          "info_rss_bytes": 11927552,
+          "used_memory_bytes": 4117684
+        },
+        {
+          "t_rel_s": 29.57,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 11776,
+          "info_rss_bytes": 12058624,
+          "used_memory_bytes": 4132748
+        },
+        {
+          "t_rel_s": 29.57,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 11568,
+          "info_rss_bytes": 11845632,
+          "used_memory_bytes": 4122100
+        },
+        {
+          "t_rel_s": 31.1,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 42640,
+          "info_rss_bytes": 43663360,
+          "used_memory_bytes": 4333684
+        },
+        {
+          "t_rel_s": 31.1,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 30928,
+          "info_rss_bytes": 31670272,
+          "used_memory_bytes": 4344532
+        },
+        {
+          "t_rel_s": 31.1,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 29920,
+          "info_rss_bytes": 30638080,
+          "used_memory_bytes": 4325708
+        },
+        {
+          "t_rel_s": 31.1,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 11664,
+          "info_rss_bytes": 11943936,
+          "used_memory_bytes": 4334836
+        },
+        {
+          "t_rel_s": 31.1,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 11792,
+          "info_rss_bytes": 12075008,
+          "used_memory_bytes": 4345972
+        },
+        {
+          "t_rel_s": 31.1,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 11584,
+          "info_rss_bytes": 11862016,
+          "used_memory_bytes": 4326580
+        },
+        {
+          "t_rel_s": 32.64,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 44160,
+          "info_rss_bytes": 45219840,
+          "used_memory_bytes": 4539700
+        },
+        {
+          "t_rel_s": 32.64,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 31456,
+          "info_rss_bytes": 32210944,
+          "used_memory_bytes": 4553140
+        },
+        {
+          "t_rel_s": 32.64,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 30624,
+          "info_rss_bytes": 31358976,
+          "used_memory_bytes": 4538548
+        },
+        {
+          "t_rel_s": 32.64,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 11664,
+          "info_rss_bytes": 11943936,
+          "used_memory_bytes": 4540948
+        },
+        {
+          "t_rel_s": 32.64,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 11808,
+          "info_rss_bytes": 12091392,
+          "used_memory_bytes": 4554580
+        },
+        {
+          "t_rel_s": 32.64,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 11584,
+          "info_rss_bytes": 11862016,
+          "used_memory_bytes": 4539700
+        },
+        {
+          "t_rel_s": 34.17,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 44896,
+          "info_rss_bytes": 45973504,
+          "used_memory_bytes": 4747060
+        },
+        {
+          "t_rel_s": 34.17,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 31472,
+          "info_rss_bytes": 32227328,
+          "used_memory_bytes": 4763284
+        },
+        {
+          "t_rel_s": 34.17,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 30848,
+          "info_rss_bytes": 31588352,
+          "used_memory_bytes": 4749652
+        },
+        {
+          "t_rel_s": 34.17,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 11744,
+          "info_rss_bytes": 12025856,
+          "used_memory_bytes": 4747924
+        },
+        {
+          "t_rel_s": 34.17,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 11856,
+          "info_rss_bytes": 12140544,
+          "used_memory_bytes": 4765108
+        },
+        {
+          "t_rel_s": 34.17,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 11696,
+          "info_rss_bytes": 11976704,
+          "used_memory_bytes": 4750516
+        },
+        {
+          "t_rel_s": 35.7,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 45104,
+          "info_rss_bytes": 46186496,
+          "used_memory_bytes": 4953748
+        },
+        {
+          "t_rel_s": 35.7,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 31632,
+          "info_rss_bytes": 32391168,
+          "used_memory_bytes": 4972276
+        },
+        {
+          "t_rel_s": 35.7,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 31040,
+          "info_rss_bytes": 31784960,
+          "used_memory_bytes": 4959988
+        },
+        {
+          "t_rel_s": 35.7,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 11952,
+          "info_rss_bytes": 12238848,
+          "used_memory_bytes": 4955668
+        },
+        {
+          "t_rel_s": 35.7,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 12016,
+          "info_rss_bytes": 12304384,
+          "used_memory_bytes": 4973620
+        },
+        {
+          "t_rel_s": 35.7,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 11888,
+          "info_rss_bytes": 12173312,
+          "used_memory_bytes": 4961428
+        },
+        {
+          "t_rel_s": 37.24,
+          "node": "n0",
+          "pid": 90768,
+          "os_rss_kb": 45328,
+          "info_rss_bytes": 46415872,
+          "used_memory_bytes": 5169652
+        },
+        {
+          "t_rel_s": 37.24,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 31856,
+          "info_rss_bytes": 32620544,
+          "used_memory_bytes": 5190868
+        },
+        {
+          "t_rel_s": 37.24,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 31248,
+          "info_rss_bytes": 31997952,
+          "used_memory_bytes": 5165332
+        },
+        {
+          "t_rel_s": 37.24,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 12192,
+          "info_rss_bytes": 12484608,
+          "used_memory_bytes": 5170996
+        },
+        {
+          "t_rel_s": 37.24,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 12224,
+          "info_rss_bytes": 12517376,
+          "used_memory_bytes": 5191732
+        },
+        {
+          "t_rel_s": 37.24,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 12112,
+          "info_rss_bytes": 12402688,
+          "used_memory_bytes": 5166484
+        },
+        {
+          "t_rel_s": 39.33,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 20800,
+          "info_rss_bytes": 21299200,
+          "used_memory_bytes": 5257416
+        },
+        {
+          "t_rel_s": 39.33,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 32432,
+          "info_rss_bytes": 33210368,
+          "used_memory_bytes": 5270806
+        },
+        {
+          "t_rel_s": 39.33,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 31728,
+          "info_rss_bytes": 32489472,
+          "used_memory_bytes": 5245366
+        },
+        {
+          "t_rel_s": 39.33,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 24544,
+          "info_rss_bytes": 25133056,
+          "used_memory_bytes": 5258326
+        },
+        {
+          "t_rel_s": 39.33,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 12480,
+          "info_rss_bytes": 12779520,
+          "used_memory_bytes": 5271624
+        },
+        {
+          "t_rel_s": 39.33,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 12336,
+          "info_rss_bytes": 12632064,
+          "used_memory_bytes": 5246710
+        },
+        {
+          "t_rel_s": 39.36,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 20816,
+          "info_rss_bytes": 21315584,
+          "used_memory_bytes": 5259478
+        },
+        {
+          "t_rel_s": 39.36,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 32432,
+          "info_rss_bytes": 33210368,
+          "used_memory_bytes": 5272726
+        },
+        {
+          "t_rel_s": 39.36,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 31728,
+          "info_rss_bytes": 32489472,
+          "used_memory_bytes": 5247478
+        },
+        {
+          "t_rel_s": 39.36,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 24560,
+          "info_rss_bytes": 25149440,
+          "used_memory_bytes": 5260726
+        },
+        {
+          "t_rel_s": 39.36,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 12480,
+          "info_rss_bytes": 12779520,
+          "used_memory_bytes": 5273782
+        },
+        {
+          "t_rel_s": 39.36,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 12336,
+          "info_rss_bytes": 12632064,
+          "used_memory_bytes": 5248726
+        },
+        {
+          "t_rel_s": 40.89,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 21968,
+          "info_rss_bytes": 22495232,
+          "used_memory_bytes": 5464246
+        },
+        {
+          "t_rel_s": 40.89,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 32544,
+          "info_rss_bytes": 33325056,
+          "used_memory_bytes": 5487094
+        },
+        {
+          "t_rel_s": 40.89,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 31824,
+          "info_rss_bytes": 32587776,
+          "used_memory_bytes": 5458870
+        },
+        {
+          "t_rel_s": 40.89,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 27568,
+          "info_rss_bytes": 28229632,
+          "used_memory_bytes": 5465198
+        },
+        {
+          "t_rel_s": 40.89,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 12720,
+          "info_rss_bytes": 13041664,
+          "used_memory_bytes": 5488150
+        },
+        {
+          "t_rel_s": 40.89,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 12544,
+          "info_rss_bytes": 12845056,
+          "used_memory_bytes": 5459926
+        },
+        {
+          "t_rel_s": 42.42,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 22128,
+          "info_rss_bytes": 22659072,
+          "used_memory_bytes": 5671702
+        },
+        {
+          "t_rel_s": 42.42,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 32704,
+          "info_rss_bytes": 33488896,
+          "used_memory_bytes": 5704150
+        },
+        {
+          "t_rel_s": 42.42,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 32064,
+          "info_rss_bytes": 32833536,
+          "used_memory_bytes": 5668584
+        },
+        {
+          "t_rel_s": 42.42,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 30624,
+          "info_rss_bytes": 31358976,
+          "used_memory_bytes": 5672278
+        },
+        {
+          "t_rel_s": 42.42,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 12944,
+          "info_rss_bytes": 13254656,
+          "used_memory_bytes": 5705398
+        },
+        {
+          "t_rel_s": 42.42,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 12784,
+          "info_rss_bytes": 13090816,
+          "used_memory_bytes": 5670024
+        },
+        {
+          "t_rel_s": 43.95,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 22352,
+          "info_rss_bytes": 22888448,
+          "used_memory_bytes": 5889000
+        },
+        {
+          "t_rel_s": 43.95,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 32912,
+          "info_rss_bytes": 33701888,
+          "used_memory_bytes": 5919862
+        },
+        {
+          "t_rel_s": 43.95,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 32288,
+          "info_rss_bytes": 33062912,
+          "used_memory_bytes": 5888566
+        },
+        {
+          "t_rel_s": 43.95,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 31984,
+          "info_rss_bytes": 32751616,
+          "used_memory_bytes": 5890870
+        },
+        {
+          "t_rel_s": 43.95,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 13168,
+          "info_rss_bytes": 13484032,
+          "used_memory_bytes": 5921302
+        },
+        {
+          "t_rel_s": 43.95,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 13008,
+          "info_rss_bytes": 13320192,
+          "used_memory_bytes": 5889910
+        },
+        {
+          "t_rel_s": 45.49,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 22528,
+          "info_rss_bytes": 23068672,
+          "used_memory_bytes": 6089302
+        },
+        {
+          "t_rel_s": 45.49,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 33104,
+          "info_rss_bytes": 33898496,
+          "used_memory_bytes": 6129622
+        },
+        {
+          "t_rel_s": 45.49,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 32480,
+          "info_rss_bytes": 33259520,
+          "used_memory_bytes": 6098806
+        },
+        {
+          "t_rel_s": 45.49,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 37904,
+          "info_rss_bytes": 38813696,
+          "used_memory_bytes": 6090358
+        },
+        {
+          "t_rel_s": 45.49,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 13360,
+          "info_rss_bytes": 13680640,
+          "used_memory_bytes": 6130678
+        },
+        {
+          "t_rel_s": 45.49,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 13216,
+          "info_rss_bytes": 13533184,
+          "used_memory_bytes": 6099670
+        },
+        {
+          "t_rel_s": 47.02,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 22528,
+          "info_rss_bytes": 23068672,
+          "used_memory_bytes": 6301454
+        },
+        {
+          "t_rel_s": 47.02,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 33328,
+          "info_rss_bytes": 34127872,
+          "used_memory_bytes": 6344470
+        },
+        {
+          "t_rel_s": 47.02,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 32720,
+          "info_rss_bytes": 33505280,
+          "used_memory_bytes": 6307126
+        },
+        {
+          "t_rel_s": 47.02,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 39216,
+          "info_rss_bytes": 40157184,
+          "used_memory_bytes": 6302614
+        },
+        {
+          "t_rel_s": 47.02,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 13584,
+          "info_rss_bytes": 13910016,
+          "used_memory_bytes": 6345664
+        },
+        {
+          "t_rel_s": 47.02,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 13440,
+          "info_rss_bytes": 13762560,
+          "used_memory_bytes": 6308374
+        },
+        {
+          "t_rel_s": 48.56,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 22704,
+          "info_rss_bytes": 23248896,
+          "used_memory_bytes": 6512086
+        },
+        {
+          "t_rel_s": 48.56,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 33552,
+          "info_rss_bytes": 34357248,
+          "used_memory_bytes": 6558166
+        },
+        {
+          "t_rel_s": 48.56,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 32896,
+          "info_rss_bytes": 33685504,
+          "used_memory_bytes": 6519670
+        },
+        {
+          "t_rel_s": 48.56,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 40528,
+          "info_rss_bytes": 41500672,
+          "used_memory_bytes": 6512854
+        },
+        {
+          "t_rel_s": 48.56,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 13808,
+          "info_rss_bytes": 14139392,
+          "used_memory_bytes": 6559318
+        },
+        {
+          "t_rel_s": 48.56,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 13712,
+          "info_rss_bytes": 14041088,
+          "used_memory_bytes": 6520822
+        },
+        {
+          "t_rel_s": 50.09,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 23280,
+          "info_rss_bytes": 23838720,
+          "used_memory_bytes": 6722326
+        },
+        {
+          "t_rel_s": 50.09,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 34096,
+          "info_rss_bytes": 34914304,
+          "used_memory_bytes": 6766862
+        },
+        {
+          "t_rel_s": 50.09,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 33216,
+          "info_rss_bytes": 34013184,
+          "used_memory_bytes": 6730678
+        },
+        {
+          "t_rel_s": 50.09,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 51200,
+          "info_rss_bytes": 52428800,
+          "used_memory_bytes": 6722806
+        },
+        {
+          "t_rel_s": 50.09,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 14352,
+          "info_rss_bytes": 14696448,
+          "used_memory_bytes": 6767734
+        },
+        {
+          "t_rel_s": 50.09,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 14160,
+          "info_rss_bytes": 14499840,
+          "used_memory_bytes": 6731926
+        },
+        {
+          "t_rel_s": 51.62,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 24064,
+          "info_rss_bytes": 24641536,
+          "used_memory_bytes": 6933288
+        },
+        {
+          "t_rel_s": 51.62,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 35536,
+          "info_rss_bytes": 36388864,
+          "used_memory_bytes": 6978542
+        },
+        {
+          "t_rel_s": 51.62,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 33776,
+          "info_rss_bytes": 34586624,
+          "used_memory_bytes": 6936598
+        },
+        {
+          "t_rel_s": 51.62,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 52768,
+          "info_rss_bytes": 54034432,
+          "used_memory_bytes": 6934390
+        },
+        {
+          "t_rel_s": 51.62,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 15872,
+          "info_rss_bytes": 16252928,
+          "used_memory_bytes": 6979656
+        },
+        {
+          "t_rel_s": 51.62,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 14832,
+          "info_rss_bytes": 15187968,
+          "used_memory_bytes": 6937654
+        },
+        {
+          "t_rel_s": 53.16,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 25936,
+          "info_rss_bytes": 26558464,
+          "used_memory_bytes": 7146550
+        },
+        {
+          "t_rel_s": 53.16,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 36992,
+          "info_rss_bytes": 37879808,
+          "used_memory_bytes": 7193686
+        },
+        {
+          "t_rel_s": 53.16,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 35744,
+          "info_rss_bytes": 36601856,
+          "used_memory_bytes": 7146934
+        },
+        {
+          "t_rel_s": 53.16,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 54240,
+          "info_rss_bytes": 55541760,
+          "used_memory_bytes": 7147510
+        },
+        {
+          "t_rel_s": 53.16,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 17312,
+          "info_rss_bytes": 17727488,
+          "used_memory_bytes": 7194454
+        },
+        {
+          "t_rel_s": 53.16,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 17024,
+          "info_rss_bytes": 17432576,
+          "used_memory_bytes": 7148366
+        },
+        {
+          "t_rel_s": 54.69,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26336,
+          "info_rss_bytes": 26968064,
+          "used_memory_bytes": 7357750
+        },
+        {
+          "t_rel_s": 54.69,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 38032,
+          "info_rss_bytes": 38944768,
+          "used_memory_bytes": 7402198
+        },
+        {
+          "t_rel_s": 54.69,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 36656,
+          "info_rss_bytes": 37535744,
+          "used_memory_bytes": 7354390
+        },
+        {
+          "t_rel_s": 54.69,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 55712,
+          "info_rss_bytes": 57049088,
+          "used_memory_bytes": 7358902
+        },
+        {
+          "t_rel_s": 54.69,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18368,
+          "info_rss_bytes": 18808832,
+          "used_memory_bytes": 7403254
+        },
+        {
+          "t_rel_s": 54.69,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18096,
+          "info_rss_bytes": 18530304,
+          "used_memory_bytes": 7355158
+        },
+        {
+          "t_rel_s": 56.22,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26528,
+          "info_rss_bytes": 27164672,
+          "used_memory_bytes": 7561654
+        },
+        {
+          "t_rel_s": 56.22,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 38320,
+          "info_rss_bytes": 39239680,
+          "used_memory_bytes": 7613014
+        },
+        {
+          "t_rel_s": 56.22,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 36864,
+          "info_rss_bytes": 37748736,
+          "used_memory_bytes": 7559158
+        },
+        {
+          "t_rel_s": 56.22,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 57136,
+          "info_rss_bytes": 58507264,
+          "used_memory_bytes": 7562998
+        },
+        {
+          "t_rel_s": 56.22,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18480,
+          "info_rss_bytes": 18923520,
+          "used_memory_bytes": 7615030
+        },
+        {
+          "t_rel_s": 56.22,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18336,
+          "info_rss_bytes": 18776064,
+          "used_memory_bytes": 7560118
+        },
+        {
+          "t_rel_s": 57.76,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26656,
+          "info_rss_bytes": 27295744,
+          "used_memory_bytes": 7767190
+        },
+        {
+          "t_rel_s": 57.76,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 38544,
+          "info_rss_bytes": 39469056,
+          "used_memory_bytes": 7815478
+        },
+        {
+          "t_rel_s": 57.76,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 37072,
+          "info_rss_bytes": 37961728,
+          "used_memory_bytes": 7769782
+        },
+        {
+          "t_rel_s": 57.76,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 58432,
+          "info_rss_bytes": 59834368,
+          "used_memory_bytes": 7768054
+        },
+        {
+          "t_rel_s": 57.76,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18528,
+          "info_rss_bytes": 18972672,
+          "used_memory_bytes": 7816918
+        },
+        {
+          "t_rel_s": 57.76,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18544,
+          "info_rss_bytes": 18989056,
+          "used_memory_bytes": 7771030
+        },
+        {
+          "t_rel_s": 59.29,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26656,
+          "info_rss_bytes": 27295744,
+          "used_memory_bytes": 7985878
+        },
+        {
+          "t_rel_s": 59.29,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 38784,
+          "info_rss_bytes": 39714816,
+          "used_memory_bytes": 8028022
+        },
+        {
+          "t_rel_s": 59.29,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 37280,
+          "info_rss_bytes": 38174720,
+          "used_memory_bytes": 7979926
+        },
+        {
+          "t_rel_s": 59.29,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 59744,
+          "info_rss_bytes": 61177856,
+          "used_memory_bytes": 7986934
+        },
+        {
+          "t_rel_s": 59.29,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18528,
+          "info_rss_bytes": 18972672,
+          "used_memory_bytes": 8029366
+        },
+        {
+          "t_rel_s": 59.29,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18608,
+          "info_rss_bytes": 19054592,
+          "used_memory_bytes": 7981366
+        },
+        {
+          "t_rel_s": 60.82,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26672,
+          "info_rss_bytes": 27312128,
+          "used_memory_bytes": 8195446
+        },
+        {
+          "t_rel_s": 60.82,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 38976,
+          "info_rss_bytes": 39911424,
+          "used_memory_bytes": 8233558
+        },
+        {
+          "t_rel_s": 60.82,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 37488,
+          "info_rss_bytes": 38387712,
+          "used_memory_bytes": 8188872
+        },
+        {
+          "t_rel_s": 60.82,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 8197078
+        },
+        {
+          "t_rel_s": 60.82,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18528,
+          "info_rss_bytes": 18972672,
+          "used_memory_bytes": 8234518
+        },
+        {
+          "t_rel_s": 60.82,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18624,
+          "info_rss_bytes": 19070976,
+          "used_memory_bytes": 8189878
+        },
+        {
+          "t_rel_s": 62.35,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26672,
+          "info_rss_bytes": 27312128,
+          "used_memory_bytes": 8394696
+        },
+        {
+          "t_rel_s": 62.35,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 39184,
+          "info_rss_bytes": 40124416,
+          "used_memory_bytes": 8444278
+        },
+        {
+          "t_rel_s": 62.35,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 37712,
+          "info_rss_bytes": 38617088,
+          "used_memory_bytes": 8402326
+        },
+        {
+          "t_rel_s": 62.35,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 8395702
+        },
+        {
+          "t_rel_s": 62.35,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18528,
+          "info_rss_bytes": 18972672,
+          "used_memory_bytes": 8444758
+        },
+        {
+          "t_rel_s": 62.35,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18624,
+          "info_rss_bytes": 19070976,
+          "used_memory_bytes": 8403478
+        },
+        {
+          "t_rel_s": 63.89,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26688,
+          "info_rss_bytes": 27328512,
+          "used_memory_bytes": 8611798
+        },
+        {
+          "t_rel_s": 63.89,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 39408,
+          "info_rss_bytes": 40353792,
+          "used_memory_bytes": 8654998
+        },
+        {
+          "t_rel_s": 63.89,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 37904,
+          "info_rss_bytes": 38813696,
+          "used_memory_bytes": 8614294
+        },
+        {
+          "t_rel_s": 63.89,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 8612662
+        },
+        {
+          "t_rel_s": 63.89,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18528,
+          "info_rss_bytes": 18972672,
+          "used_memory_bytes": 8655958
+        },
+        {
+          "t_rel_s": 63.89,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18624,
+          "info_rss_bytes": 19070976,
+          "used_memory_bytes": 8615734
+        },
+        {
+          "t_rel_s": 65.42,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26704,
+          "info_rss_bytes": 27344896,
+          "used_memory_bytes": 8822806
+        },
+        {
+          "t_rel_s": 65.42,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 39600,
+          "info_rss_bytes": 40550400,
+          "used_memory_bytes": 8861782
+        },
+        {
+          "t_rel_s": 65.42,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 38160,
+          "info_rss_bytes": 39075840,
+          "used_memory_bytes": 8831158
+        },
+        {
+          "t_rel_s": 65.42,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 8824054
+        },
+        {
+          "t_rel_s": 65.42,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18640,
+          "info_rss_bytes": 19087360,
+          "used_memory_bytes": 8862838
+        },
+        {
+          "t_rel_s": 65.42,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18624,
+          "info_rss_bytes": 19070976,
+          "used_memory_bytes": 8832406
+        },
+        {
+          "t_rel_s": 66.96,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26704,
+          "info_rss_bytes": 27344896,
+          "used_memory_bytes": 9034774
+        },
+        {
+          "t_rel_s": 66.96,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 39808,
+          "info_rss_bytes": 40763392,
+          "used_memory_bytes": 9071734
+        },
+        {
+          "t_rel_s": 66.96,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 38336,
+          "info_rss_bytes": 39256064,
+          "used_memory_bytes": 9041782
+        },
+        {
+          "t_rel_s": 66.96,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 9035350
+        },
+        {
+          "t_rel_s": 66.96,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18736,
+          "info_rss_bytes": 19185664,
+          "used_memory_bytes": 9072790
+        },
+        {
+          "t_rel_s": 66.96,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18672,
+          "info_rss_bytes": 19120128,
+          "used_memory_bytes": 9042350
+        },
+        {
+          "t_rel_s": 68.49,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26752,
+          "info_rss_bytes": 27394048,
+          "used_memory_bytes": 9249142
+        },
+        {
+          "t_rel_s": 68.49,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 40016,
+          "info_rss_bytes": 40976384,
+          "used_memory_bytes": 9287446
+        },
+        {
+          "t_rel_s": 68.49,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 38560,
+          "info_rss_bytes": 39485440,
+          "used_memory_bytes": 9256726
+        },
+        {
+          "t_rel_s": 68.49,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 9250006
+        },
+        {
+          "t_rel_s": 68.49,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 18848,
+          "info_rss_bytes": 19300352,
+          "used_memory_bytes": 9288598
+        },
+        {
+          "t_rel_s": 68.49,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18768,
+          "info_rss_bytes": 19218432,
+          "used_memory_bytes": 9257736
+        },
+        {
+          "t_rel_s": 70.02,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26896,
+          "info_rss_bytes": 27541504,
+          "used_memory_bytes": 9455926
+        },
+        {
+          "t_rel_s": 70.02,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 40240,
+          "info_rss_bytes": 41205760,
+          "used_memory_bytes": 9500566
+        },
+        {
+          "t_rel_s": 70.02,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 38752,
+          "info_rss_bytes": 39682048,
+          "used_memory_bytes": 9463894
+        },
+        {
+          "t_rel_s": 70.02,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 9457654
+        },
+        {
+          "t_rel_s": 70.02,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 19088,
+          "info_rss_bytes": 19546112,
+          "used_memory_bytes": 9501718
+        },
+        {
+          "t_rel_s": 70.02,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 18992,
+          "info_rss_bytes": 19447808,
+          "used_memory_bytes": 9464854
+        },
+        {
+          "t_rel_s": 71.56,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26896,
+          "info_rss_bytes": 27541504,
+          "used_memory_bytes": 9666742
+        },
+        {
+          "t_rel_s": 71.56,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 40448,
+          "info_rss_bytes": 41418752,
+          "used_memory_bytes": 9715990
+        },
+        {
+          "t_rel_s": 71.56,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 38976,
+          "info_rss_bytes": 39911424,
+          "used_memory_bytes": 9673558
+        },
+        {
+          "t_rel_s": 71.56,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 9667702
+        },
+        {
+          "t_rel_s": 71.56,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 19296,
+          "info_rss_bytes": 19759104,
+          "used_memory_bytes": 9717142
+        },
+        {
+          "t_rel_s": 71.56,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 19200,
+          "info_rss_bytes": 19660800,
+          "used_memory_bytes": 9675190
+        },
+        {
+          "t_rel_s": 73.09,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26896,
+          "info_rss_bytes": 27541504,
+          "used_memory_bytes": 9875734
+        },
+        {
+          "t_rel_s": 73.09,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 40656,
+          "info_rss_bytes": 41631744,
+          "used_memory_bytes": 9931798
+        },
+        {
+          "t_rel_s": 73.09,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 39200,
+          "info_rss_bytes": 40140800,
+          "used_memory_bytes": 9888886
+        },
+        {
+          "t_rel_s": 73.09,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60432,
+          "info_rss_bytes": 61882368,
+          "used_memory_bytes": 9877270
+        },
+        {
+          "t_rel_s": 73.09,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 19520,
+          "info_rss_bytes": 19988480,
+          "used_memory_bytes": 9933046
+        },
+        {
+          "t_rel_s": 73.09,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 19408,
+          "info_rss_bytes": 19873792,
+          "used_memory_bytes": 9889366
+        },
+        {
+          "t_rel_s": 74.63,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26912,
+          "info_rss_bytes": 27557888,
+          "used_memory_bytes": 10089718
+        },
+        {
+          "t_rel_s": 74.63,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 40864,
+          "info_rss_bytes": 41844736,
+          "used_memory_bytes": 10145014
+        },
+        {
+          "t_rel_s": 74.63,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 39392,
+          "info_rss_bytes": 40337408,
+          "used_memory_bytes": 10107958
+        },
+        {
+          "t_rel_s": 74.63,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60496,
+          "info_rss_bytes": 61947904,
+          "used_memory_bytes": 10090774
+        },
+        {
+          "t_rel_s": 74.63,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 19728,
+          "info_rss_bytes": 20201472,
+          "used_memory_bytes": 10145966
+        },
+        {
+          "t_rel_s": 74.63,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 19632,
+          "info_rss_bytes": 20103168,
+          "used_memory_bytes": 10109110
+        },
+        {
+          "t_rel_s": 76.16,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26944,
+          "info_rss_bytes": 27590656,
+          "used_memory_bytes": 10312726
+        },
+        {
+          "t_rel_s": 76.16,
+          "node": "n1",
+          "pid": 90769,
+          "os_rss_kb": 41088,
+          "info_rss_bytes": 42074112,
+          "used_memory_bytes": 10361782
+        },
+        {
+          "t_rel_s": 76.16,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 39648,
+          "info_rss_bytes": 40599552,
+          "used_memory_bytes": 10327414
+        },
+        {
+          "t_rel_s": 76.16,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60496,
+          "info_rss_bytes": 61947904,
+          "used_memory_bytes": 10314166
+        },
+        {
+          "t_rel_s": 76.16,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 19936,
+          "info_rss_bytes": 20414464,
+          "used_memory_bytes": 10363222
+        },
+        {
+          "t_rel_s": 76.16,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 19840,
+          "info_rss_bytes": 20316160,
+          "used_memory_bytes": 10328470
+        },
+        {
+          "t_rel_s": 78.48,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26960,
+          "info_rss_bytes": 27607040,
+          "used_memory_bytes": 10412920
+        },
+        {
+          "t_rel_s": 78.48,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 34336,
+          "info_rss_bytes": 35160064,
+          "used_memory_bytes": 10457848
+        },
+        {
+          "t_rel_s": 78.48,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 40336,
+          "info_rss_bytes": 41304064,
+          "used_memory_bytes": 10423960
+        },
+        {
+          "t_rel_s": 78.48,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 10413488
+        },
+        {
+          "t_rel_s": 78.48,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 43760,
+          "info_rss_bytes": 44810240,
+          "used_memory_bytes": 10459000
+        },
+        {
+          "t_rel_s": 78.48,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 19952,
+          "info_rss_bytes": 20430848,
+          "used_memory_bytes": 10424632
+        },
+        {
+          "t_rel_s": 78.51,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 26960,
+          "info_rss_bytes": 27607040,
+          "used_memory_bytes": 10414168
+        },
+        {
+          "t_rel_s": 78.51,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 34352,
+          "info_rss_bytes": 35176448,
+          "used_memory_bytes": 10459768
+        },
+        {
+          "t_rel_s": 78.51,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 40352,
+          "info_rss_bytes": 41320448,
+          "used_memory_bytes": 10425008
+        },
+        {
+          "t_rel_s": 78.51,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 10414936
+        },
+        {
+          "t_rel_s": 78.51,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 43760,
+          "info_rss_bytes": 44810240,
+          "used_memory_bytes": 10460248
+        },
+        {
+          "t_rel_s": 78.51,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 19952,
+          "info_rss_bytes": 20430848,
+          "used_memory_bytes": 10425400
+        },
+        {
+          "t_rel_s": 80.04,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27072,
+          "info_rss_bytes": 27721728,
+          "used_memory_bytes": 10625272
+        },
+        {
+          "t_rel_s": 80.04,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 35824,
+          "info_rss_bytes": 36683776,
+          "used_memory_bytes": 10670008
+        },
+        {
+          "t_rel_s": 80.04,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 40384,
+          "info_rss_bytes": 41353216,
+          "used_memory_bytes": 10641488
+        },
+        {
+          "t_rel_s": 80.04,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 10626328
+        },
+        {
+          "t_rel_s": 80.04,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 45280,
+          "info_rss_bytes": 46366720,
+          "used_memory_bytes": 10670872
+        },
+        {
+          "t_rel_s": 80.04,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 20144,
+          "info_rss_bytes": 20627456,
+          "used_memory_bytes": 10642648
+        },
+        {
+          "t_rel_s": 81.58,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27168,
+          "info_rss_bytes": 27820032,
+          "used_memory_bytes": 10828696
+        },
+        {
+          "t_rel_s": 81.58,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 37296,
+          "info_rss_bytes": 38191104,
+          "used_memory_bytes": 10881400
+        },
+        {
+          "t_rel_s": 81.58,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 40416,
+          "info_rss_bytes": 41385984,
+          "used_memory_bytes": 10847696
+        },
+        {
+          "t_rel_s": 81.58,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 10829368
+        },
+        {
+          "t_rel_s": 81.58,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 47104,
+          "info_rss_bytes": 48234496,
+          "used_memory_bytes": 10882736
+        },
+        {
+          "t_rel_s": 81.58,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 20368,
+          "info_rss_bytes": 20856832,
+          "used_memory_bytes": 10847992
+        },
+        {
+          "t_rel_s": 83.11,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27168,
+          "info_rss_bytes": 27820032,
+          "used_memory_bytes": 11038264
+        },
+        {
+          "t_rel_s": 83.11,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 38784,
+          "info_rss_bytes": 39714816,
+          "used_memory_bytes": 11093176
+        },
+        {
+          "t_rel_s": 83.11,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 40624,
+          "info_rss_bytes": 41598976,
+          "used_memory_bytes": 11057080
+        },
+        {
+          "t_rel_s": 83.11,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 11039224
+        },
+        {
+          "t_rel_s": 83.11,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 47104,
+          "info_rss_bytes": 48234496,
+          "used_memory_bytes": 11094232
+        },
+        {
+          "t_rel_s": 83.11,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 20560,
+          "info_rss_bytes": 21053440,
+          "used_memory_bytes": 11058896
+        },
+        {
+          "t_rel_s": 84.65,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27360,
+          "info_rss_bytes": 28016640,
+          "used_memory_bytes": 11274616
+        },
+        {
+          "t_rel_s": 84.65,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 39232,
+          "info_rss_bytes": 40173568,
+          "used_memory_bytes": 11336440
+        },
+        {
+          "t_rel_s": 84.65,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 40864,
+          "info_rss_bytes": 41844736,
+          "used_memory_bytes": 11298232
+        },
+        {
+          "t_rel_s": 84.65,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 11275576
+        },
+        {
+          "t_rel_s": 84.65,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 52432,
+          "info_rss_bytes": 53690368,
+          "used_memory_bytes": 11337016
+        },
+        {
+          "t_rel_s": 84.65,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 20816,
+          "info_rss_bytes": 21315584,
+          "used_memory_bytes": 11298808
+        },
+        {
+          "t_rel_s": 86.19,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27536,
+          "info_rss_bytes": 28196864,
+          "used_memory_bytes": 11485816
+        },
+        {
+          "t_rel_s": 86.19,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 39248,
+          "info_rss_bytes": 40189952,
+          "used_memory_bytes": 11543704
+        },
+        {
+          "t_rel_s": 86.19,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 41008,
+          "info_rss_bytes": 41992192,
+          "used_memory_bytes": 11509528
+        },
+        {
+          "t_rel_s": 86.19,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 11486488
+        },
+        {
+          "t_rel_s": 86.19,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 53760,
+          "info_rss_bytes": 55050240,
+          "used_memory_bytes": 11544280
+        },
+        {
+          "t_rel_s": 86.19,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 21024,
+          "info_rss_bytes": 21528576,
+          "used_memory_bytes": 11510584
+        },
+        {
+          "t_rel_s": 87.72,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27584,
+          "info_rss_bytes": 28246016,
+          "used_memory_bytes": 11688952
+        },
+        {
+          "t_rel_s": 87.72,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 39328,
+          "info_rss_bytes": 40271872,
+          "used_memory_bytes": 11748568
+        },
+        {
+          "t_rel_s": 87.72,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 41232,
+          "info_rss_bytes": 42221568,
+          "used_memory_bytes": 11717944
+        },
+        {
+          "t_rel_s": 87.72,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 11689912
+        },
+        {
+          "t_rel_s": 87.72,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 55072,
+          "info_rss_bytes": 56393728,
+          "used_memory_bytes": 11749912
+        },
+        {
+          "t_rel_s": 87.72,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 21248,
+          "info_rss_bytes": 21757952,
+          "used_memory_bytes": 11719050
+        },
+        {
+          "t_rel_s": 89.26,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27584,
+          "info_rss_bytes": 28246016,
+          "used_memory_bytes": 11901112
+        },
+        {
+          "t_rel_s": 89.26,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 39472,
+          "info_rss_bytes": 40419328,
+          "used_memory_bytes": 11953528
+        },
+        {
+          "t_rel_s": 89.26,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 41440,
+          "info_rss_bytes": 42434560,
+          "used_memory_bytes": 11926314
+        },
+        {
+          "t_rel_s": 89.26,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 11903032
+        },
+        {
+          "t_rel_s": 89.26,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 56448,
+          "info_rss_bytes": 57802752,
+          "used_memory_bytes": 11954872
+        },
+        {
+          "t_rel_s": 89.26,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 21424,
+          "info_rss_bytes": 21938176,
+          "used_memory_bytes": 11927800
+        },
+        {
+          "t_rel_s": 90.79,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27712,
+          "info_rss_bytes": 28377088,
+          "used_memory_bytes": 12110872
+        },
+        {
+          "t_rel_s": 90.79,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 39664,
+          "info_rss_bytes": 40615936,
+          "used_memory_bytes": 12164440
+        },
+        {
+          "t_rel_s": 90.79,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 41648,
+          "info_rss_bytes": 42647552,
+          "used_memory_bytes": 12136408
+        },
+        {
+          "t_rel_s": 90.79,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 12112024
+        },
+        {
+          "t_rel_s": 90.79,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 68048,
+          "info_rss_bytes": 69681152,
+          "used_memory_bytes": 12165400
+        },
+        {
+          "t_rel_s": 90.79,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 21648,
+          "info_rss_bytes": 22167552,
+          "used_memory_bytes": 12137560
+        },
+        {
+          "t_rel_s": 92.33,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 27936,
+          "info_rss_bytes": 28606464,
+          "used_memory_bytes": 12326680
+        },
+        {
+          "t_rel_s": 92.33,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 39856,
+          "info_rss_bytes": 40812544,
+          "used_memory_bytes": 12366808
+        },
+        {
+          "t_rel_s": 92.33,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 41856,
+          "info_rss_bytes": 42860544,
+          "used_memory_bytes": 12347416
+        },
+        {
+          "t_rel_s": 92.33,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 12327536
+        },
+        {
+          "t_rel_s": 92.33,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 69360,
+          "info_rss_bytes": 71024640,
+          "used_memory_bytes": 12368152
+        },
+        {
+          "t_rel_s": 92.33,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 21872,
+          "info_rss_bytes": 22396928,
+          "used_memory_bytes": 12348760
+        },
+        {
+          "t_rel_s": 93.86,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 28048,
+          "info_rss_bytes": 28721152,
+          "used_memory_bytes": 12529624
+        },
+        {
+          "t_rel_s": 93.86,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 40096,
+          "info_rss_bytes": 41058304,
+          "used_memory_bytes": 12574744
+        },
+        {
+          "t_rel_s": 93.86,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 42064,
+          "info_rss_bytes": 43073536,
+          "used_memory_bytes": 12556600
+        },
+        {
+          "t_rel_s": 93.86,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 12531064
+        },
+        {
+          "t_rel_s": 93.86,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 70672,
+          "info_rss_bytes": 72368128,
+          "used_memory_bytes": 12575704
+        },
+        {
+          "t_rel_s": 93.86,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 22032,
+          "info_rss_bytes": 22560768,
+          "used_memory_bytes": 12557802
+        },
+        {
+          "t_rel_s": 95.39,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 28272,
+          "info_rss_bytes": 28950528,
+          "used_memory_bytes": 12744952
+        },
+        {
+          "t_rel_s": 95.39,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 40288,
+          "info_rss_bytes": 41254912,
+          "used_memory_bytes": 12789400
+        },
+        {
+          "t_rel_s": 95.39,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 42272,
+          "info_rss_bytes": 43286528,
+          "used_memory_bytes": 12762666
+        },
+        {
+          "t_rel_s": 95.39,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 12746096
+        },
+        {
+          "t_rel_s": 95.39,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 71968,
+          "info_rss_bytes": 73695232,
+          "used_memory_bytes": 12790698
+        },
+        {
+          "t_rel_s": 95.39,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 22272,
+          "info_rss_bytes": 22806528,
+          "used_memory_bytes": 12763576
+        },
+        {
+          "t_rel_s": 96.93,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 28496,
+          "info_rss_bytes": 29179904,
+          "used_memory_bytes": 12957354
+        },
+        {
+          "t_rel_s": 96.93,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 40496,
+          "info_rss_bytes": 41467904,
+          "used_memory_bytes": 13004440
+        },
+        {
+          "t_rel_s": 96.93,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 42464,
+          "info_rss_bytes": 43483136,
+          "used_memory_bytes": 12980824
+        },
+        {
+          "t_rel_s": 96.93,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 12958736
+        },
+        {
+          "t_rel_s": 96.93,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 73280,
+          "info_rss_bytes": 75038720,
+          "used_memory_bytes": 13006264
+        },
+        {
+          "t_rel_s": 96.93,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 22464,
+          "info_rss_bytes": 23003136,
+          "used_memory_bytes": 12981976
+        },
+        {
+          "t_rel_s": 98.46,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 28704,
+          "info_rss_bytes": 29392896,
+          "used_memory_bytes": 13169272
+        },
+        {
+          "t_rel_s": 98.46,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 40704,
+          "info_rss_bytes": 41680896,
+          "used_memory_bytes": 13218520
+        },
+        {
+          "t_rel_s": 98.46,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 42704,
+          "info_rss_bytes": 43728896,
+          "used_memory_bytes": 13192216
+        },
+        {
+          "t_rel_s": 98.46,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 13170136
+        },
+        {
+          "t_rel_s": 98.46,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 74592,
+          "info_rss_bytes": 76398592,
+          "used_memory_bytes": 13220344
+        },
+        {
+          "t_rel_s": 98.46,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 22832,
+          "info_rss_bytes": 23379968,
+          "used_memory_bytes": 13193464
+        },
+        {
+          "t_rel_s": 99.99,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 29136,
+          "info_rss_bytes": 29835264,
+          "used_memory_bytes": 13373848
+        },
+        {
+          "t_rel_s": 99.99,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 40912,
+          "info_rss_bytes": 41893888,
+          "used_memory_bytes": 13420312
+        },
+        {
+          "t_rel_s": 99.99,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 42928,
+          "info_rss_bytes": 43958272,
+          "used_memory_bytes": 13398712
+        },
+        {
+          "t_rel_s": 99.99,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 13375288
+        },
+        {
+          "t_rel_s": 99.99,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 75968,
+          "info_rss_bytes": 77791232,
+          "used_memory_bytes": 13422040
+        },
+        {
+          "t_rel_s": 99.99,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 23024,
+          "info_rss_bytes": 23576576,
+          "used_memory_bytes": 13400048
+        },
+        {
+          "t_rel_s": 101.53,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 30016,
+          "info_rss_bytes": 30736384,
+          "used_memory_bytes": 13582352
+        },
+        {
+          "t_rel_s": 101.53,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 41104,
+          "info_rss_bytes": 42090496,
+          "used_memory_bytes": 13630744
+        },
+        {
+          "t_rel_s": 101.53,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 43776,
+          "info_rss_bytes": 44826624,
+          "used_memory_bytes": 13610104
+        },
+        {
+          "t_rel_s": 101.53,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 13584184
+        },
+        {
+          "t_rel_s": 101.53,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 76288,
+          "info_rss_bytes": 78118912,
+          "used_memory_bytes": 13632088
+        },
+        {
+          "t_rel_s": 101.53,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 24016,
+          "info_rss_bytes": 24592384,
+          "used_memory_bytes": 13611832
+        },
+        {
+          "t_rel_s": 103.06,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 31792,
+          "info_rss_bytes": 32555008,
+          "used_memory_bytes": 13800184
+        },
+        {
+          "t_rel_s": 103.06,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 41408,
+          "info_rss_bytes": 42401792,
+          "used_memory_bytes": 13851544
+        },
+        {
+          "t_rel_s": 103.06,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 44624,
+          "info_rss_bytes": 45694976,
+          "used_memory_bytes": 13829272
+        },
+        {
+          "t_rel_s": 103.06,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 60528,
+          "info_rss_bytes": 61980672,
+          "used_memory_bytes": 13801624
+        },
+        {
+          "t_rel_s": 103.06,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 76448,
+          "info_rss_bytes": 78282752,
+          "used_memory_bytes": 13852888
+        },
+        {
+          "t_rel_s": 103.06,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 25728,
+          "info_rss_bytes": 26345472,
+          "used_memory_bytes": 13830136
+        },
+        {
+          "t_rel_s": 104.59,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 34464,
+          "info_rss_bytes": 35291136,
+          "used_memory_bytes": 14012344
+        },
+        {
+          "t_rel_s": 104.59,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 42384,
+          "info_rss_bytes": 43401216,
+          "used_memory_bytes": 14062744
+        },
+        {
+          "t_rel_s": 104.59,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 47856,
+          "info_rss_bytes": 49004544,
+          "used_memory_bytes": 14037880
+        },
+        {
+          "t_rel_s": 104.59,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 61392,
+          "info_rss_bytes": 62865408,
+          "used_memory_bytes": 14013784
+        },
+        {
+          "t_rel_s": 104.59,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 76864,
+          "info_rss_bytes": 78708736,
+          "used_memory_bytes": 14063896
+        },
+        {
+          "t_rel_s": 104.59,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 28960,
+          "info_rss_bytes": 29655040,
+          "used_memory_bytes": 14039320
+        },
+        {
+          "t_rel_s": 106.13,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 36016,
+          "info_rss_bytes": 36880384,
+          "used_memory_bytes": 14226520
+        },
+        {
+          "t_rel_s": 106.13,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 42736,
+          "info_rss_bytes": 43761664,
+          "used_memory_bytes": 14274320
+        },
+        {
+          "t_rel_s": 106.13,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 49280,
+          "info_rss_bytes": 50462720,
+          "used_memory_bytes": 14251242
+        },
+        {
+          "t_rel_s": 106.13,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 61424,
+          "info_rss_bytes": 62898176,
+          "used_memory_bytes": 14228344
+        },
+        {
+          "t_rel_s": 106.13,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77376,
+          "info_rss_bytes": 79233024,
+          "used_memory_bytes": 14275768
+        },
+        {
+          "t_rel_s": 106.13,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 30704,
+          "info_rss_bytes": 31440896,
+          "used_memory_bytes": 14252536
+        },
+        {
+          "t_rel_s": 107.66,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 36912,
+          "info_rss_bytes": 37797888,
+          "used_memory_bytes": 14435320
+        },
+        {
+          "t_rel_s": 107.66,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 43376,
+          "info_rss_bytes": 44417024,
+          "used_memory_bytes": 14486104
+        },
+        {
+          "t_rel_s": 107.66,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 49936,
+          "info_rss_bytes": 51134464,
+          "used_memory_bytes": 14465272
+        },
+        {
+          "t_rel_s": 107.66,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 61872,
+          "info_rss_bytes": 63356928,
+          "used_memory_bytes": 14436464
+        },
+        {
+          "t_rel_s": 107.66,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77376,
+          "info_rss_bytes": 79233024,
+          "used_memory_bytes": 14487736
+        },
+        {
+          "t_rel_s": 107.66,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 31360,
+          "info_rss_bytes": 32112640,
+          "used_memory_bytes": 14466320
+        },
+        {
+          "t_rel_s": 109.2,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 37632,
+          "info_rss_bytes": 38535168,
+          "used_memory_bytes": 14637592
+        },
+        {
+          "t_rel_s": 109.2,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 43584,
+          "info_rss_bytes": 44630016,
+          "used_memory_bytes": 14695864
+        },
+        {
+          "t_rel_s": 109.2,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 50368,
+          "info_rss_bytes": 51576832,
+          "used_memory_bytes": 14679352
+        },
+        {
+          "t_rel_s": 109.2,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 61872,
+          "info_rss_bytes": 63356928,
+          "used_memory_bytes": 14638744
+        },
+        {
+          "t_rel_s": 109.2,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77376,
+          "info_rss_bytes": 79233024,
+          "used_memory_bytes": 14697112
+        },
+        {
+          "t_rel_s": 109.2,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 31824,
+          "info_rss_bytes": 32587776,
+          "used_memory_bytes": 14680496
+        },
+        {
+          "t_rel_s": 110.73,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 37856,
+          "info_rss_bytes": 38764544,
+          "used_memory_bytes": 14845816
+        },
+        {
+          "t_rel_s": 110.73,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 43792,
+          "info_rss_bytes": 44843008,
+          "used_memory_bytes": 14905816
+        },
+        {
+          "t_rel_s": 110.73,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 50672,
+          "info_rss_bytes": 51888128,
+          "used_memory_bytes": 14889592
+        },
+        {
+          "t_rel_s": 110.73,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 61872,
+          "info_rss_bytes": 63356928,
+          "used_memory_bytes": 14847064
+        },
+        {
+          "t_rel_s": 110.73,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77376,
+          "info_rss_bytes": 79233024,
+          "used_memory_bytes": 14907440
+        },
+        {
+          "t_rel_s": 110.73,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 32112,
+          "info_rss_bytes": 32882688,
+          "used_memory_bytes": 14891082
+        },
+        {
+          "t_rel_s": 112.27,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 38160,
+          "info_rss_bytes": 39075840,
+          "used_memory_bytes": 15064984
+        },
+        {
+          "t_rel_s": 112.27,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44016,
+          "info_rss_bytes": 45072384,
+          "used_memory_bytes": 15125560
+        },
+        {
+          "t_rel_s": 112.27,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 50896,
+          "info_rss_bytes": 52117504,
+          "used_memory_bytes": 15107416
+        },
+        {
+          "t_rel_s": 112.27,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 61872,
+          "info_rss_bytes": 63356928,
+          "used_memory_bytes": 15065706
+        },
+        {
+          "t_rel_s": 112.27,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77376,
+          "info_rss_bytes": 79233024,
+          "used_memory_bytes": 15126904
+        },
+        {
+          "t_rel_s": 112.27,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 32352,
+          "info_rss_bytes": 33128448,
+          "used_memory_bytes": 15108664
+        },
+        {
+          "t_rel_s": 113.8,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 38400,
+          "info_rss_bytes": 39321600,
+          "used_memory_bytes": 15279356
+        },
+        {
+          "t_rel_s": 113.8,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44224,
+          "info_rss_bytes": 45285376,
+          "used_memory_bytes": 15331866
+        },
+        {
+          "t_rel_s": 113.8,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 51104,
+          "info_rss_bytes": 52330496,
+          "used_memory_bytes": 15319576
+        },
+        {
+          "t_rel_s": 113.8,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 61872,
+          "info_rss_bytes": 63356928,
+          "used_memory_bytes": 15280700
+        },
+        {
+          "t_rel_s": 113.8,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77376,
+          "info_rss_bytes": 79233024,
+          "used_memory_bytes": 15333018
+        },
+        {
+          "t_rel_s": 113.8,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 32576,
+          "info_rss_bytes": 33357824,
+          "used_memory_bytes": 15321016
+        },
+        {
+          "t_rel_s": 115.34,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 38608,
+          "info_rss_bytes": 39534592,
+          "used_memory_bytes": 15496986
+        },
+        {
+          "t_rel_s": 115.34,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44400,
+          "info_rss_bytes": 45465600,
+          "used_memory_bytes": 15542592
+        },
+        {
+          "t_rel_s": 115.34,
+          "node": "n2",
+          "pid": 90770,
+          "os_rss_kb": 51328,
+          "info_rss_bytes": 52559872,
+          "used_memory_bytes": 15523964
+        },
+        {
+          "t_rel_s": 115.34,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 61872,
+          "info_rss_bytes": 63356928,
+          "used_memory_bytes": 15498242
+        },
+        {
+          "t_rel_s": 115.34,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77376,
+          "info_rss_bytes": 79233024,
+          "used_memory_bytes": 15544128
+        },
+        {
+          "t_rel_s": 115.34,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 32784,
+          "info_rss_bytes": 33570816,
+          "used_memory_bytes": 15525404
+        },
+        {
+          "t_rel_s": 118.02,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 38704,
+          "info_rss_bytes": 39632896,
+          "used_memory_bytes": 15601222
+        },
+        {
+          "t_rel_s": 118.02,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44464,
+          "info_rss_bytes": 45531136,
+          "used_memory_bytes": 15648068
+        },
+        {
+          "t_rel_s": 118.02,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 49216,
+          "info_rss_bytes": 50397184,
+          "used_memory_bytes": 15624930
+        },
+        {
+          "t_rel_s": 118.02,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62560,
+          "info_rss_bytes": 64061440,
+          "used_memory_bytes": 15601702
+        },
+        {
+          "t_rel_s": 118.02,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77840,
+          "info_rss_bytes": 79708160,
+          "used_memory_bytes": 15648452
+        },
+        {
+          "t_rel_s": 118.02,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 67872,
+          "info_rss_bytes": 69500928,
+          "used_memory_bytes": 15625314
+        },
+        {
+          "t_rel_s": 118.05,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 38704,
+          "info_rss_bytes": 39632896,
+          "used_memory_bytes": 15602566
+        },
+        {
+          "t_rel_s": 118.05,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44464,
+          "info_rss_bytes": 45531136,
+          "used_memory_bytes": 15649212
+        },
+        {
+          "t_rel_s": 118.05,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 49232,
+          "info_rss_bytes": 50413568,
+          "used_memory_bytes": 15626082
+        },
+        {
+          "t_rel_s": 118.05,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62560,
+          "info_rss_bytes": 64061440,
+          "used_memory_bytes": 15603672
+        },
+        {
+          "t_rel_s": 118.05,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77840,
+          "info_rss_bytes": 79708160,
+          "used_memory_bytes": 15649892
+        },
+        {
+          "t_rel_s": 118.05,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 67888,
+          "info_rss_bytes": 69517312,
+          "used_memory_bytes": 15626850
+        },
+        {
+          "t_rel_s": 119.58,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 38912,
+          "info_rss_bytes": 39845888,
+          "used_memory_bytes": 15812138
+        },
+        {
+          "t_rel_s": 119.58,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44560,
+          "info_rss_bytes": 45629440,
+          "used_memory_bytes": 15857546
+        },
+        {
+          "t_rel_s": 119.58,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 49984,
+          "info_rss_bytes": 51183616,
+          "used_memory_bytes": 15832202
+        },
+        {
+          "t_rel_s": 119.58,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62560,
+          "info_rss_bytes": 64061440,
+          "used_memory_bytes": 15813482
+        },
+        {
+          "t_rel_s": 119.58,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77840,
+          "info_rss_bytes": 79708160,
+          "used_memory_bytes": 15858794
+        },
+        {
+          "t_rel_s": 119.58,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 69888,
+          "info_rss_bytes": 71565312,
+          "used_memory_bytes": 15833450
+        },
+        {
+          "t_rel_s": 121.11,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 39152,
+          "info_rss_bytes": 40091648,
+          "used_memory_bytes": 16026122
+        },
+        {
+          "t_rel_s": 121.11,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44784,
+          "info_rss_bytes": 45858816,
+          "used_memory_bytes": 16083626
+        },
+        {
+          "t_rel_s": 121.11,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 50208,
+          "info_rss_bytes": 51412992,
+          "used_memory_bytes": 16049834
+        },
+        {
+          "t_rel_s": 121.11,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62560,
+          "info_rss_bytes": 64061440,
+          "used_memory_bytes": 16027274
+        },
+        {
+          "t_rel_s": 121.11,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77840,
+          "info_rss_bytes": 79708160,
+          "used_memory_bytes": 16084682
+        },
+        {
+          "t_rel_s": 121.11,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 72592,
+          "info_rss_bytes": 74334208,
+          "used_memory_bytes": 16050978
+        },
+        {
+          "t_rel_s": 122.64,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 39376,
+          "info_rss_bytes": 40321024,
+          "used_memory_bytes": 16240686
+        },
+        {
+          "t_rel_s": 122.64,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44976,
+          "info_rss_bytes": 46055424,
+          "used_memory_bytes": 16292426
+        },
+        {
+          "t_rel_s": 122.64,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 50384,
+          "info_rss_bytes": 51593216,
+          "used_memory_bytes": 16260458
+        },
+        {
+          "t_rel_s": 122.64,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62560,
+          "info_rss_bytes": 64061440,
+          "used_memory_bytes": 16241930
+        },
+        {
+          "t_rel_s": 122.64,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77840,
+          "info_rss_bytes": 79708160,
+          "used_memory_bytes": 16293340
+        },
+        {
+          "t_rel_s": 122.64,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 73712,
+          "info_rss_bytes": 75481088,
+          "used_memory_bytes": 16262090
+        },
+        {
+          "t_rel_s": 124.19,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 39552,
+          "info_rss_bytes": 40501248,
+          "used_memory_bytes": 16455818
+        },
+        {
+          "t_rel_s": 124.19,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 45184,
+          "info_rss_bytes": 46268416,
+          "used_memory_bytes": 16501084
+        },
+        {
+          "t_rel_s": 124.19,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 50544,
+          "info_rss_bytes": 51757056,
+          "used_memory_bytes": 16477226
+        },
+        {
+          "t_rel_s": 124.19,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62560,
+          "info_rss_bytes": 64061440,
+          "used_memory_bytes": 16456970
+        },
+        {
+          "t_rel_s": 124.19,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77840,
+          "info_rss_bytes": 79708160,
+          "used_memory_bytes": 16501898
+        },
+        {
+          "t_rel_s": 124.19,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 73936,
+          "info_rss_bytes": 75710464,
+          "used_memory_bytes": 16478858
+        },
+        {
+          "t_rel_s": 125.73,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 39792,
+          "info_rss_bytes": 40747008,
+          "used_memory_bytes": 16664138
+        },
+        {
+          "t_rel_s": 125.73,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 45392,
+          "info_rss_bytes": 46481408,
+          "used_memory_bytes": 16715786
+        },
+        {
+          "t_rel_s": 125.73,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 50544,
+          "info_rss_bytes": 51757056,
+          "used_memory_bytes": 16687082
+        },
+        {
+          "t_rel_s": 125.73,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62592,
+          "info_rss_bytes": 64094208,
+          "used_memory_bytes": 16665002
+        },
+        {
+          "t_rel_s": 125.73,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 77904,
+          "info_rss_bytes": 79773696,
+          "used_memory_bytes": 16716746
+        },
+        {
+          "t_rel_s": 125.73,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 74064,
+          "info_rss_bytes": 75841536,
+          "used_memory_bytes": 16688810
+        },
+        {
+          "t_rel_s": 127.26,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 39984,
+          "info_rss_bytes": 40943616,
+          "used_memory_bytes": 16873226
+        },
+        {
+          "t_rel_s": 127.26,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 45600,
+          "info_rss_bytes": 46694400,
+          "used_memory_bytes": 16926890
+        },
+        {
+          "t_rel_s": 127.26,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 50720,
+          "info_rss_bytes": 51937280,
+          "used_memory_bytes": 16893098
+        },
+        {
+          "t_rel_s": 127.26,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62800,
+          "info_rss_bytes": 64307200,
+          "used_memory_bytes": 16874082
+        },
+        {
+          "t_rel_s": 127.26,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 78080,
+          "info_rss_bytes": 79953920,
+          "used_memory_bytes": 16927900
+        },
+        {
+          "t_rel_s": 127.26,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 82384,
+          "info_rss_bytes": 84361216,
+          "used_memory_bytes": 16894542
+        },
+        {
+          "t_rel_s": 128.79,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 40208,
+          "info_rss_bytes": 41172992,
+          "used_memory_bytes": 17088266
+        },
+        {
+          "t_rel_s": 128.79,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 45824,
+          "info_rss_bytes": 46923776,
+          "used_memory_bytes": 17135210
+        },
+        {
+          "t_rel_s": 128.79,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 50784,
+          "info_rss_bytes": 52002816,
+          "used_memory_bytes": 17109002
+        },
+        {
+          "t_rel_s": 128.79,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62944,
+          "info_rss_bytes": 64454656,
+          "used_memory_bytes": 17089418
+        },
+        {
+          "t_rel_s": 128.79,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 78288,
+          "info_rss_bytes": 80166912,
+          "used_memory_bytes": 17136316
+        },
+        {
+          "t_rel_s": 128.79,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 83760,
+          "info_rss_bytes": 85770240,
+          "used_memory_bytes": 17110826
+        },
+        {
+          "t_rel_s": 130.33,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 40416,
+          "info_rss_bytes": 41385984,
+          "used_memory_bytes": 17294908
+        },
+        {
+          "t_rel_s": 130.33,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 46032,
+          "info_rss_bytes": 47136768,
+          "used_memory_bytes": 17349962
+        },
+        {
+          "t_rel_s": 130.33,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 51040,
+          "info_rss_bytes": 52264960,
+          "used_memory_bytes": 17321354
+        },
+        {
+          "t_rel_s": 130.33,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 63152,
+          "info_rss_bytes": 64667648,
+          "used_memory_bytes": 17296482
+        },
+        {
+          "t_rel_s": 130.33,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 78432,
+          "info_rss_bytes": 80314368,
+          "used_memory_bytes": 17351210
+        },
+        {
+          "t_rel_s": 130.33,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 85216,
+          "info_rss_bytes": 87261184,
+          "used_memory_bytes": 17322218
+        },
+        {
+          "t_rel_s": 131.86,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 40624,
+          "info_rss_bytes": 41598976,
+          "used_memory_bytes": 17513066
+        },
+        {
+          "t_rel_s": 131.86,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 46272,
+          "info_rss_bytes": 47382528,
+          "used_memory_bytes": 17564522
+        },
+        {
+          "t_rel_s": 131.86,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 51248,
+          "info_rss_bytes": 52477952,
+          "used_memory_bytes": 17535434
+        },
+        {
+          "t_rel_s": 131.86,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 63376,
+          "info_rss_bytes": 64897024,
+          "used_memory_bytes": 17515082
+        },
+        {
+          "t_rel_s": 131.86,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 78640,
+          "info_rss_bytes": 80527360,
+          "used_memory_bytes": 17565482
+        },
+        {
+          "t_rel_s": 131.86,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 86656,
+          "info_rss_bytes": 88752128,
+          "used_memory_bytes": 17536298
+        },
+        {
+          "t_rel_s": 133.39,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 40864,
+          "info_rss_bytes": 41844736,
+          "used_memory_bytes": 17721578
+        },
+        {
+          "t_rel_s": 133.39,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 46464,
+          "info_rss_bytes": 47579136,
+          "used_memory_bytes": 17770730
+        },
+        {
+          "t_rel_s": 133.39,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 51456,
+          "info_rss_bytes": 52690944,
+          "used_memory_bytes": 17738178
+        },
+        {
+          "t_rel_s": 133.39,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 63376,
+          "info_rss_bytes": 64897024,
+          "used_memory_bytes": 17722588
+        },
+        {
+          "t_rel_s": 133.39,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 78752,
+          "info_rss_bytes": 80642048,
+          "used_memory_bytes": 17771594
+        },
+        {
+          "t_rel_s": 133.39,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 87968,
+          "info_rss_bytes": 90079232,
+          "used_memory_bytes": 17738946
+        },
+        {
+          "t_rel_s": 134.93,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41040,
+          "info_rss_bytes": 42024960,
+          "used_memory_bytes": 17925386
+        },
+        {
+          "t_rel_s": 134.93,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 46672,
+          "info_rss_bytes": 47792128,
+          "used_memory_bytes": 17978908
+        },
+        {
+          "t_rel_s": 134.93,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 51648,
+          "info_rss_bytes": 52887552,
+          "used_memory_bytes": 17943626
+        },
+        {
+          "t_rel_s": 134.93,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 63536,
+          "info_rss_bytes": 65060864,
+          "used_memory_bytes": 17927114
+        },
+        {
+          "t_rel_s": 134.93,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 78800,
+          "info_rss_bytes": 80691200,
+          "used_memory_bytes": 17979914
+        },
+        {
+          "t_rel_s": 134.93,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 89328,
+          "info_rss_bytes": 91471872,
+          "used_memory_bytes": 17944586
+        },
+        {
+          "t_rel_s": 136.46,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41264,
+          "info_rss_bytes": 42254336,
+          "used_memory_bytes": 18142346
+        },
+        {
+          "t_rel_s": 136.46,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 46880,
+          "info_rss_bytes": 48005120,
+          "used_memory_bytes": 18191786
+        },
+        {
+          "t_rel_s": 136.46,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 51840,
+          "info_rss_bytes": 53084160,
+          "used_memory_bytes": 18153002
+        },
+        {
+          "t_rel_s": 136.46,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 63744,
+          "info_rss_bytes": 65273856,
+          "used_memory_bytes": 18143786
+        },
+        {
+          "t_rel_s": 136.46,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 79008,
+          "info_rss_bytes": 80904192,
+          "used_memory_bytes": 18193034
+        },
+        {
+          "t_rel_s": 136.46,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 106032,
+          "info_rss_bytes": 108576768,
+          "used_memory_bytes": 18154530
+        },
+        {
+          "t_rel_s": 138.0,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41472,
+          "info_rss_bytes": 42467328,
+          "used_memory_bytes": 18358154
+        },
+        {
+          "t_rel_s": 138.0,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 47088,
+          "info_rss_bytes": 48218112,
+          "used_memory_bytes": 18398090
+        },
+        {
+          "t_rel_s": 138.0,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 52048,
+          "info_rss_bytes": 53297152,
+          "used_memory_bytes": 18360650
+        },
+        {
+          "t_rel_s": 138.0,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 63952,
+          "info_rss_bytes": 65486848,
+          "used_memory_bytes": 18359690
+        },
+        {
+          "t_rel_s": 138.0,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 79232,
+          "info_rss_bytes": 81133568,
+          "used_memory_bytes": 18399434
+        },
+        {
+          "t_rel_s": 138.0,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 107328,
+          "info_rss_bytes": 109903872,
+          "used_memory_bytes": 18361706
+        },
+        {
+          "t_rel_s": 139.53,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41696,
+          "info_rss_bytes": 42696704,
+          "used_memory_bytes": 18564882
+        },
+        {
+          "t_rel_s": 139.53,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 47296,
+          "info_rss_bytes": 48431104,
+          "used_memory_bytes": 18608996
+        },
+        {
+          "t_rel_s": 139.53,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 52240,
+          "info_rss_bytes": 53493760,
+          "used_memory_bytes": 18562386
+        },
+        {
+          "t_rel_s": 139.53,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 64160,
+          "info_rss_bytes": 65699840,
+          "used_memory_bytes": 18565650
+        },
+        {
+          "t_rel_s": 139.53,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 79424,
+          "info_rss_bytes": 81330176,
+          "used_memory_bytes": 18610194
+        },
+        {
+          "t_rel_s": 139.53,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 108672,
+          "info_rss_bytes": 111280128,
+          "used_memory_bytes": 18563634
+        },
+        {
+          "t_rel_s": 141.07,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41904,
+          "info_rss_bytes": 42909696,
+          "used_memory_bytes": 18779730
+        },
+        {
+          "t_rel_s": 141.07,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 47504,
+          "info_rss_bytes": 48644096,
+          "used_memory_bytes": 18818322
+        },
+        {
+          "t_rel_s": 141.07,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 52464,
+          "info_rss_bytes": 53723136,
+          "used_memory_bytes": 18774930
+        },
+        {
+          "t_rel_s": 141.07,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 64384,
+          "info_rss_bytes": 65929216,
+          "used_memory_bytes": 18780882
+        },
+        {
+          "t_rel_s": 141.07,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 79632,
+          "info_rss_bytes": 81543168,
+          "used_memory_bytes": 18819666
+        },
+        {
+          "t_rel_s": 141.07,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 109984,
+          "info_rss_bytes": 112623616,
+          "used_memory_bytes": 18776420
+        },
+        {
+          "t_rel_s": 142.61,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 42096,
+          "info_rss_bytes": 43106304,
+          "used_memory_bytes": 18991978
+        },
+        {
+          "t_rel_s": 142.61,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 47728,
+          "info_rss_bytes": 48873472,
+          "used_memory_bytes": 19026884
+        },
+        {
+          "t_rel_s": 142.61,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 52672,
+          "info_rss_bytes": 53936128,
+          "used_memory_bytes": 18998034
+        },
+        {
+          "t_rel_s": 142.61,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 64592,
+          "info_rss_bytes": 66142208,
+          "used_memory_bytes": 18993042
+        },
+        {
+          "t_rel_s": 142.61,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 79840,
+          "info_rss_bytes": 81756160,
+          "used_memory_bytes": 19027882
+        },
+        {
+          "t_rel_s": 142.61,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 111296,
+          "info_rss_bytes": 113967104,
+          "used_memory_bytes": 18999090
+        },
+        {
+          "t_rel_s": 144.14,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 42320,
+          "info_rss_bytes": 43335680,
+          "used_memory_bytes": 19201170
+        },
+        {
+          "t_rel_s": 144.14,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 47936,
+          "info_rss_bytes": 49086464,
+          "used_memory_bytes": 19238322
+        },
+        {
+          "t_rel_s": 144.14,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 52912,
+          "info_rss_bytes": 54181888,
+          "used_memory_bytes": 19211588
+        },
+        {
+          "t_rel_s": 144.14,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 64800,
+          "info_rss_bytes": 66355200,
+          "used_memory_bytes": 19202322
+        },
+        {
+          "t_rel_s": 144.14,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 80064,
+          "info_rss_bytes": 81985536,
+          "used_memory_bytes": 19239762
+        },
+        {
+          "t_rel_s": 144.14,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 112608,
+          "info_rss_bytes": 115310592,
+          "used_memory_bytes": 19212594
+        },
+        {
+          "t_rel_s": 145.68,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41072,
+          "info_rss_bytes": 42057728,
+          "used_memory_bytes": 19412370
+        },
+        {
+          "t_rel_s": 145.68,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 43344,
+          "info_rss_bytes": 44384256,
+          "used_memory_bytes": 19451684
+        },
+        {
+          "t_rel_s": 145.68,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 53152,
+          "info_rss_bytes": 54427648,
+          "used_memory_bytes": 19429170
+        },
+        {
+          "t_rel_s": 145.68,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62144,
+          "info_rss_bytes": 63635456,
+          "used_memory_bytes": 19413234
+        },
+        {
+          "t_rel_s": 145.68,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 63984,
+          "info_rss_bytes": 65519616,
+          "used_memory_bytes": 19452690
+        },
+        {
+          "t_rel_s": 145.68,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 112384,
+          "info_rss_bytes": 115081216,
+          "used_memory_bytes": 19430802
+        },
+        {
+          "t_rel_s": 147.21,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41312,
+          "info_rss_bytes": 42303488,
+          "used_memory_bytes": 19642290
+        },
+        {
+          "t_rel_s": 147.21,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 43552,
+          "info_rss_bytes": 44597248,
+          "used_memory_bytes": 19679154
+        },
+        {
+          "t_rel_s": 147.21,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 45232,
+          "info_rss_bytes": 46317568,
+          "used_memory_bytes": 19652178
+        },
+        {
+          "t_rel_s": 147.21,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62064,
+          "info_rss_bytes": 63553536,
+          "used_memory_bytes": 19643442
+        },
+        {
+          "t_rel_s": 147.21,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 60640,
+          "info_rss_bytes": 62095360,
+          "used_memory_bytes": 19679972
+        },
+        {
+          "t_rel_s": 147.21,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 105488,
+          "info_rss_bytes": 108019712,
+          "used_memory_bytes": 19653330
+        },
+        {
+          "t_rel_s": 148.75,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41520,
+          "info_rss_bytes": 42516480,
+          "used_memory_bytes": 19852050
+        },
+        {
+          "t_rel_s": 148.75,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 43760,
+          "info_rss_bytes": 44810240,
+          "used_memory_bytes": 19893042
+        },
+        {
+          "t_rel_s": 148.75,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 43392,
+          "info_rss_bytes": 44433408,
+          "used_memory_bytes": 19857138
+        },
+        {
+          "t_rel_s": 148.75,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62288,
+          "info_rss_bytes": 63782912,
+          "used_memory_bytes": 19853682
+        },
+        {
+          "t_rel_s": 148.75,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 60848,
+          "info_rss_bytes": 62308352,
+          "used_memory_bytes": 19894674
+        },
+        {
+          "t_rel_s": 148.75,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 106336,
+          "info_rss_bytes": 108888064,
+          "used_memory_bytes": 19858770
+        },
+        {
+          "t_rel_s": 150.28,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41744,
+          "info_rss_bytes": 42745856,
+          "used_memory_bytes": 20070450
+        },
+        {
+          "t_rel_s": 150.28,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44000,
+          "info_rss_bytes": 45056000,
+          "used_memory_bytes": 20106834
+        },
+        {
+          "t_rel_s": 150.28,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 43568,
+          "info_rss_bytes": 44613632,
+          "used_memory_bytes": 20069298
+        },
+        {
+          "t_rel_s": 150.28,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62512,
+          "info_rss_bytes": 64012288,
+          "used_memory_bytes": 20071498
+        },
+        {
+          "t_rel_s": 150.28,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 61056,
+          "info_rss_bytes": 62521344,
+          "used_memory_bytes": 20108554
+        },
+        {
+          "t_rel_s": 150.28,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 105648,
+          "info_rss_bytes": 108183552,
+          "used_memory_bytes": 20070692
+        },
+        {
+          "t_rel_s": 151.81,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 41952,
+          "info_rss_bytes": 42958848,
+          "used_memory_bytes": 20279538
+        },
+        {
+          "t_rel_s": 151.81,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44192,
+          "info_rss_bytes": 45252608,
+          "used_memory_bytes": 20312946
+        },
+        {
+          "t_rel_s": 151.81,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 43840,
+          "info_rss_bytes": 44892160,
+          "used_memory_bytes": 20280210
+        },
+        {
+          "t_rel_s": 151.81,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62736,
+          "info_rss_bytes": 64241664,
+          "used_memory_bytes": 20280298
+        },
+        {
+          "t_rel_s": 151.81,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 61280,
+          "info_rss_bytes": 62750720,
+          "used_memory_bytes": 20314002
+        },
+        {
+          "t_rel_s": 151.81,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 106944,
+          "info_rss_bytes": 109510656,
+          "used_memory_bytes": 20281266
+        },
+        {
+          "t_rel_s": 153.35,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 42160,
+          "info_rss_bytes": 43171840,
+          "used_memory_bytes": 20483058
+        },
+        {
+          "t_rel_s": 153.35,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44416,
+          "info_rss_bytes": 45481984,
+          "used_memory_bytes": 20522226
+        },
+        {
+          "t_rel_s": 153.35,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 44000,
+          "info_rss_bytes": 45056000,
+          "used_memory_bytes": 20491314
+        },
+        {
+          "t_rel_s": 153.35,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 62912,
+          "info_rss_bytes": 64421888,
+          "used_memory_bytes": 20484394
+        },
+        {
+          "t_rel_s": 153.35,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 61488,
+          "info_rss_bytes": 62963712,
+          "used_memory_bytes": 20523282
+        },
+        {
+          "t_rel_s": 153.35,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 107504,
+          "info_rss_bytes": 110084096,
+          "used_memory_bytes": 20492754
+        },
+        {
+          "t_rel_s": 154.88,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 42368,
+          "info_rss_bytes": 43384832,
+          "used_memory_bytes": 20699154
+        },
+        {
+          "t_rel_s": 154.88,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44624,
+          "info_rss_bytes": 45694976,
+          "used_memory_bytes": 20730258
+        },
+        {
+          "t_rel_s": 154.88,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 44240,
+          "info_rss_bytes": 45301760,
+          "used_memory_bytes": 20697138
+        },
+        {
+          "t_rel_s": 154.88,
+          "node": "n3",
+          "pid": 90772,
+          "os_rss_kb": 63136,
+          "info_rss_bytes": 64651264,
+          "used_memory_bytes": 20699922
+        },
+        {
+          "t_rel_s": 154.88,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 61696,
+          "info_rss_bytes": 63176704,
+          "used_memory_bytes": 20731218
+        },
+        {
+          "t_rel_s": 154.88,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 107552,
+          "info_rss_bytes": 110133248,
+          "used_memory_bytes": 20697810
+        },
+        {
+          "t_rel_s": 157.58,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 79248,
+          "info_rss_bytes": 81149952,
+          "used_memory_bytes": 20795988
+        },
+        {
+          "t_rel_s": 157.58,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44736,
+          "info_rss_bytes": 45809664,
+          "used_memory_bytes": 20827860
+        },
+        {
+          "t_rel_s": 157.58,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 44336,
+          "info_rss_bytes": 45400064,
+          "used_memory_bytes": 20800020
+        },
+        {
+          "t_rel_s": 157.58,
+          "node": "n3",
+          "pid": 93067,
+          "os_rss_kb": 66576,
+          "info_rss_bytes": 68173824,
+          "used_memory_bytes": 20796564
+        },
+        {
+          "t_rel_s": 157.58,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 63056,
+          "info_rss_bytes": 64569344,
+          "used_memory_bytes": 20828244
+        },
+        {
+          "t_rel_s": 157.58,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 108928,
+          "info_rss_bytes": 111542272,
+          "used_memory_bytes": 20801068
+        },
+        {
+          "t_rel_s": 157.61,
+          "node": "n0",
+          "pid": 91501,
+          "os_rss_kb": 79248,
+          "info_rss_bytes": 81149952,
+          "used_memory_bytes": 20797140
+        },
+        {
+          "t_rel_s": 157.61,
+          "node": "n1",
+          "pid": 91805,
+          "os_rss_kb": 44736,
+          "info_rss_bytes": 45809664,
+          "used_memory_bytes": 20828340
+        },
+        {
+          "t_rel_s": 157.61,
+          "node": "n2",
+          "pid": 92069,
+          "os_rss_kb": 44336,
+          "info_rss_bytes": 45400064,
+          "used_memory_bytes": 20800980
+        },
+        {
+          "t_rel_s": 157.61,
+          "node": "n3",
+          "pid": 93067,
+          "os_rss_kb": 66576,
+          "info_rss_bytes": 68173824,
+          "used_memory_bytes": 20797140
+        },
+        {
+          "t_rel_s": 157.61,
+          "node": "n4",
+          "pid": 90773,
+          "os_rss_kb": 63056,
+          "info_rss_bytes": 64569344,
+          "used_memory_bytes": 20828340
+        },
+        {
+          "t_rel_s": 157.61,
+          "node": "n5",
+          "pid": 90776,
+          "os_rss_kb": 108928,
+          "info_rss_bytes": 111542272,
+          "used_memory_bytes": 20800980
+        }
+      ]
+    },
+    "scenario_2": {
+      "status": "PASS",
+      "duration_s": 7.81,
+      "keys_verified": 2085,
+      "partial_resyncs_ok": 1,
+      "full_resyncs_after_overflow": 1,
+      "proxy_stats": {
+        "connections_accepted": 6,
+        "connections_active": 1,
+        "connections_rejected": 0,
+        "bytes_c2s": 4333,
+        "bytes_s2c": 786216,
+        "rsts_injected": 5,
+        "partitions_injected": 2,
+        "blackholes_injected": 0
+      },
+      "rss": {
+        "sample_count": 6,
+        "peak_kb": 21888,
+        "nodes": {
+          "s2_primary": {
+            "samples": 3,
+            "start_kb": 19760,
+            "peak_kb": 21888,
+            "end_kb": 21888,
+            "delta_kb": 2128,
+            "steady_growth_ratio": 1.108
+          },
+          "s2_replica": {
+            "samples": 3,
+            "start_kb": 5552,
+            "peak_kb": 7920,
+            "end_kb": 7920,
+            "delta_kb": 2368,
+            "steady_growth_ratio": 1.427
+          }
+        }
+      },
+      "rss_samples": [
+        {
+          "t_rel_s": 5.46,
+          "node": "s2_primary",
+          "pid": 93080,
+          "os_rss_kb": 19760,
+          "info_rss_bytes": 20267008,
+          "used_memory_bytes": 146456
+        },
+        {
+          "t_rel_s": 5.46,
+          "node": "s2_replica",
+          "pid": 93081,
+          "os_rss_kb": 5552,
+          "info_rss_bytes": 5734400,
+          "used_memory_bytes": 325751
+        },
+        {
+          "t_rel_s": 5.58,
+          "node": "s2_primary",
+          "pid": 93080,
+          "os_rss_kb": 19808,
+          "info_rss_bytes": 20283392,
+          "used_memory_bytes": 159098
+        },
+        {
+          "t_rel_s": 5.58,
+          "node": "s2_replica",
+          "pid": 93081,
+          "os_rss_kb": 5664,
+          "info_rss_bytes": 5799936,
+          "used_memory_bytes": 338033
+        },
+        {
+          "t_rel_s": 7.7,
+          "node": "s2_primary",
+          "pid": 93080,
+          "os_rss_kb": 21888,
+          "info_rss_bytes": 22413312,
+          "used_memory_bytes": 482845
+        },
+        {
+          "t_rel_s": 7.7,
+          "node": "s2_replica",
+          "pid": 93081,
+          "os_rss_kb": 7920,
+          "info_rss_bytes": 8110080,
+          "used_memory_bytes": 474505
+        }
+      ]
+    },
+    "scenario_3": {
+      "status": "PASS",
+      "duration_s": 64.78,
+      "rounds": [
+        {
+          "round": 0,
+          "checkpoint_keys": 6,
+          "dump_crab_bytes": 85460,
+          "wal_bytes": 8712908
+        },
+        {
+          "round": 1,
+          "checkpoint_keys": 12,
+          "dump_crab_bytes": 86271,
+          "wal_bytes": 9708512
+        },
+        {
+          "round": 2,
+          "checkpoint_keys": 18,
+          "dump_crab_bytes": 87082,
+          "wal_bytes": 9379609
+        },
+        {
+          "round": 3,
+          "checkpoint_keys": 24,
+          "dump_crab_bytes": 87893,
+          "wal_bytes": 12668659
+        }
+      ],
+      "checkpoint_keys_verified": 24,
+      "storm_keys_checked": 100,
+      "rss": {
+        "sample_count": 9,
+        "peak_kb": 68752,
+        "nodes": {
+          "s3_persist": {
+            "samples": 9,
+            "start_kb": 5024,
+            "peak_kb": 68752,
+            "end_kb": 18160,
+            "delta_kb": 13136,
+            "steady_growth_ratio": 1.213
+          }
+        }
+      },
+      "rss_samples": [
+        {
+          "t_rel_s": 0.06,
+          "node": "s3_persist",
+          "pid": 93144,
+          "os_rss_kb": 5024,
+          "info_rss_bytes": 5177344,
+          "used_memory_bytes": 0
+        },
+        {
+          "t_rel_s": 16.13,
+          "node": "s3_persist",
+          "pid": 93144,
+          "os_rss_kb": 47648,
+          "info_rss_bytes": 48791552,
+          "used_memory_bytes": 113442
+        },
+        {
+          "t_rel_s": 16.2,
+          "node": "s3_persist",
+          "pid": 93147,
+          "os_rss_kb": 14000,
+          "info_rss_bytes": 14368768,
+          "used_memory_bytes": 113442
+        },
+        {
+          "t_rel_s": 32.33,
+          "node": "s3_persist",
+          "pid": 93147,
+          "os_rss_kb": 68752,
+          "info_rss_bytes": 70402048,
+          "used_memory_bytes": 114622
+        },
+        {
+          "t_rel_s": 32.4,
+          "node": "s3_persist",
+          "pid": 93282,
+          "os_rss_kb": 14976,
+          "info_rss_bytes": 15368192,
+          "used_memory_bytes": 114622
+        },
+        {
+          "t_rel_s": 48.55,
+          "node": "s3_persist",
+          "pid": 93282,
+          "os_rss_kb": 61360,
+          "info_rss_bytes": 62832640,
+          "used_memory_bytes": 115802
+        },
+        {
+          "t_rel_s": 48.62,
+          "node": "s3_persist",
+          "pid": 93667,
+          "os_rss_kb": 14640,
+          "info_rss_bytes": 15024128,
+          "used_memory_bytes": 115802
+        },
+        {
+          "t_rel_s": 64.69,
+          "node": "s3_persist",
+          "pid": 93667,
+          "os_rss_kb": 55776,
+          "info_rss_bytes": 57114624,
+          "used_memory_bytes": 116982
+        },
+        {
+          "t_rel_s": 64.76,
+          "node": "s3_persist",
+          "pid": 93851,
+          "os_rss_kb": 18160,
+          "info_rss_bytes": 18628608,
+          "used_memory_bytes": 117070
+        }
+      ]
+    }
+  }
+}
