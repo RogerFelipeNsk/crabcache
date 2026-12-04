@@ -1,0 +1,2511 @@
+{
+  "metadata": {
+    "date": "2026-12-04",
+    "timestamp_utc": "2026-12-04T03:49:15Z",
+    "platform": "macOS-27.2.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "cpu_count": 10,
+    "git_branch": "test/prod-pains-wave2",
+    "git_commit": "559cd27b667241dbad6a48bc8e0fce3eec793d0c",
+    "binary_relpath": "~/Projects/RogerFelipe/CrabCache/crabcache-pains-wave2/target/release/crabcache",
+    "binary_size_bytes": 5630840,
+    "binary_sha256": "d6e0da33de83f886b0c5865b3ba7639801876626ff672e99e4871fc8a68a47a9",
+    "crabcache_version": "crabcache 0.13.0",
+    "redis_version": "Redis server v=8.10.2 sha=00000000:1 malloc=libc bits=64 build=764b3e45065a66fb",
+    "cpu_model": "Apple M1 Pro"
+  },
+  "scenarios": {
+    "T01": {
+      "repeats": 3,
+      "runs": {
+        "crabcache_default": [
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64691"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 355.477,
+              "baseline_get": {
+                "count": 40039,
+                "p50_ms": 0.0344,
+                "p95_ms": 0.0484,
+                "p99_ms": 0.0785,
+                "max_ms": 0.4443,
+                "mean_ms": 0.0363
+              },
+              "during_get": {
+                "count": 51,
+                "p50_ms": 6.3243,
+                "p95_ms": 13.4121,
+                "p99_ms": 16.0727,
+                "max_ms": 18.4125,
+                "mean_ms": 6.9472
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 151.927,
+              "baseline_get": {
+                "count": 41529,
+                "p50_ms": 0.0338,
+                "p95_ms": 0.044,
+                "p99_ms": 0.0627,
+                "max_ms": 2.1858,
+                "mean_ms": 0.035
+              },
+              "during_get": {
+                "count": 18,
+                "p50_ms": 5.1015,
+                "p95_ms": 19.1025,
+                "p99_ms": 22.5184,
+                "max_ms": 23.3724,
+                "mean_ms": 8.3631
+              }
+            }
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64761"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 354.284,
+              "baseline_get": {
+                "count": 39776,
+                "p50_ms": 0.0346,
+                "p95_ms": 0.049,
+                "p99_ms": 0.0708,
+                "max_ms": 0.2435,
+                "mean_ms": 0.0365
+              },
+              "during_get": {
+                "count": 49,
+                "p50_ms": 6.4137,
+                "p95_ms": 12.7871,
+                "p99_ms": 15.7991,
+                "max_ms": 18.4977,
+                "mean_ms": 7.186
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 152.499,
+              "baseline_get": {
+                "count": 41432,
+                "p50_ms": 0.0337,
+                "p95_ms": 0.045,
+                "p99_ms": 0.0624,
+                "max_ms": 0.2588,
+                "mean_ms": 0.0352
+              },
+              "during_get": {
+                "count": 11,
+                "p50_ms": 3.3961,
+                "p95_ms": 37.8114,
+                "p99_ms": 47.7351,
+                "max_ms": 50.216,
+                "mean_ms": 10.2313
+              }
+            }
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64787"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 361.472,
+              "baseline_get": {
+                "count": 40330,
+                "p50_ms": 0.0341,
+                "p95_ms": 0.0481,
+                "p99_ms": 0.0797,
+                "max_ms": 0.1585,
+                "mean_ms": 0.0361
+              },
+              "during_get": {
+                "count": 42,
+                "p50_ms": 7.7034,
+                "p95_ms": 13.7023,
+                "p99_ms": 17.5888,
+                "max_ms": 19.6934,
+                "mean_ms": 8.5626
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 162.996,
+              "baseline_get": {
+                "count": 43567,
+                "p50_ms": 0.0318,
+                "p95_ms": 0.0532,
+                "p99_ms": 0.0766,
+                "max_ms": 1.1533,
+                "mean_ms": 0.0334
+              },
+              "during_get": {
+                "count": 29,
+                "p50_ms": 3.745,
+                "p95_ms": 15.8873,
+                "p99_ms": 20.3802,
+                "max_ms": 20.7176,
+                "mean_ms": 5.6055
+              }
+            }
+          }
+        ],
+        "crabcache_spread": [
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64704",
+              "--io-conns-per-thread",
+              "0"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 354.503,
+              "baseline_get": {
+                "count": 40745,
+                "p50_ms": 0.0341,
+                "p95_ms": 0.0448,
+                "p99_ms": 0.0703,
+                "max_ms": 0.1811,
+                "mean_ms": 0.0357
+              },
+              "during_get": {
+                "count": 339,
+                "p50_ms": 0.0393,
+                "p95_ms": 6.5654,
+                "p99_ms": 12.6044,
+                "max_ms": 13.223,
+                "mean_ms": 1.0255
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 155.859,
+              "baseline_get": {
+                "count": 40533,
+                "p50_ms": 0.0342,
+                "p95_ms": 0.0492,
+                "p99_ms": 0.0707,
+                "max_ms": 0.2461,
+                "mean_ms": 0.036
+              },
+              "during_get": {
+                "count": 375,
+                "p50_ms": 0.0378,
+                "p95_ms": 3.3831,
+                "p99_ms": 6.7911,
+                "max_ms": 20.4328,
+                "mean_ms": 0.4089
+              }
+            }
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64733",
+              "--io-conns-per-thread",
+              "0"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 353.156,
+              "baseline_get": {
+                "count": 42010,
+                "p50_ms": 0.0334,
+                "p95_ms": 0.0431,
+                "p99_ms": 0.0602,
+                "max_ms": 0.1979,
+                "mean_ms": 0.0347
+              },
+              "during_get": {
+                "count": 426,
+                "p50_ms": 0.0347,
+                "p95_ms": 6.3582,
+                "p99_ms": 12.6415,
+                "max_ms": 18.9375,
+                "mean_ms": 0.8246
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 155.76,
+              "baseline_get": {
+                "count": 40019,
+                "p50_ms": 0.0346,
+                "p95_ms": 0.0521,
+                "p99_ms": 0.0733,
+                "max_ms": 0.3242,
+                "mean_ms": 0.0364
+              },
+              "during_get": {
+                "count": 430,
+                "p50_ms": 0.0355,
+                "p95_ms": 0.0555,
+                "p99_ms": 11.3491,
+                "max_ms": 22.1068,
+                "mean_ms": 0.3371
+              }
+            }
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64801",
+              "--io-conns-per-thread",
+              "0"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 399.005,
+              "baseline_get": {
+                "count": 32982,
+                "p50_ms": 0.028,
+                "p95_ms": 0.0688,
+                "p99_ms": 0.2024,
+                "max_ms": 11.8723,
+                "mean_ms": 0.0442
+              },
+              "during_get": {
+                "count": 332,
+                "p50_ms": 0.0286,
+                "p95_ms": 12.6443,
+                "p99_ms": 20.0248,
+                "max_ms": 28.4066,
+                "mean_ms": 1.1723
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 158.129,
+              "baseline_get": {
+                "count": 41237,
+                "p50_ms": 0.0335,
+                "p95_ms": 0.0491,
+                "p99_ms": 0.069,
+                "max_ms": 1.9118,
+                "mean_ms": 0.0354
+              },
+              "during_get": {
+                "count": 312,
+                "p50_ms": 0.0359,
+                "p95_ms": 3.5174,
+                "p99_ms": 8.5101,
+                "max_ms": 20.1834,
+                "mean_ms": 0.4513
+              }
+            }
+          }
+        ],
+        "redis": [
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64719",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 389.134,
+              "baseline_get": {
+                "count": 39088,
+                "p50_ms": 0.0357,
+                "p95_ms": 0.0493,
+                "p99_ms": 0.0716,
+                "max_ms": 0.1794,
+                "mean_ms": 0.0372
+              },
+              "during_get": {
+                "count": 46,
+                "p50_ms": 6.3494,
+                "p95_ms": 16.5494,
+                "p99_ms": 39.5733,
+                "max_ms": 56.4453,
+                "mean_ms": 8.4088
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 274.601,
+              "baseline_get": {
+                "count": 48141,
+                "p50_ms": 0.0263,
+                "p95_ms": 0.038,
+                "p99_ms": 0.07,
+                "max_ms": 11.6701,
+                "mean_ms": 0.0302
+              },
+              "during_get": {
+                "count": 152,
+                "p50_ms": 0.0772,
+                "p95_ms": 10.7516,
+                "p99_ms": 37.6119,
+                "max_ms": 93.9317,
+                "mean_ms": 1.816
+              }
+            }
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64748",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 388.329,
+              "baseline_get": {
+                "count": 40542,
+                "p50_ms": 0.0349,
+                "p95_ms": 0.0427,
+                "p99_ms": 0.0596,
+                "max_ms": 0.1552,
+                "mean_ms": 0.0359
+              },
+              "during_get": {
+                "count": 41,
+                "p50_ms": 6.5268,
+                "p95_ms": 18.8288,
+                "p99_ms": 35.3896,
+                "max_ms": 46.395,
+                "mean_ms": 9.2875
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 154.012,
+              "baseline_get": {
+                "count": 41870,
+                "p50_ms": 0.0336,
+                "p95_ms": 0.042,
+                "p99_ms": 0.0579,
+                "max_ms": 0.3261,
+                "mean_ms": 0.0349
+              },
+              "during_get": {
+                "count": 37,
+                "p50_ms": 3.468,
+                "p95_ms": 10.4506,
+                "p99_ms": 12.7765,
+                "max_ms": 13.6855,
+                "mean_ms": 4.0124
+              }
+            }
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64774",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "keys_star": {
+              "n_keys": 500000,
+              "cmd_duration_ms": 382.622,
+              "baseline_get": {
+                "count": 41073,
+                "p50_ms": 0.0345,
+                "p95_ms": 0.0415,
+                "p99_ms": 0.0521,
+                "max_ms": 0.2184,
+                "mean_ms": 0.0356
+              },
+              "during_get": {
+                "count": 42,
+                "p50_ms": 6.6386,
+                "p95_ms": 18.8853,
+                "p99_ms": 36.6101,
+                "max_ms": 48.8565,
+                "mean_ms": 9.038
+              }
+            },
+            "lrange_all": {
+              "n_items": 200000,
+              "cmd_duration_ms": 151.41,
+              "baseline_get": {
+                "count": 41938,
+                "p50_ms": 0.0335,
+                "p95_ms": 0.0415,
+                "p99_ms": 0.0601,
+                "max_ms": 0.2833,
+                "mean_ms": 0.0349
+              },
+              "during_get": {
+                "count": 15,
+                "p50_ms": 3.4665,
+                "p95_ms": 29.3683,
+                "p99_ms": 58.2906,
+                "max_ms": 65.5212,
+                "mean_ms": 9.8857
+              }
+            }
+          }
+        ]
+      },
+      "summary": {
+        "crabcache_default": {
+          "keys_cmd_ms": {
+            "median": 355.477,
+            "min": 354.284,
+            "max": 361.472,
+            "samples": [
+              355.477,
+              354.284,
+              361.472
+            ]
+          },
+          "keys_base_p50_ms": {
+            "median": 0.0344,
+            "min": 0.0341,
+            "max": 0.0346,
+            "samples": [
+              0.0344,
+              0.0346,
+              0.0341
+            ]
+          },
+          "keys_base_p99_ms": {
+            "median": 0.0785,
+            "min": 0.0708,
+            "max": 0.0797,
+            "samples": [
+              0.0785,
+              0.0708,
+              0.0797
+            ]
+          },
+          "keys_during_p50_ms": {
+            "median": 6.4137,
+            "min": 6.3243,
+            "max": 7.7034,
+            "samples": [
+              6.3243,
+              6.4137,
+              7.7034
+            ]
+          },
+          "keys_during_p99_ms": {
+            "median": 16.0727,
+            "min": 15.7991,
+            "max": 17.5888,
+            "samples": [
+              16.0727,
+              15.7991,
+              17.5888
+            ]
+          },
+          "keys_during_max_ms": {
+            "median": 18.4977,
+            "min": 18.4125,
+            "max": 19.6934,
+            "samples": [
+              18.4125,
+              18.4977,
+              19.6934
+            ]
+          },
+          "lrange_cmd_ms": {
+            "median": 152.499,
+            "min": 151.927,
+            "max": 162.996,
+            "samples": [
+              151.927,
+              152.499,
+              162.996
+            ]
+          },
+          "lrange_base_p50_ms": {
+            "median": 0.0337,
+            "min": 0.0318,
+            "max": 0.0338,
+            "samples": [
+              0.0338,
+              0.0337,
+              0.0318
+            ]
+          },
+          "lrange_base_p99_ms": {
+            "median": 0.0627,
+            "min": 0.0624,
+            "max": 0.0766,
+            "samples": [
+              0.0627,
+              0.0624,
+              0.0766
+            ]
+          },
+          "lrange_during_p50_ms": {
+            "median": 3.745,
+            "min": 3.3961,
+            "max": 5.1015,
+            "samples": [
+              5.1015,
+              3.3961,
+              3.745
+            ]
+          },
+          "lrange_during_p99_ms": {
+            "median": 22.5184,
+            "min": 20.3802,
+            "max": 47.7351,
+            "samples": [
+              22.5184,
+              47.7351,
+              20.3802
+            ]
+          },
+          "lrange_during_max_ms": {
+            "median": 23.3724,
+            "min": 20.7176,
+            "max": 50.216,
+            "samples": [
+              23.3724,
+              50.216,
+              20.7176
+            ]
+          }
+        },
+        "crabcache_spread": {
+          "keys_cmd_ms": {
+            "median": 354.503,
+            "min": 353.156,
+            "max": 399.005,
+            "samples": [
+              354.503,
+              353.156,
+              399.005
+            ]
+          },
+          "keys_base_p50_ms": {
+            "median": 0.0334,
+            "min": 0.028,
+            "max": 0.0341,
+            "samples": [
+              0.0341,
+              0.0334,
+              0.028
+            ]
+          },
+          "keys_base_p99_ms": {
+            "median": 0.0703,
+            "min": 0.0602,
+            "max": 0.2024,
+            "samples": [
+              0.0703,
+              0.0602,
+              0.2024
+            ]
+          },
+          "keys_during_p50_ms": {
+            "median": 0.0347,
+            "min": 0.0286,
+            "max": 0.0393,
+            "samples": [
+              0.0393,
+              0.0347,
+              0.0286
+            ]
+          },
+          "keys_during_p99_ms": {
+            "median": 12.6415,
+            "min": 12.6044,
+            "max": 20.0248,
+            "samples": [
+              12.6044,
+              12.6415,
+              20.0248
+            ]
+          },
+          "keys_during_max_ms": {
+            "median": 18.9375,
+            "min": 13.223,
+            "max": 28.4066,
+            "samples": [
+              13.223,
+              18.9375,
+              28.4066
+            ]
+          },
+          "lrange_cmd_ms": {
+            "median": 155.859,
+            "min": 155.76,
+            "max": 158.129,
+            "samples": [
+              155.859,
+              155.76,
+              158.129
+            ]
+          },
+          "lrange_base_p50_ms": {
+            "median": 0.0342,
+            "min": 0.0335,
+            "max": 0.0346,
+            "samples": [
+              0.0342,
+              0.0346,
+              0.0335
+            ]
+          },
+          "lrange_base_p99_ms": {
+            "median": 0.0707,
+            "min": 0.069,
+            "max": 0.0733,
+            "samples": [
+              0.0707,
+              0.0733,
+              0.069
+            ]
+          },
+          "lrange_during_p50_ms": {
+            "median": 0.0359,
+            "min": 0.0355,
+            "max": 0.0378,
+            "samples": [
+              0.0378,
+              0.0355,
+              0.0359
+            ]
+          },
+          "lrange_during_p99_ms": {
+            "median": 8.5101,
+            "min": 6.7911,
+            "max": 11.3491,
+            "samples": [
+              6.7911,
+              11.3491,
+              8.5101
+            ]
+          },
+          "lrange_during_max_ms": {
+            "median": 20.4328,
+            "min": 20.1834,
+            "max": 22.1068,
+            "samples": [
+              20.4328,
+              22.1068,
+              20.1834
+            ]
+          }
+        },
+        "redis": {
+          "keys_cmd_ms": {
+            "median": 388.329,
+            "min": 382.622,
+            "max": 389.134,
+            "samples": [
+              389.134,
+              388.329,
+              382.622
+            ]
+          },
+          "keys_base_p50_ms": {
+            "median": 0.0349,
+            "min": 0.0345,
+            "max": 0.0357,
+            "samples": [
+              0.0357,
+              0.0349,
+              0.0345
+            ]
+          },
+          "keys_base_p99_ms": {
+            "median": 0.0596,
+            "min": 0.0521,
+            "max": 0.0716,
+            "samples": [
+              0.0716,
+              0.0596,
+              0.0521
+            ]
+          },
+          "keys_during_p50_ms": {
+            "median": 6.5268,
+            "min": 6.3494,
+            "max": 6.6386,
+            "samples": [
+              6.3494,
+              6.5268,
+              6.6386
+            ]
+          },
+          "keys_during_p99_ms": {
+            "median": 36.6101,
+            "min": 35.3896,
+            "max": 39.5733,
+            "samples": [
+              39.5733,
+              35.3896,
+              36.6101
+            ]
+          },
+          "keys_during_max_ms": {
+            "median": 48.8565,
+            "min": 46.395,
+            "max": 56.4453,
+            "samples": [
+              56.4453,
+              46.395,
+              48.8565
+            ]
+          },
+          "lrange_cmd_ms": {
+            "median": 154.012,
+            "min": 151.41,
+            "max": 274.601,
+            "samples": [
+              274.601,
+              154.012,
+              151.41
+            ]
+          },
+          "lrange_base_p50_ms": {
+            "median": 0.0335,
+            "min": 0.0263,
+            "max": 0.0336,
+            "samples": [
+              0.0263,
+              0.0336,
+              0.0335
+            ]
+          },
+          "lrange_base_p99_ms": {
+            "median": 0.0601,
+            "min": 0.0579,
+            "max": 0.07,
+            "samples": [
+              0.07,
+              0.0579,
+              0.0601
+            ]
+          },
+          "lrange_during_p50_ms": {
+            "median": 3.4665,
+            "min": 0.0772,
+            "max": 3.468,
+            "samples": [
+              0.0772,
+              3.468,
+              3.4665
+            ]
+          },
+          "lrange_during_p99_ms": {
+            "median": 37.6119,
+            "min": 12.7765,
+            "max": 58.2906,
+            "samples": [
+              37.6119,
+              12.7765,
+              58.2906
+            ]
+          },
+          "lrange_during_max_ms": {
+            "median": 65.5212,
+            "min": 13.6855,
+            "max": 93.9317,
+            "samples": [
+              93.9317,
+              13.6855,
+              65.5212
+            ]
+          }
+        }
+      }
+    },
+    "T05": {
+      "repeats": 3,
+      "working_set_keys": 98304,
+      "value_size_bytes": 1024,
+      "zipf_alpha": 0.99,
+      "connections": 50,
+      "pipeline": 16,
+      "duration_s": 10.0,
+      "runs": {
+        "crabcache_lfu": [
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64816",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lfu"
+            ],
+            "duration_s": 10.108,
+            "total_ops": 8873600,
+            "rps": 877880.7,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 0.8805,
+              "p95_ms": 1.007,
+              "p99_ms": 1.0845,
+              "max_ms": 5.3596,
+              "mean_ms": 0.8862
+            },
+            "dbsize": 62600,
+            "evicted_keys": 702576,
+            "used_memory_bytes": 67107200,
+            "used_memory_rss_bytes": 105234432,
+            "os_rss_end_bytes": 105267200,
+            "os_rss_peak_bytes": 105267200,
+            "errors": 0
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65231",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lfu"
+            ],
+            "duration_s": 10.108,
+            "total_ops": 8257328,
+            "rps": 816913.4,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 0.9105,
+              "p95_ms": 1.4131,
+              "p99_ms": 2.2025,
+              "max_ms": 18.049,
+              "mean_ms": 0.9501
+            },
+            "dbsize": 62600,
+            "evicted_keys": 652511,
+            "used_memory_bytes": 67107200,
+            "used_memory_rss_bytes": 107118592,
+            "os_rss_end_bytes": 107167744,
+            "os_rss_peak_bytes": 107167744,
+            "errors": 0
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65403",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lfu"
+            ],
+            "duration_s": 10.103,
+            "total_ops": 7157808,
+            "rps": 708497.4,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 0.8919,
+              "p95_ms": 1.3191,
+              "p99_ms": 5.1005,
+              "max_ms": 203.6628,
+              "mean_ms": 1.0983
+            },
+            "dbsize": 62600,
+            "evicted_keys": 557240,
+            "used_memory_bytes": 67107200,
+            "used_memory_rss_bytes": 109150208,
+            "os_rss_end_bytes": 109182976,
+            "os_rss_peak_bytes": 109182976,
+            "errors": 0
+          }
+        ],
+        "crabcache_lru": [
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64869",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lru"
+            ],
+            "duration_s": 10.097,
+            "total_ops": 8707168,
+            "rps": 862354.5,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 0.8853,
+              "p95_ms": 1.0302,
+              "p99_ms": 1.1951,
+              "max_ms": 8.5416,
+              "mean_ms": 0.9028
+            },
+            "dbsize": 62601,
+            "evicted_keys": 819343,
+            "used_memory_bytes": 67108272,
+            "used_memory_rss_bytes": 103972864,
+            "os_rss_end_bytes": 104022016,
+            "os_rss_peak_bytes": 104022016,
+            "errors": 0
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65055",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lru"
+            ],
+            "duration_s": 10.116,
+            "total_ops": 8747568,
+            "rps": 864741.9,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 0.8913,
+              "p95_ms": 1.0223,
+              "p99_ms": 1.1086,
+              "max_ms": 11.5026,
+              "mean_ms": 0.8985
+            },
+            "dbsize": 62600,
+            "evicted_keys": 830507,
+            "used_memory_bytes": 67107200,
+            "used_memory_rss_bytes": 103022592,
+            "os_rss_end_bytes": 103071744,
+            "os_rss_peak_bytes": 103071744,
+            "errors": 0
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65456",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lru"
+            ],
+            "duration_s": 10.099,
+            "total_ops": 8855024,
+            "rps": 876800.9,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 0.8805,
+              "p95_ms": 1.0087,
+              "p99_ms": 1.0861,
+              "max_ms": 4.0132,
+              "mean_ms": 0.8879
+            },
+            "dbsize": 62600,
+            "evicted_keys": 832866,
+            "used_memory_bytes": 67107200,
+            "used_memory_rss_bytes": 104726528,
+            "os_rss_end_bytes": 104759296,
+            "os_rss_peak_bytes": 104759296,
+            "errors": 0
+          }
+        ],
+        "redis_lfu": [
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64934",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lfu",
+              "--lazyfree-lazy-eviction",
+              "yes"
+            ],
+            "duration_s": 10.095,
+            "total_ops": 6776784,
+            "rps": 671268.8,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 1.1565,
+              "p95_ms": 1.3712,
+              "p99_ms": 1.4639,
+              "max_ms": 8.9528,
+              "mean_ms": 1.1659
+            },
+            "dbsize": 49521,
+            "evicted_keys": 520139,
+            "used_memory_bytes": 66826784,
+            "used_memory_rss_bytes": 79970304,
+            "os_rss_end_bytes": 80003072,
+            "os_rss_peak_bytes": 80003072,
+            "errors": 0
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65121",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lfu",
+              "--lazyfree-lazy-eviction",
+              "yes"
+            ],
+            "duration_s": 10.111,
+            "total_ops": 6820720,
+            "rps": 674564.4,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 1.1503,
+              "p95_ms": 1.4793,
+              "p99_ms": 1.7685,
+              "max_ms": 5.2283,
+              "mean_ms": 1.1562
+            },
+            "dbsize": 49436,
+            "evicted_keys": 526944,
+            "used_memory_bytes": 66726656,
+            "used_memory_rss_bytes": 79740928,
+            "os_rss_end_bytes": 79757312,
+            "os_rss_peak_bytes": 79757312,
+            "errors": 0
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65284",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lfu",
+              "--lazyfree-lazy-eviction",
+              "yes"
+            ],
+            "duration_s": 10.101,
+            "total_ops": 6828464,
+            "rps": 676022.0,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 1.1542,
+              "p95_ms": 1.3985,
+              "p99_ms": 1.5163,
+              "max_ms": 4.2314,
+              "mean_ms": 1.1562
+            },
+            "dbsize": 49287,
+            "evicted_keys": 526553,
+            "used_memory_bytes": 66518672,
+            "used_memory_rss_bytes": 80019456,
+            "os_rss_end_bytes": 80035840,
+            "os_rss_peak_bytes": 80035840,
+            "errors": 0
+          }
+        ],
+        "redis_lru": [
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "64990",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lru",
+              "--lazyfree-lazy-eviction",
+              "yes"
+            ],
+            "duration_s": 10.106,
+            "total_ops": 6733168,
+            "rps": 666233.7,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 1.1699,
+              "p95_ms": 1.402,
+              "p99_ms": 1.5146,
+              "max_ms": 2.9218,
+              "mean_ms": 1.1727
+            },
+            "dbsize": 49392,
+            "evicted_keys": 642977,
+            "used_memory_bytes": 66704080,
+            "used_memory_rss_bytes": 79872000,
+            "os_rss_end_bytes": 79888384,
+            "os_rss_peak_bytes": 79888384,
+            "errors": 0
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65178",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lru",
+              "--lazyfree-lazy-eviction",
+              "yes"
+            ],
+            "duration_s": 10.106,
+            "total_ops": 6547664,
+            "rps": 647923.4,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 1.17,
+              "p95_ms": 1.5448,
+              "p99_ms": 2.2776,
+              "max_ms": 70.7948,
+              "mean_ms": 1.2065
+            },
+            "dbsize": 49238,
+            "evicted_keys": 625261,
+            "used_memory_bytes": 66498704,
+            "used_memory_rss_bytes": 79888384,
+            "os_rss_end_bytes": 79904768,
+            "os_rss_peak_bytes": 79904768,
+            "errors": 0
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65337",
+              "--save",
+              "",
+              "--appendonly",
+              "no",
+              "--maxmemory",
+              "64mb",
+              "--maxmemory-policy",
+              "allkeys-lru",
+              "--lazyfree-lazy-eviction",
+              "yes"
+            ],
+            "duration_s": 10.111,
+            "total_ops": 6175440,
+            "rps": 610750.4,
+            "batch_latency": {
+              "count": 250000,
+              "p50_ms": 1.1997,
+              "p95_ms": 1.5951,
+              "p99_ms": 3.3493,
+              "max_ms": 61.8157,
+              "mean_ms": 1.2781
+            },
+            "dbsize": 49363,
+            "evicted_keys": 584612,
+            "used_memory_bytes": 66662848,
+            "used_memory_rss_bytes": 79953920,
+            "os_rss_end_bytes": 79970304,
+            "os_rss_peak_bytes": 79970304,
+            "errors": 0
+          }
+        ]
+      },
+      "summary": {
+        "crabcache_lfu": {
+          "rps": {
+            "median": 816913.4,
+            "min": 708497.4,
+            "max": 877880.7,
+            "samples": [
+              877880.7,
+              816913.4,
+              708497.4
+            ]
+          },
+          "p50_ms": {
+            "median": 0.8919,
+            "min": 0.8805,
+            "max": 0.9105,
+            "samples": [
+              0.8805,
+              0.9105,
+              0.8919
+            ]
+          },
+          "p99_ms": {
+            "median": 2.2025,
+            "min": 1.0845,
+            "max": 5.1005,
+            "samples": [
+              1.0845,
+              2.2025,
+              5.1005
+            ]
+          },
+          "evicted_keys": {
+            "median": 652511,
+            "min": 557240,
+            "max": 702576,
+            "samples": [
+              702576,
+              652511,
+              557240
+            ]
+          },
+          "used_memory_mib": {
+            "median": 63.9984130859375,
+            "min": 63.9984130859375,
+            "max": 63.9984130859375,
+            "samples": [
+              63.9984130859375,
+              63.9984130859375,
+              63.9984130859375
+            ]
+          },
+          "used_memory_rss_mib": {
+            "median": 102.15625,
+            "min": 100.359375,
+            "max": 104.09375,
+            "samples": [
+              100.359375,
+              102.15625,
+              104.09375
+            ]
+          },
+          "os_rss_peak_mib": {
+            "median": 102.203125,
+            "min": 100.390625,
+            "max": 104.125,
+            "samples": [
+              100.390625,
+              102.203125,
+              104.125
+            ]
+          },
+          "dbsize": {
+            "median": 62600,
+            "min": 62600,
+            "max": 62600,
+            "samples": [
+              62600,
+              62600,
+              62600
+            ]
+          }
+        },
+        "crabcache_lru": {
+          "rps": {
+            "median": 864741.9,
+            "min": 862354.5,
+            "max": 876800.9,
+            "samples": [
+              862354.5,
+              864741.9,
+              876800.9
+            ]
+          },
+          "p50_ms": {
+            "median": 0.8853,
+            "min": 0.8805,
+            "max": 0.8913,
+            "samples": [
+              0.8853,
+              0.8913,
+              0.8805
+            ]
+          },
+          "p99_ms": {
+            "median": 1.1086,
+            "min": 1.0861,
+            "max": 1.1951,
+            "samples": [
+              1.1951,
+              1.1086,
+              1.0861
+            ]
+          },
+          "evicted_keys": {
+            "median": 830507,
+            "min": 819343,
+            "max": 832866,
+            "samples": [
+              819343,
+              830507,
+              832866
+            ]
+          },
+          "used_memory_mib": {
+            "median": 63.9984130859375,
+            "min": 63.9984130859375,
+            "max": 63.99943542480469,
+            "samples": [
+              63.99943542480469,
+              63.9984130859375,
+              63.9984130859375
+            ]
+          },
+          "used_memory_rss_mib": {
+            "median": 99.15625,
+            "min": 98.25,
+            "max": 99.875,
+            "samples": [
+              99.15625,
+              98.25,
+              99.875
+            ]
+          },
+          "os_rss_peak_mib": {
+            "median": 99.203125,
+            "min": 98.296875,
+            "max": 99.90625,
+            "samples": [
+              99.203125,
+              98.296875,
+              99.90625
+            ]
+          },
+          "dbsize": {
+            "median": 62600,
+            "min": 62600,
+            "max": 62601,
+            "samples": [
+              62601,
+              62600,
+              62600
+            ]
+          }
+        },
+        "redis_lfu": {
+          "rps": {
+            "median": 674564.4,
+            "min": 671268.8,
+            "max": 676022.0,
+            "samples": [
+              671268.8,
+              674564.4,
+              676022.0
+            ]
+          },
+          "p50_ms": {
+            "median": 1.1542,
+            "min": 1.1503,
+            "max": 1.1565,
+            "samples": [
+              1.1565,
+              1.1503,
+              1.1542
+            ]
+          },
+          "p99_ms": {
+            "median": 1.5163,
+            "min": 1.4639,
+            "max": 1.7685,
+            "samples": [
+              1.4639,
+              1.7685,
+              1.5163
+            ]
+          },
+          "evicted_keys": {
+            "median": 526553,
+            "min": 520139,
+            "max": 526944,
+            "samples": [
+              520139,
+              526944,
+              526553
+            ]
+          },
+          "used_memory_mib": {
+            "median": 63.635498046875,
+            "min": 63.43714904785156,
+            "max": 63.730987548828125,
+            "samples": [
+              63.730987548828125,
+              63.635498046875,
+              63.43714904785156
+            ]
+          },
+          "used_memory_rss_mib": {
+            "median": 76.265625,
+            "min": 76.046875,
+            "max": 76.3125,
+            "samples": [
+              76.265625,
+              76.046875,
+              76.3125
+            ]
+          },
+          "os_rss_peak_mib": {
+            "median": 76.296875,
+            "min": 76.0625,
+            "max": 76.328125,
+            "samples": [
+              76.296875,
+              76.0625,
+              76.328125
+            ]
+          },
+          "dbsize": {
+            "median": 49436,
+            "min": 49287,
+            "max": 49521,
+            "samples": [
+              49521,
+              49436,
+              49287
+            ]
+          }
+        },
+        "redis_lru": {
+          "rps": {
+            "median": 647923.4,
+            "min": 610750.4,
+            "max": 666233.7,
+            "samples": [
+              666233.7,
+              647923.4,
+              610750.4
+            ]
+          },
+          "p50_ms": {
+            "median": 1.17,
+            "min": 1.1699,
+            "max": 1.1997,
+            "samples": [
+              1.1699,
+              1.17,
+              1.1997
+            ]
+          },
+          "p99_ms": {
+            "median": 2.2776,
+            "min": 1.5146,
+            "max": 3.3493,
+            "samples": [
+              1.5146,
+              2.2776,
+              3.3493
+            ]
+          },
+          "evicted_keys": {
+            "median": 625261,
+            "min": 584612,
+            "max": 642977,
+            "samples": [
+              642977,
+              625261,
+              584612
+            ]
+          },
+          "used_memory_mib": {
+            "median": 63.57464599609375,
+            "min": 63.41810607910156,
+            "max": 63.61396789550781,
+            "samples": [
+              63.61396789550781,
+              63.41810607910156,
+              63.57464599609375
+            ]
+          },
+          "used_memory_rss_mib": {
+            "median": 76.1875,
+            "min": 76.171875,
+            "max": 76.25,
+            "samples": [
+              76.171875,
+              76.1875,
+              76.25
+            ]
+          },
+          "os_rss_peak_mib": {
+            "median": 76.203125,
+            "min": 76.1875,
+            "max": 76.265625,
+            "samples": [
+              76.1875,
+              76.203125,
+              76.265625
+            ]
+          },
+          "dbsize": {
+            "median": 49363,
+            "min": 49238,
+            "max": 49392,
+            "samples": [
+              49392,
+              49238,
+              49363
+            ]
+          }
+        }
+      }
+    },
+    "T13": {
+      "repeats": 3,
+      "runs": {
+        "crabcache": [
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65511"
+            ],
+            "target_gets": 200000,
+            "payload_bytes": 5000000,
+            "bytes_sent": 1924496,
+            "approx_cmds_sent": 76980,
+            "tcp_backpressured": true,
+            "used_before_bytes": 1070000,
+            "used_peak_bytes": 1070000,
+            "used_after_disconnect_bytes": 1070000,
+            "used_settled_bytes": 1070000,
+            "rss_before_bytes": 12320768,
+            "rss_peak_bytes": 12550144,
+            "rss_after_disconnect_bytes": 12550144,
+            "rss_settled_bytes": 12550144,
+            "peak_delta_mib": 0.22,
+            "retained_after_settle_mib": 0.22,
+            "clients_before": 1,
+            "clients_during": 3,
+            "clients_after": 1,
+            "ping_during": {
+              "count": 117,
+              "p50_ms": 0.2347,
+              "p95_ms": 0.3754,
+              "p99_ms": 2.2884,
+              "max_ms": 2.8571,
+              "mean_ms": 0.3207
+            },
+            "ping_after": {
+              "count": 50,
+              "p50_ms": 0.1971,
+              "p95_ms": 0.2826,
+              "p99_ms": 0.3199,
+              "max_ms": 0.3276,
+              "mean_ms": 0.1955
+            }
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "49152"
+            ],
+            "target_gets": 200000,
+            "payload_bytes": 5000000,
+            "bytes_sent": 1924496,
+            "approx_cmds_sent": 76980,
+            "tcp_backpressured": true,
+            "used_before_bytes": 1070000,
+            "used_peak_bytes": 1070000,
+            "used_after_disconnect_bytes": 1070000,
+            "used_settled_bytes": 1070000,
+            "rss_before_bytes": 12435456,
+            "rss_peak_bytes": 12664832,
+            "rss_after_disconnect_bytes": 12664832,
+            "rss_settled_bytes": 12664832,
+            "peak_delta_mib": 0.22,
+            "retained_after_settle_mib": 0.22,
+            "clients_before": 1,
+            "clients_during": 3,
+            "clients_after": 1,
+            "ping_during": {
+              "count": 118,
+              "p50_ms": 0.214,
+              "p95_ms": 0.3619,
+              "p99_ms": 1.8478,
+              "max_ms": 2.589,
+              "mean_ms": 0.2712
+            },
+            "ping_after": {
+              "count": 50,
+              "p50_ms": 0.1674,
+              "p95_ms": 0.2035,
+              "p99_ms": 0.2274,
+              "max_ms": 0.232,
+              "mean_ms": 0.17
+            }
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "49160"
+            ],
+            "target_gets": 200000,
+            "payload_bytes": 5000000,
+            "bytes_sent": 1924496,
+            "approx_cmds_sent": 76980,
+            "tcp_backpressured": true,
+            "used_before_bytes": 1070000,
+            "used_peak_bytes": 1070000,
+            "used_after_disconnect_bytes": 1070000,
+            "used_settled_bytes": 1070000,
+            "rss_before_bytes": 12451840,
+            "rss_peak_bytes": 12681216,
+            "rss_after_disconnect_bytes": 12681216,
+            "rss_settled_bytes": 12681216,
+            "peak_delta_mib": 0.22,
+            "retained_after_settle_mib": 0.22,
+            "clients_before": 1,
+            "clients_during": 3,
+            "clients_after": 1,
+            "ping_during": {
+              "count": 117,
+              "p50_ms": 0.209,
+              "p95_ms": 0.3055,
+              "p99_ms": 2.3889,
+              "max_ms": 2.9467,
+              "mean_ms": 0.2582
+            },
+            "ping_after": {
+              "count": 50,
+              "p50_ms": 0.2333,
+              "p95_ms": 0.5056,
+              "p99_ms": 0.6281,
+              "max_ms": 0.6318,
+              "mean_ms": 0.2738
+            }
+          }
+        ],
+        "redis": [
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65519",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "target_gets": 200000,
+            "payload_bytes": 5000000,
+            "bytes_sent": 5000000,
+            "approx_cmds_sent": 200000,
+            "tcp_backpressured": false,
+            "used_before_bytes": 2334688,
+            "used_peak_bytes": 208987952,
+            "used_after_disconnect_bytes": 2344560,
+            "used_settled_bytes": 2344560,
+            "rss_before_bytes": 9158656,
+            "rss_peak_bytes": 230522880,
+            "rss_after_disconnect_bytes": 230539264,
+            "rss_settled_bytes": 230539264,
+            "peak_delta_mib": 211.11,
+            "retained_after_settle_mib": 211.12,
+            "clients_before": 1,
+            "clients_during": 3,
+            "clients_after": 1,
+            "ping_during": {
+              "count": 83,
+              "p50_ms": 0.2202,
+              "p95_ms": 0.6602,
+              "p99_ms": 2.0198,
+              "max_ms": 2.7804,
+              "mean_ms": 0.304
+            },
+            "ping_after": {
+              "count": 50,
+              "p50_ms": 0.2038,
+              "p95_ms": 0.3169,
+              "p99_ms": 3.145,
+              "max_ms": 5.8415,
+              "mean_ms": 0.3164
+            }
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "65528",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "target_gets": 200000,
+            "payload_bytes": 5000000,
+            "bytes_sent": 5000000,
+            "approx_cmds_sent": 200000,
+            "tcp_backpressured": false,
+            "used_before_bytes": 2334384,
+            "used_peak_bytes": 208987648,
+            "used_after_disconnect_bytes": 2344256,
+            "used_settled_bytes": 2344256,
+            "rss_before_bytes": 9289728,
+            "rss_peak_bytes": 230621184,
+            "rss_after_disconnect_bytes": 230637568,
+            "rss_settled_bytes": 230637568,
+            "peak_delta_mib": 211.08,
+            "retained_after_settle_mib": 211.09,
+            "clients_before": 1,
+            "clients_during": 3,
+            "clients_after": 1,
+            "ping_during": {
+              "count": 84,
+              "p50_ms": 0.2252,
+              "p95_ms": 0.7108,
+              "p99_ms": 0.9792,
+              "max_ms": 1.1875,
+              "mean_ms": 0.2701
+            },
+            "ping_after": {
+              "count": 50,
+              "p50_ms": 0.2056,
+              "p95_ms": 0.4049,
+              "p99_ms": 3.2835,
+              "max_ms": 5.9583,
+              "mean_ms": 0.34
+            }
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "49167",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "target_gets": 200000,
+            "payload_bytes": 5000000,
+            "bytes_sent": 5000000,
+            "approx_cmds_sent": 200000,
+            "tcp_backpressured": false,
+            "used_before_bytes": 2334416,
+            "used_peak_bytes": 208987680,
+            "used_after_disconnect_bytes": 2344288,
+            "used_settled_bytes": 2344288,
+            "rss_before_bytes": 9207808,
+            "rss_peak_bytes": 230572032,
+            "rss_after_disconnect_bytes": 230588416,
+            "rss_settled_bytes": 230588416,
+            "peak_delta_mib": 211.11,
+            "retained_after_settle_mib": 211.12,
+            "clients_before": 1,
+            "clients_during": 3,
+            "clients_after": 1,
+            "ping_during": {
+              "count": 83,
+              "p50_ms": 0.2279,
+              "p95_ms": 1.1218,
+              "p99_ms": 2.4766,
+              "max_ms": 2.8909,
+              "mean_ms": 0.3593
+            },
+            "ping_after": {
+              "count": 50,
+              "p50_ms": 0.1959,
+              "p95_ms": 0.3436,
+              "p99_ms": 5.0952,
+              "max_ms": 9.4605,
+              "mean_ms": 0.3928
+            }
+          }
+        ]
+      },
+      "summary": {
+        "crabcache": {
+          "approx_cmds_sent": {
+            "median": 76980,
+            "min": 76980,
+            "max": 76980,
+            "samples": [
+              76980,
+              76980,
+              76980
+            ]
+          },
+          "used_before_mib": {
+            "median": 1.0204315185546875,
+            "min": 1.0204315185546875,
+            "max": 1.0204315185546875,
+            "samples": [
+              1.0204315185546875,
+              1.0204315185546875,
+              1.0204315185546875
+            ]
+          },
+          "used_peak_mib": {
+            "median": 1.0204315185546875,
+            "min": 1.0204315185546875,
+            "max": 1.0204315185546875,
+            "samples": [
+              1.0204315185546875,
+              1.0204315185546875,
+              1.0204315185546875
+            ]
+          },
+          "used_settled_mib": {
+            "median": 1.0204315185546875,
+            "min": 1.0204315185546875,
+            "max": 1.0204315185546875,
+            "samples": [
+              1.0204315185546875,
+              1.0204315185546875,
+              1.0204315185546875
+            ]
+          },
+          "rss_before_mib": {
+            "median": 11.859375,
+            "min": 11.75,
+            "max": 11.875,
+            "samples": [
+              11.75,
+              11.859375,
+              11.875
+            ]
+          },
+          "rss_peak_mib": {
+            "median": 12.078125,
+            "min": 11.96875,
+            "max": 12.09375,
+            "samples": [
+              11.96875,
+              12.078125,
+              12.09375
+            ]
+          },
+          "peak_delta_mib": {
+            "median": 0.22,
+            "min": 0.22,
+            "max": 0.22,
+            "samples": [
+              0.22,
+              0.22,
+              0.22
+            ]
+          },
+          "rss_settled_mib": {
+            "median": 12.078125,
+            "min": 11.96875,
+            "max": 12.09375,
+            "samples": [
+              11.96875,
+              12.078125,
+              12.09375
+            ]
+          },
+          "retained_after_settle_mib": {
+            "median": 0.22,
+            "min": 0.22,
+            "max": 0.22,
+            "samples": [
+              0.22,
+              0.22,
+              0.22
+            ]
+          },
+          "ping_during_p99_ms": {
+            "median": 2.2884,
+            "min": 1.8478,
+            "max": 2.3889,
+            "samples": [
+              2.2884,
+              1.8478,
+              2.3889
+            ]
+          },
+          "ping_after_p99_ms": {
+            "median": 0.3199,
+            "min": 0.2274,
+            "max": 0.6281,
+            "samples": [
+              0.3199,
+              0.2274,
+              0.6281
+            ]
+          },
+          "ping_after_max_ms": {
+            "median": 0.3276,
+            "min": 0.232,
+            "max": 0.6318,
+            "samples": [
+              0.3276,
+              0.232,
+              0.6318
+            ]
+          },
+          "clients_leaked": {
+            "median": 0,
+            "min": 0,
+            "max": 0,
+            "samples": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        "redis": {
+          "approx_cmds_sent": {
+            "median": 200000,
+            "min": 200000,
+            "max": 200000,
+            "samples": [
+              200000,
+              200000,
+              200000
+            ]
+          },
+          "used_before_mib": {
+            "median": 2.2262725830078125,
+            "min": 2.2262420654296875,
+            "max": 2.226531982421875,
+            "samples": [
+              2.226531982421875,
+              2.2262420654296875,
+              2.2262725830078125
+            ]
+          },
+          "used_peak_mib": {
+            "median": 199.30618286132812,
+            "min": 199.30615234375,
+            "max": 199.3064422607422,
+            "samples": [
+              199.3064422607422,
+              199.30615234375,
+              199.30618286132812
+            ]
+          },
+          "used_settled_mib": {
+            "median": 2.235687255859375,
+            "min": 2.23565673828125,
+            "max": 2.2359466552734375,
+            "samples": [
+              2.2359466552734375,
+              2.23565673828125,
+              2.235687255859375
+            ]
+          },
+          "rss_before_mib": {
+            "median": 8.78125,
+            "min": 8.734375,
+            "max": 8.859375,
+            "samples": [
+              8.734375,
+              8.859375,
+              8.78125
+            ]
+          },
+          "rss_peak_mib": {
+            "median": 219.890625,
+            "min": 219.84375,
+            "max": 219.9375,
+            "samples": [
+              219.84375,
+              219.9375,
+              219.890625
+            ]
+          },
+          "peak_delta_mib": {
+            "median": 211.11,
+            "min": 211.08,
+            "max": 211.11,
+            "samples": [
+              211.11,
+              211.08,
+              211.11
+            ]
+          },
+          "rss_settled_mib": {
+            "median": 219.90625,
+            "min": 219.859375,
+            "max": 219.953125,
+            "samples": [
+              219.859375,
+              219.953125,
+              219.90625
+            ]
+          },
+          "retained_after_settle_mib": {
+            "median": 211.12,
+            "min": 211.09,
+            "max": 211.12,
+            "samples": [
+              211.12,
+              211.09,
+              211.12
+            ]
+          },
+          "ping_during_p99_ms": {
+            "median": 2.0198,
+            "min": 0.9792,
+            "max": 2.4766,
+            "samples": [
+              2.0198,
+              0.9792,
+              2.4766
+            ]
+          },
+          "ping_after_p99_ms": {
+            "median": 3.2835,
+            "min": 3.145,
+            "max": 5.0952,
+            "samples": [
+              3.145,
+              3.2835,
+              5.0952
+            ]
+          },
+          "ping_after_max_ms": {
+            "median": 5.9583,
+            "min": 5.8415,
+            "max": 9.4605,
+            "samples": [
+              5.8415,
+              5.9583,
+              9.4605
+            ]
+          },
+          "clients_leaked": {
+            "median": 0,
+            "min": 0,
+            "max": 0,
+            "samples": [
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      }
+    },
+    "T16": {
+      "repeats": 3,
+      "waiters": 2000,
+      "runs": {
+        "crabcache": [
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "49174"
+            ],
+            "waiters": 2000,
+            "total_wake_ms": 32.905,
+            "delivery_latency": {
+              "count": 2000,
+              "p50_ms": 21.0823,
+              "p95_ms": 32.4969,
+              "p99_ms": 32.8257,
+              "max_ms": 32.9036,
+              "mean_ms": 20.4711
+            },
+            "errors": 0,
+            "timeouts": 0,
+            "unique_items_delivered": 2000,
+            "rss_idle_bytes": 7962624,
+            "rss_blocked_bytes": 100106240,
+            "rss_after_wake_bytes": 100302848,
+            "rss_after_close_bytes": 100319232,
+            "clients_after_close": 1
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "55198"
+            ],
+            "waiters": 2000,
+            "total_wake_ms": 28.238,
+            "delivery_latency": {
+              "count": 2000,
+              "p50_ms": 21.0295,
+              "p95_ms": 27.8392,
+              "p99_ms": 28.1569,
+              "max_ms": 28.2358,
+              "mean_ms": 19.1255
+            },
+            "errors": 0,
+            "timeouts": 0,
+            "unique_items_delivered": 2000,
+            "rss_idle_bytes": 7979008,
+            "rss_blocked_bytes": 100106240,
+            "rss_after_wake_bytes": 100319232,
+            "rss_after_close_bytes": 100335616,
+            "clients_after_close": 1
+          },
+          {
+            "cmd": [
+              "target/release/crabcache",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "57210"
+            ],
+            "waiters": 2000,
+            "total_wake_ms": 28.149,
+            "delivery_latency": {
+              "count": 2000,
+              "p50_ms": 20.8622,
+              "p95_ms": 27.7367,
+              "p99_ms": 28.0651,
+              "max_ms": 28.1473,
+              "mean_ms": 18.7553
+            },
+            "errors": 0,
+            "timeouts": 0,
+            "unique_items_delivered": 2000,
+            "rss_idle_bytes": 7962624,
+            "rss_blocked_bytes": 100089856,
+            "rss_after_wake_bytes": 100302848,
+            "rss_after_close_bytes": 100319232,
+            "clients_after_close": 1
+          }
+        ],
+        "redis": [
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "51183",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "waiters": 2000,
+            "total_wake_ms": 64.653,
+            "delivery_latency": {
+              "count": 2000,
+              "p50_ms": 49.9581,
+              "p95_ms": 63.5835,
+              "p99_ms": 64.4728,
+              "max_ms": 64.6517,
+              "mean_ms": 46.228
+            },
+            "errors": 0,
+            "timeouts": 0,
+            "unique_items_delivered": 2000,
+            "rss_idle_bytes": 7766016,
+            "rss_blocked_bytes": 45760512,
+            "rss_after_wake_bytes": 45940736,
+            "rss_after_close_bytes": 45989888,
+            "clients_after_close": 1
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "53191",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "waiters": 2000,
+            "total_wake_ms": 62.538,
+            "delivery_latency": {
+              "count": 2000,
+              "p50_ms": 48.0406,
+              "p95_ms": 61.6255,
+              "p99_ms": 62.3597,
+              "max_ms": 62.5365,
+              "mean_ms": 44.651
+            },
+            "errors": 0,
+            "timeouts": 0,
+            "unique_items_delivered": 2000,
+            "rss_idle_bytes": 7700480,
+            "rss_blocked_bytes": 45694976,
+            "rss_after_wake_bytes": 45875200,
+            "rss_after_close_bytes": 45924352,
+            "clients_after_close": 1
+          },
+          {
+            "cmd": [
+              "redis-server",
+              "--bind",
+              "127.0.0.1",
+              "--port",
+              "59222",
+              "--save",
+              "",
+              "--appendonly",
+              "no"
+            ],
+            "waiters": 2000,
+            "total_wake_ms": 56.63,
+            "delivery_latency": {
+              "count": 2000,
+              "p50_ms": 49.0536,
+              "p95_ms": 56.2538,
+              "p99_ms": 56.5631,
+              "max_ms": 56.6278,
+              "mean_ms": 43.5179
+            },
+            "errors": 0,
+            "timeouts": 0,
+            "unique_items_delivered": 2000,
+            "rss_idle_bytes": 7684096,
+            "rss_blocked_bytes": 45760512,
+            "rss_after_wake_bytes": 45957120,
+            "rss_after_close_bytes": 46022656,
+            "clients_after_close": 1
+          }
+        ]
+      },
+      "summary": {
+        "crabcache": {
+          "total_wake_ms": {
+            "median": 28.238,
+            "min": 28.149,
+            "max": 32.905,
+            "samples": [
+              32.905,
+              28.238,
+              28.149
+            ]
+          },
+          "delivery_p50_ms": {
+            "median": 21.0295,
+            "min": 20.8622,
+            "max": 21.0823,
+            "samples": [
+              21.0823,
+              21.0295,
+              20.8622
+            ]
+          },
+          "delivery_p99_ms": {
+            "median": 28.1569,
+            "min": 28.0651,
+            "max": 32.8257,
+            "samples": [
+              32.8257,
+              28.1569,
+              28.0651
+            ]
+          },
+          "delivery_max_ms": {
+            "median": 28.2358,
+            "min": 28.1473,
+            "max": 32.9036,
+            "samples": [
+              32.9036,
+              28.2358,
+              28.1473
+            ]
+          },
+          "rss_idle_mib": {
+            "median": 7.59375,
+            "min": 7.59375,
+            "max": 7.609375,
+            "samples": [
+              7.59375,
+              7.609375,
+              7.59375
+            ]
+          },
+          "rss_blocked_mib": {
+            "median": 95.46875,
+            "min": 95.453125,
+            "max": 95.46875,
+            "samples": [
+              95.46875,
+              95.46875,
+              95.453125
+            ]
+          },
+          "rss_after_wake_mib": {
+            "median": 95.65625,
+            "min": 95.65625,
+            "max": 95.671875,
+            "samples": [
+              95.65625,
+              95.671875,
+              95.65625
+            ]
+          },
+          "rss_after_close_mib": {
+            "median": 95.671875,
+            "min": 95.671875,
+            "max": 95.6875,
+            "samples": [
+              95.671875,
+              95.6875,
+              95.671875
+            ]
+          },
+          "errors_total": 0
+        },
+        "redis": {
+          "total_wake_ms": {
+            "median": 62.538,
+            "min": 56.63,
+            "max": 64.653,
+            "samples": [
+              64.653,
+              62.538,
+              56.63
+            ]
+          },
+          "delivery_p50_ms": {
+            "median": 49.0536,
+            "min": 48.0406,
+            "max": 49.9581,
+            "samples": [
+              49.9581,
+              48.0406,
+              49.0536
+            ]
+          },
+          "delivery_p99_ms": {
+            "median": 62.3597,
+            "min": 56.5631,
+            "max": 64.4728,
+            "samples": [
+              64.4728,
+              62.3597,
+              56.5631
+            ]
+          },
+          "delivery_max_ms": {
+            "median": 62.5365,
+            "min": 56.6278,
+            "max": 64.6517,
+            "samples": [
+              64.6517,
+              62.5365,
+              56.6278
+            ]
+          },
+          "rss_idle_mib": {
+            "median": 7.34375,
+            "min": 7.328125,
+            "max": 7.40625,
+            "samples": [
+              7.40625,
+              7.34375,
+              7.328125
+            ]
+          },
+          "rss_blocked_mib": {
+            "median": 43.640625,
+            "min": 43.578125,
+            "max": 43.640625,
+            "samples": [
+              43.640625,
+              43.578125,
+              43.640625
+            ]
+          },
+          "rss_after_wake_mib": {
+            "median": 43.8125,
+            "min": 43.75,
+            "max": 43.828125,
+            "samples": [
+              43.8125,
+              43.75,
+              43.828125
+            ]
+          },
+          "rss_after_close_mib": {
+            "median": 43.859375,
+            "min": 43.796875,
+            "max": 43.890625,
+            "samples": [
+              43.859375,
+              43.796875,
+              43.890625
+            ]
+          },
+          "errors_total": 0
+        }
+      }
+    }
+  }
+}
