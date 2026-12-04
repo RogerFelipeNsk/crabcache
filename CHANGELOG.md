@@ -5,6 +5,29 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-03
+
+### Melhorado
+- **Pool de VMs Lua por Thread + Striped Key Locks (`src/lua.rs`, `src/commands/lua.rs`):**
+  - Substituição do `Mutex` global único da VM Lua por um pool `thread_local!` indexado por `engine_id` (com limpeza automática via `alive: Arc<AtomicBool>` no `Drop`) e `KeyLockStripes` (256 stripes alinhados em 128 B com caminhos zero-alloc para 0/1/2 chaves e bitset ordenado para N chaves, garantindo atomicidade estrita em chaves concorrentes e zero deadlock).
+  - Otimizações de hot path em `EVALSHA` (lookup direto no registry compilado da VM antes do `ScriptCache`, reuso de tabelas `KEYS`/`ARGV`, `LuaScratch` para dispatch de `redis.call`, formatação lazy de SHA-1 apenas em miss/erro).
+  - Resultado auditado em [docs/validation/2026-12-03-lua-pool/REPORT.md](docs/validation/2026-12-03-lua-pool/REPORT.md) (5 repetições alternadas vs Redis 8.10.2, 50 conexões):
+    - `LUA_EVALSHA_P16`: **`696.864 ops/s`** (`+232,4%` / `3,32×` vs v0.12.0; **`1,91×`** Redis `364.964 ops/s`), `p99` reduzido de `5,81 ms` para **`1,67 ms`** (`-71,2%`).
+    - `LUA_EVALSHA_P64`: **`865.801 ops/s`** (**`1,84×`** Redis `471.698 ops/s`).
+    - `LUA_EVALSHA_HOTKEY_P16` (100% mesma chave): `389.105 ops/s` (`0,92×` Redis), mantendo atomicidade `64.000/64.000` sem desvios.
+
+### Adicionado
+- **Suíte de Endurecimento Distribuído & Chaos (`scripts/chaos/`, `tests/hardening_chaos.rs`, `docs/HARDENING.md`):**
+  - Proxy TCP assíncrono de injeção de falhas sem `sudo` (`scripts/chaos/net_chaos_proxy.py`: latência/jitter, partição, blackhole e TCP `RST` com API HTTP/JSON).
+  - Orquestrador multi-nó (`scripts/chaos/run_hardening.py`) com perfis `--profile quick` (~2 min) e `--profile soak` (horas em Linux/AWS) cobrindo Rolling Chaos em Cluster 6 nós (`3P + 3R`), Partição + Partial/Full Resync via proxy e Crash Loop de persistência (`BGSAVE` + `BGREWRITEAOF` + WAL).
+  - Evidências auditáveis (`quick` + `soak-5m` com ~2,58M ops mistas e 4 failovers rotativos) em [docs/validation/2026-12-03-hardening/REPORT.md](docs/validation/2026-12-03-hardening/REPORT.md).
+- **Guia Didático & Guia Interativo no GitHub Pages (`docs/guia-didatico/`, `docs/guia-interativo/`, `.github/workflows/pages.yml`):**
+  - Simulador web interativo passo a passo publicado em `https://rogerfelipensk.github.io/crabcache/`.
+  - Notas da release em [docs/releases/v0.13.0.md](docs/releases/v0.13.0.md).
+
+### Corrigido
+- **Quórum de Cluster em Failovers Rotativos (`src/cluster/mod.rs`):** `ClusterInner::primary_count()` agora contabiliza apenas primários com `slot_count() > 0` (espelhando `cluster->size` do Redis), impedindo que ex-primários mortos que já perderam seus slots inflem o quórum em rodadas subsequentes de failover automático.
+
 ## [0.12.0] - 2026-12-03
 
 > Esta release consolida quatro grandes blocos de funcionalidades de paridade Redis (Fases 4 a 7), mantendo `Entry` em 16 bytes, zero `unsafe` novo e arquitetura 100% *forkless*.
