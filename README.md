@@ -143,37 +143,22 @@ individualmente com um dicionário compartilhado:
 
 <p align="center"><img src="docs/img/bench-crabpack.svg" alt="Memória incremental por chave com JSON sintético de sessões, produtos e API; mediana de três rodadas, após comprimir 100% das chaves." width="720"></p>
 
-<!-- crabpack-read-summary:start -->
-### CPU, latência e memória do CrabPack
+<a id="cpu-latência-e-memória-do-crabpack"></a>
+### CPU, latência e memória do CrabPack (v0.13.0)
 
-Ensaio complementar de **11/10/2026**: **10.000 chaves por conjunto**, três rodadas
-de 4 s, CrabCache 0.3.0 nativo no Apple M1 Pro/macOS, uma thread de I/O e loopback.
-Zero misses; os valores foram conferidos byte a byte. Estes dados não são a mesma carga da
-auditoria de 300 mil chaves acima. Médias ponderadas pelo número de GETs; **1.000 µs = 1 ms**.
+Campanha auditável de **03/12/2026** na `v0.13.0` (`--threads 1`, loopback TCP, **100.000 chaves por conjunto**, 3 repetições alternadas de 4 s, 100% conferido **byte a byte** com `0` mismatches/misses contra `Redis 8.10.2` no Apple M1 Pro/macOS):
 
-| Objeto JSON | Valor médio | GET individual sem / com CrabPack (µs) | CPU sob carga sem / com CrabPack (µs CPU/GET) |
-|---|---|---|---|
-| Sessão JSON | 298 B | 24,87 / 25,45 | 0,674 / 1,033 |
-| Produto JSON | 281 B | 24,95 / 26,44 | 0,647 / 1,024 |
-| API JSON | 314 B | 22,07 / 25,00 | 0,669 / 1,027 |
-| API JSON · 40 itens | 3913 B | 24,86 / 27,93 | 2,050 / 3,702 |
+| Objeto JSON | Valor médio | GET 1-conn média (µs) `plain / auto / lz4 / Redis` | `48×P16` (GET/s) `plain / auto / lz4 / Redis` | CPU (µs/GET) `plain / auto / lz4 / Redis` | `used_memory` (MiB) `plain / auto / lz4 / Redis` |
+|---|---:|---:|---:|---:|---:|
+| **Sessão JSON** | 297,4 B | 30,60 / 32,55 / 30,59 / 31,18 | 943.932 / 613.063 / 929.762 / 872.937 | 1,056 / 1,595 / 1,074 / 1,146 | 33,41 / **14,26** (`3,52×`) / 33,78 / 37,55 |
+| **Produto JSON** | 281,0 B | 30,32 / 32,35 / 30,20 / 31,52 | 952.060 / 626.361 / 948.511 / 872.378 | 1,042 / 1,568 / 1,058 / 1,144 | 31,84 / **13,06** (`3,90×`) / 32,23 / 36,02 |
+| **API JSON** | 315,0 B | 30,56 / 32,23 / 30,92 / 31,30 | 945.799 / 620.722 / 906.694 / 877.545 | 1,058 / 1,578 / 1,107 / 1,139 | 34,70 / **14,40** (`3,50×`) / 31,10 (`1,30×`) / 38,31 |
+| **API JSON · 40 itens** | 3.955,1 B | 31,81 / 36,47 / 31,87 / 32,14 | 309.372 / 185.158 / **343.168** / 224.414 | 3,206 / 5,409 / **2,906** / 4,452 | 382,42 / **48,16** (`9,03×`) / 104,48 (`3,84×`) / 397,64 |
 
-Com **48 conexões e pipeline 16**, a diferença de custo de CPU por GET foi de **+53% a +81%** com CrabPack.
-GET inclui comunicação local e resposta; CPU/GET mede o processo servidor, incluindo threads auxiliares.
-O cliente recebe o valor original: a compressão do armazenamento não reduz o tráfego do GET.
-
-<p align="center"><img src="docs/analises/leituras-crabpack-2026-10-11/resumo-readme.svg" alt="Médias de latência individual e CPU por GET, CrabPack desligado e ligado, para quatro conjuntos JSON." width="960"></p>
-
-**Base de 10.000 chaves:** a RAM observada após o treino ficou maior com CrabPack em Sessão JSON, Produto JSON, API JSON.
-A amostra pós-treino ficou menor com CrabPack em API JSON · 40 itens.
-Uma verificação adicional de sessões acompanhou o efeito por 20 s, e a RAM continuou maior nesse intervalo.
-Comprimir os dados contabilizados não garante diminuir a RAM física do processo.
-Essas amostras não determinam o pico nem o consumo em prazos maiores; os custos não foram isolados.
-
-O [relatório completo](docs/analises/leituras-crabpack-2026-10-11/RELATORIO.md) mostra p99, faixas de variação,
-RAM, exemplos de objetos e tempo de converter JSON no cliente. As [medições e saídas brutas](docs/benchmark-results/2026-10-11-read-analysis)
-acompanham a documentação. O resumo e este gráfico são gerados desses dados, e o CI rejeita divergências.
-<!-- crabpack-read-summary:end -->
+- **Economia real e escolha adaptativa (`auto` vs `lz4`):** nos objetos de ~300 B, `auto` (dicionário Zstd adaptativo) reduziu `used_memory` em **62,0–63,7% vs Redis**, enquanto em `API JSON · 40 itens` caiu **-87,9%** (`48,16` vs `397,64 MiB`). Já o modo `lz4` puro rejeitou automaticamente JSONs curtos sem ganho líquido suficiente (`0–92` chaves comprimidas em Produto/Sessão) e entregou **343.168 GET/s** (**+52,9% sobre Redis** e **+10,9% sobre `plain`**) com **-73,7% de `used_memory`** no `API JSON · 40 itens`.
+- **Base pequena (`10.000` chaves de `session`):** diferente da antiga v0.3.0, o controle de economia líquida do CrabPack v2 economizou **`+1.895.725 B`** líquidos em `auto` (`1,42 MiB` vs `3,33 MiB` `plain` = **-57,5%**, e **-69,7%** vs `4,67 MiB` Redis) e bloqueou compactação improdutiva em `lz4` (`10/10.000` chaves comprimidas, `26.546` *cost-benefit skips*).
+- **`used_memory` vs `RSS` (macOS vs Linux/AWS `E5`):** no macOS, o `mimalloc` usa `MADV_FREE` (o kernel retém páginas liberadas no RSS até pressão de memória). Em produção Linux (`MADV_DONTNEED`, experimento AWS [**E5**](docs/experimento-aws.md) com 300k JSONs), o `VmRSS` caiu de **`607,7 MiB`** (Redis) para **`59,0 MiB`** no CrabCache + CrabPack `auto` (**-90,3% de RAM real**).
+- **Evidências & Histórico:** relatório completo, `summary.json` e `sha256sums.txt` da v0.13.0 em [docs/validation/2026-12-03-crabpack-read-v013/REPORT.md](docs/validation/2026-12-03-crabpack-read-v013/REPORT.md) (script [scripts/bench-crabpack-v013.py](scripts/bench-crabpack-v013.py)); ensaio histórico da v0.3.0 preservado em [docs/CRABPACK_LATENCY.md](docs/CRABPACK_LATENCY.md).
 
 > **Referência histórica (v0.3.0):** os gráficos de 1 thread de I/O e memória incremental da campanha de 09/10/2026 continuam preservados em [docs/BENCHMARKS.md](docs/BENCHMARKS.md) e [docs/benchmark-results/2026-10-09](docs/benchmark-results/2026-10-09). Detalhes do CrabPack v2 em [docs/CRABPACK_V2.md](docs/CRABPACK_V2.md) e [docs/CRABPACK_ADAPTIVE.md](docs/CRABPACK_ADAPTIVE.md).
 

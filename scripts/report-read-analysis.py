@@ -278,6 +278,7 @@ def main():
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--data', type=Path, default=DEFAULT_DATA)
     parser.add_argument('--readme', type=Path, default=ROOT/'README.md')
+    parser.add_argument('--latency-doc', type=Path, default=ROOT/'docs/CRABPACK_LATENCY.md')
     args = parser.parse_args()
     analysis = Analysis(args.data)
     analysis.audit()
@@ -309,23 +310,30 @@ def main():
                 close(float(row[key]), value, 'CSV '+key+' mismatch')
             else:
                 require(row[key] == value, 'CSV '+key+' mismatch')
-    text = args.readme.read_text()
+    targets = {
+        'crabpack-memory-summary': args.readme,
+        'crabpack-read-summary': args.latency_doc,
+    }
+    texts = {path: path.read_text() for path in dict.fromkeys(targets.values())}
     for marker, body in blocks(analysis, results).items():
+        path = targets[marker]
+        text = texts[path]
         pattern = rf'<!-- {marker}:start -->\n.*?\n<!-- {marker}:end -->'
         replacement = f'<!-- {marker}:start -->\n{body}\n<!-- {marker}:end -->'
-        require(len(re.findall(pattern, text, re.S)) == 1, 'missing/duplicate README marker: '+marker)
+        require(len(re.findall(pattern, text, re.S)) == 1, f'missing/duplicate marker in {path.name}: {marker}')
         current = re.search(pattern, text, re.S).group(0)
-        require(not args.check or current == replacement, 'stale README numbers: '+marker)
-        text = re.sub(pattern, lambda match: replacement, text, flags=re.S)
+        require(not args.check or current == replacement, f'stale numbers in {path.name}: {marker}')
+        texts[path] = re.sub(pattern, lambda match: replacement, text, flags=re.S)
     image_path = DEFAULT_ANALYSIS/'resumo-readme.svg'
     svg = chart(analysis, results)
     if args.check:
         require(image_path.exists() and image_path.read_text() == svg, 'stale README chart')
     else:
-        args.readme.write_text(text)
+        for path, text in texts.items():
+            path.write_text(text)
         image_path.write_text(svg)
-    print(f'{len(analysis.rows)} new records, 24 loads, input hashes, CPU/latency, CSV/JSON and README checked; '+
-          ('no files changed.' if args.check else 'README summary and chart updated.'))
+    print(f'{len(analysis.rows)} new records, 24 loads, input hashes, CPU/latency, CSV/JSON, README and CRABPACK_LATENCY checked; '+
+          ('no files changed.' if args.check else 'summaries and chart updated.'))
 
 
 if __name__ == '__main__':
