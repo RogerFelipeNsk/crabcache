@@ -1,0 +1,13 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.23s
+     Running tests/lazyfree_unlink.rs (target/release/build/crabcache/d2c5eb6590fbf2a8/out/lazyfree_unlink-d2c5eb6590fbf2a8)
+
+running 3 tests
+test unlink_bgsave_preserves_preimage_while_dropping_live_memory ... ok
+T10 (300000 hash fields, same shard as hot:k):
+	DEL   : cmd=22.994 ms | GET samples=145 | P50=89.1 us | P99=22940.3 us | max=22957.1 us
+	UNLINK: cmd=0.064 ms | GET samples=1512 | P50=26.7 us | P99=56.6 us | max=78.0 us
+test t10_unlink_vs_del_huge_hash_same_shard_hot_get_latency ... ok
+test unlink_all_types_watch_multi_exec_wal_and_immediate_accounting ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.09s
+

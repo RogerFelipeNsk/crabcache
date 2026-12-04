@@ -36,6 +36,8 @@ jobs:
           diff -ru docs/img /tmp/crabcache-benchmark-charts
       - name: Verify CrabPack read analysis and README summary
         run: python3 scripts/report-read-analysis.py --check
+      - name: Verify v0.13.0 SVG charts
+        run: python3 scripts/gen-charts-v013.py --check
 
   msrv:
     name: build on Rust 1.99 (rust-version)
