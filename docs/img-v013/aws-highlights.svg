@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="654" viewBox="0 0 880 654" role="img" aria-labelledby="title desc">
+<title id="title">Experimento AWS Graviton3 ARM64 — Destaques (E1–E7)</title>
+<desc id="desc">E1 · Cache Quente (4 vCPU, 500 workers seq): CrabCache 173,1k req/s vs Redis 59,7k req/s (2,90× throughput); E5 · Memória Real Linux (VmRSS, 300k JSONs): CrabCache 59,0 MiB vs Redis 607,7 MiB (-90,3% RSS); E6 · Pico de RSS no BGSAVE (Forkless vs fork CoW): CrabCache 85,7 MiB vs Redis 1.248,5 MiB (14,6× menos (-93,1%)); E4 · Anti-Stampede no Pico (1.000 workers simultâneos): CrabCache 40 queries vs Redis 3.089 queries (-98,7% carga no banco); E7 · Invalidação em Massa (user_menu:*, 100k chaves): CrabCache 0,211 ms vs Redis 307,2 ms (~1.456× mais rápido)</desc>
+<style>
+  .surface { fill: #fcfcfb; }
+  .ring { fill: none; stroke: #e2e8f0; stroke-width: 1; }
+  .card { fill: #f8fafc; stroke: #e2e8f0; stroke-width: 1; }
+  .card-accent { fill: #f0fdf4; stroke: #bbf7d0; stroke-width: 1; }
+  .title { fill: #0f172a; font-size: 17px; font-weight: 700; }
+  .subtitle { fill: #475569; font-size: 12px; }
+  .sec-title { fill: #0f172a; font-size: 13.5px; font-weight: 700; }
+  .panel-title { fill: #0f172a; font-size: 12.5px; font-weight: 600; }
+  .panel-sub { fill: #64748b; font-size: 11px; }
+  .label { fill: #334155; font-size: 11.5px; }
+  .label-bold { fill: #0f172a; font-size: 11.5px; font-weight: 600; }
+  .tick { fill: #64748b; font-size: 10px; font-variant-numeric: tabular-nums; }
+  .value { fill: #0f172a; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .delta-good { fill: #047857; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .delta-warn { fill: #b45309; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .delta-muted { fill: #64748b; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .axis { stroke: #cbd5e1; stroke-width: 1; }
+  .grid { stroke: #e2e8f0; stroke-width: 1; stroke-dasharray: 2,3; }
+  .s-redis { fill: #2563eb; }
+  .s-crab { fill: #ea580c; }
+  .s-lz4 { fill: #0891b2; }
+  .s-auto { fill: #059669; }
+  .note { fill: #64748b; font-size: 10.5px; }
+  @media (prefers-color-scheme: dark) {
+    .surface { fill: #16181d; }
+    .ring { stroke: #2b313c; }
+    .card { fill: #1e222a; stroke: #2b313c; }
+    .card-accent { fill: #0b291e; stroke: #14532d; }
+    .title, .sec-title, .panel-title, .label-bold, .value { fill: #f8fafc; }
+    .subtitle, .label { fill: #cbd5e1; }
+    .panel-sub, .tick, .delta-muted, .note { fill: #94a3b8; }
+    .delta-good { fill: #34d399; }
+    .delta-warn { fill: #fbbf24; }
+    .axis { stroke: #334155; }
+    .grid { stroke: #262b34; }
+    .s-redis { fill: #3b82f6; }
+    .s-crab { fill: #f97316; }
+    .s-lz4 { fill: #06b6d4; }
+    .s-auto { fill: #10b981; }
+  }
+  text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+</style>
+<rect class="surface" x="0.5" y="0.5" width="879" height="653" rx="12"/>
+<rect class="ring" x="0.5" y="0.5" width="879" height="653" rx="12"/>
+<text class="title" x="24" y="32">Experimento Real na AWS — Graviton3 ARM64 + PostgreSQL 16 (E1–E7)</text>
+<text class="subtitle" x="24" y="52">us-east-1 · c7g.xlarge (4 vCPU, 8 GiB) · 100k usuários (300k chaves, 494,7 MiB JSON) · mediana de 3 rodadas</text>
+<rect class="s-crab" x="24.0" y="68.0" width="11" height="11" rx="2.5"/>
+<text class="label" x="40.0" y="78.0">CrabCache (v0.8.0)</text>
+<rect class="s-redis" x="177.0" y="68.0" width="11" height="11" rx="2.5"/>
+<text class="label" x="193.0" y="78.0">Redis 8</text>
+<rect class="card" x="24" y="104" width="832" height="92" rx="8"/>
+<text class="panel-title" x="38" y="124">E1 · Cache Quente (4 vCPU, 500 workers seq)</text>
+<text class="panel-sub" x="842" y="124" text-anchor="end">Maior é melhor · throughput em req/s (3 GETs/req)</text>
+<text class="label" x="218" y="150.5" text-anchor="end">CrabCache Plain</text>
+<path class="s-crab" d="M228.0,138.0 H589.5 Q593.0,138.0 593.0,141.5 V151.5 Q593.0,155.0 589.5,155.0 H228.0 Z"/>
+<text class="value" x="601.0" y="150.5">173,1k req/s<tspan class="delta-good" dx="10">2,90× throughput</tspan></text>
+<text class="label" x="218" y="172.5" text-anchor="end">Redis 8</text>
+<path class="s-redis" d="M228.0,160.0 H350.3 Q353.8,160.0 353.8,163.5 V173.5 Q353.8,177.0 350.3,177.0 H228.0 Z"/>
+<text class="value" x="361.8" y="172.5">59,7k req/s</text>
+<line class="axis" x1="228" y1="135" x2="228" y2="180"/>
+<rect class="card" x="24" y="208" width="832" height="92" rx="8"/>
+<text class="panel-title" x="38" y="228">E5 · Memória Real Linux (VmRSS, 300k JSONs)</text>
+<text class="panel-sub" x="842" y="228" text-anchor="end">Menor é melhor · 494,7 MiB payload bruto em /proc/&lt;pid&gt;/status</text>
+<text class="label" x="218" y="254.5" text-anchor="end">CrabCache + Pack auto</text>
+<path class="s-crab" d="M228.0,242.0 H259.9 Q263.4,242.0 263.4,245.5 V255.5 Q263.4,259.0 259.9,259.0 H228.0 Z"/>
+<text class="value" x="271.4" y="254.5">59,0 MiB<tspan class="delta-good" dx="10">-90,3% RSS</tspan></text>
+<text class="label" x="218" y="276.5" text-anchor="end">Redis 8</text>
+<path class="s-redis" d="M228.0,264.0 H589.5 Q593.0,264.0 593.0,267.5 V277.5 Q593.0,281.0 589.5,281.0 H228.0 Z"/>
+<text class="value" x="601.0" y="276.5">607,7 MiB</text>
+<line class="axis" x1="228" y1="239" x2="228" y2="284"/>
+<rect class="card" x="24" y="312" width="832" height="92" rx="8"/>
+<text class="panel-title" x="38" y="332">E6 · Pico de RSS no BGSAVE (Forkless vs fork CoW)</text>
+<text class="panel-sub" x="842" y="332" text-anchor="end">Menor é melhor · pico durante snapshot sob carga</text>
+<text class="label" x="218" y="358.5" text-anchor="end">CrabCache (forkless)</text>
+<path class="s-crab" d="M228.0,346.0 H249.6 Q253.1,346.0 253.1,349.5 V359.5 Q253.1,363.0 249.6,363.0 H228.0 Z"/>
+<text class="value" x="261.1" y="358.5">85,7 MiB<tspan class="delta-good" dx="10">14,6× menos (-93,1%)</tspan></text>
+<text class="label" x="218" y="380.5" text-anchor="end">Redis 8 (fork CoW)</text>
+<path class="s-redis" d="M228.0,368.0 H589.5 Q593.0,368.0 593.0,371.5 V381.5 Q593.0,385.0 589.5,385.0 H228.0 Z"/>
+<text class="value" x="601.0" y="380.5">1.248,5 MiB</text>
+<line class="axis" x1="228" y1="343" x2="228" y2="388"/>
+<rect class="card" x="24" y="416" width="832" height="92" rx="8"/>
+<text class="panel-title" x="38" y="436">E4 · Anti-Stampede no Pico (1.000 workers simultâneos)</text>
+<text class="panel-sub" x="842" y="436" text-anchor="end">Menor é melhor · queries que atingiram o PostgreSQL 16 real</text>
+<text class="label" x="218" y="462.5" text-anchor="end">CrabCache (SW.GET)</text>
+<path class="s-crab" d="M228.0,450.0 H230.4 Q232.7,450.0 232.7,452.4 V464.6 Q232.7,467.0 230.4,467.0 H228.0 Z"/>
+<text class="value" x="240.7" y="462.5">40 queries<tspan class="delta-good" dx="10">-98,7% carga no banco</tspan></text>
+<text class="label" x="218" y="484.5" text-anchor="end">Redis 8 (TTL padrão)</text>
+<path class="s-redis" d="M228.0,472.0 H589.5 Q593.0,472.0 593.0,475.5 V485.5 Q593.0,489.0 589.5,489.0 H228.0 Z"/>
+<text class="value" x="601.0" y="484.5">3.089 queries</text>
+<line class="axis" x1="228" y1="447" x2="228" y2="492"/>
+<rect class="card" x="24" y="520" width="832" height="92" rx="8"/>
+<text class="panel-title" x="38" y="540">E7 · Invalidação em Massa (user_menu:*, 100k chaves)</text>
+<text class="panel-sub" x="842" y="540" text-anchor="end">Menor é melhor · tempo de bloqueio/execução sob leitura ativa</text>
+<text class="label" x="218" y="566.5" text-anchor="end">CrabCache (PREFIX.DEL)</text>
+<path class="s-crab" d="M228.0,554.0 H229.5 Q231.0,554.0 231.0,555.5 V569.5 Q231.0,571.0 229.5,571.0 H228.0 Z"/>
+<text class="value" x="239.0" y="566.5">0,211 ms<tspan class="delta-good" dx="10">~1.456× mais rápido</tspan></text>
+<text class="label" x="218" y="588.5" text-anchor="end">Redis 8 (SCAN+UNLINK)</text>
+<path class="s-redis" d="M228.0,576.0 H589.5 Q593.0,576.0 593.0,579.5 V589.5 Q593.0,593.0 589.5,593.0 H228.0 Z"/>
+<text class="value" x="601.0" y="588.5">307,2 ms</text>
+<line class="axis" x1="228" y1="551" x2="228" y2="596"/>
+<text class="note" x="24" y="638">Fonte: benchmarks/aws_experiment/results/2026-12-03_032305Z/raw.json · RSS medido via /proc/&lt;pid&gt;/status (VmRSS).</text>
+</svg>

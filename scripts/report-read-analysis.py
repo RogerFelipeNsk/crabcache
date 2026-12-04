@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check recorded GET evidence and generate the README summary without servers.
+"""Check recorded GET evidence and generate the historical CRABPACK_LATENCY summary without servers.
 
-python3 scripts/report-read-analysis.py          # update marked README blocks/chart
+python3 scripts/report-read-analysis.py          # update marked CRABPACK_LATENCY blocks/chart
 python3 scripts/report-read-analysis.py --check  # CI: reject stale or edited numbers
 
 Standard library only. This checks recorded measurements; it never fabricates
@@ -311,7 +311,7 @@ def main():
             else:
                 require(row[key] == value, 'CSV '+key+' mismatch')
     targets = {
-        'crabpack-memory-summary': args.readme,
+        'crabpack-memory-summary': args.latency_doc,
         'crabpack-read-summary': args.latency_doc,
     }
     texts = {path: path.read_text() for path in dict.fromkeys(targets.values())}

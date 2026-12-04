@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="596" viewBox="0 0 880 596" role="img" aria-labelledby="title desc">
+<title id="title">CrabPack v2 (v0.13.0) — Consumo de Memória (used_memory em MiB)</title>
+<desc id="desc">Comparação de used_memory (MiB) entre Redis 8, CrabCache Plain, CrabPack LZ4 e CrabPack Auto em 100k e 10k chaves.</desc>
+<style>
+  .surface { fill: #fcfcfb; }
+  .ring { fill: none; stroke: #e2e8f0; stroke-width: 1; }
+  .card { fill: #f8fafc; stroke: #e2e8f0; stroke-width: 1; }
+  .card-accent { fill: #f0fdf4; stroke: #bbf7d0; stroke-width: 1; }
+  .title { fill: #0f172a; font-size: 17px; font-weight: 700; }
+  .subtitle { fill: #475569; font-size: 12px; }
+  .sec-title { fill: #0f172a; font-size: 13.5px; font-weight: 700; }
+  .panel-title { fill: #0f172a; font-size: 12.5px; font-weight: 600; }
+  .panel-sub { fill: #64748b; font-size: 11px; }
+  .label { fill: #334155; font-size: 11.5px; }
+  .label-bold { fill: #0f172a; font-size: 11.5px; font-weight: 600; }
+  .tick { fill: #64748b; font-size: 10px; font-variant-numeric: tabular-nums; }
+  .value { fill: #0f172a; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .delta-good { fill: #047857; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .delta-warn { fill: #b45309; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .delta-muted { fill: #64748b; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .axis { stroke: #cbd5e1; stroke-width: 1; }
+  .grid { stroke: #e2e8f0; stroke-width: 1; stroke-dasharray: 2,3; }
+  .s-redis { fill: #2563eb; }
+  .s-crab { fill: #ea580c; }
+  .s-lz4 { fill: #0891b2; }
+  .s-auto { fill: #059669; }
+  .note { fill: #64748b; font-size: 10.5px; }
+  @media (prefers-color-scheme: dark) {
+    .surface { fill: #16181d; }
+    .ring { stroke: #2b313c; }
+    .card { fill: #1e222a; stroke: #2b313c; }
+    .card-accent { fill: #0b291e; stroke: #14532d; }
+    .title, .sec-title, .panel-title, .label-bold, .value { fill: #f8fafc; }
+    .subtitle, .label { fill: #cbd5e1; }
+    .panel-sub, .tick, .delta-muted, .note { fill: #94a3b8; }
+    .delta-good { fill: #34d399; }
+    .delta-warn { fill: #fbbf24; }
+    .axis { stroke: #334155; }
+    .grid { stroke: #262b34; }
+    .s-redis { fill: #3b82f6; }
+    .s-crab { fill: #f97316; }
+    .s-lz4 { fill: #06b6d4; }
+    .s-auto { fill: #10b981; }
+  }
+  text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+</style>
+<rect class="surface" x="0.5" y="0.5" width="879" height="595" rx="12"/>
+<rect class="ring" x="0.5" y="0.5" width="879" height="595" rx="12"/>
+<text class="title" x="24" y="32">CrabPack v2 (v0.13.0) — Consumo de Memória (used_memory em MiB)</text>
+<text class="subtitle" x="24" y="52">Campanha 03/12/2026 (Apple M1 Pro, --threads 1) · 100% conferido byte a byte · menor é melhor</text>
+<rect class="s-redis" x="24.0" y="68.0" width="11" height="11" rx="2.5"/>
+<text class="label" x="40.0" y="78.0">Redis 8.10.2</text>
+<rect class="s-crab" x="138.0" y="68.0" width="11" height="11" rx="2.5"/>
+<text class="label" x="154.0" y="78.0">CrabCache Plain</text>
+<rect class="s-lz4" x="271.5" y="68.0" width="11" height="11" rx="2.5"/>
+<text class="label" x="287.5" y="78.0">CrabPack LZ4</text>
+<rect class="s-auto" x="385.5" y="68.0" width="11" height="11" rx="2.5"/>
+<text class="label" x="401.5" y="78.0">CrabPack Auto (Zstd)</text>
+<rect class="card" x="24" y="104" width="408" height="136" rx="8"/>
+<text class="panel-title" x="38" y="124">Sessão JSON · 100k chaves</text>
+<text class="panel-sub" x="418" y="124" text-anchor="end">297,4 B/valor</text>
+<text class="label" x="82" y="151.5" text-anchor="end">Redis 8</text>
+<path class="s-redis" d="M90.0,140.0 H264.5 Q268.0,140.0 268.0,143.5 V151.5 Q268.0,155.0 264.5,155.0 H90.0 Z"/>
+<text class="value" x="274.0" y="151.5">37,55 MiB</text>
+<text class="label" x="82" y="171.5" text-anchor="end">Plain</text>
+<path class="s-crab" d="M90.0,160.0 H244.9 Q248.4,160.0 248.4,163.5 V171.5 Q248.4,175.0 244.9,175.0 H90.0 Z"/>
+<text class="value" x="254.4" y="171.5">33,41 MiB<tspan class="delta-muted" dx="6">-11,0%</tspan></text>
+<text class="label" x="82" y="191.5" text-anchor="end">LZ4</text>
+<path class="s-lz4" d="M90.0,180.0 H246.7 Q250.2,180.0 250.2,183.5 V191.5 Q250.2,195.0 246.7,195.0 H90.0 Z"/>
+<text class="value" x="256.2" y="191.5">33,78 MiB<tspan class="delta-muted" dx="6">-10,0%</tspan></text>
+<text class="label" x="82" y="211.5" text-anchor="end">Auto</text>
+<path class="s-auto" d="M90.0,200.0 H154.1 Q157.6,200.0 157.6,203.5 V211.5 Q157.6,215.0 154.1,215.0 H90.0 Z"/>
+<text class="value" x="163.6" y="211.5">14,26 MiB<tspan class="delta-good" dx="6">-62,0% (3,52×)</tspan></text>
+<line class="axis" x1="90" y1="137" x2="90" y2="218"/>
+<rect class="card" x="448" y="104" width="408" height="136" rx="8"/>
+<text class="panel-title" x="462" y="124">Produto JSON · 100k chaves</text>
+<text class="panel-sub" x="842" y="124" text-anchor="end">281,0 B/valor</text>
+<text class="label" x="506" y="151.5" text-anchor="end">Redis 8</text>
+<path class="s-redis" d="M514.0,140.0 H688.5 Q692.0,140.0 692.0,143.5 V151.5 Q692.0,155.0 688.5,155.0 H514.0 Z"/>
+<text class="value" x="698.0" y="151.5">36,02 MiB</text>
+<text class="label" x="506" y="171.5" text-anchor="end">Plain</text>
+<path class="s-crab" d="M514.0,160.0 H667.9 Q671.4,160.0 671.4,163.5 V171.5 Q671.4,175.0 667.9,175.0 H514.0 Z"/>
+<text class="value" x="677.4" y="171.5">31,84 MiB<tspan class="delta-muted" dx="6">-11,6%</tspan></text>
+<text class="label" x="506" y="191.5" text-anchor="end">LZ4</text>
+<path class="s-lz4" d="M514.0,180.0 H669.7 Q673.2,180.0 673.2,183.5 V191.5 Q673.2,195.0 669.7,195.0 H514.0 Z"/>
+<text class="value" x="679.2" y="191.5">32,23 MiB<tspan class="delta-muted" dx="6">-10,5%</tspan></text>
+<text class="label" x="506" y="211.5" text-anchor="end">Auto</text>
+<path class="s-auto" d="M514.0,200.0 H575.0 Q578.5,200.0 578.5,203.5 V211.5 Q578.5,215.0 575.0,215.0 H514.0 Z"/>
+<text class="value" x="584.5" y="211.5">13,06 MiB<tspan class="delta-good" dx="6">-63,7% (3,90×)</tspan></text>
+<line class="axis" x1="514" y1="137" x2="514" y2="218"/>
+<rect class="card" x="24" y="254" width="408" height="136" rx="8"/>
+<text class="panel-title" x="38" y="274">API JSON · 100k chaves</text>
+<text class="panel-sub" x="418" y="274" text-anchor="end">315,0 B/valor</text>
+<text class="label" x="82" y="301.5" text-anchor="end">Redis 8</text>
+<path class="s-redis" d="M90.0,290.0 H264.5 Q268.0,290.0 268.0,293.5 V301.5 Q268.0,305.0 264.5,305.0 H90.0 Z"/>
+<text class="value" x="274.0" y="301.5">38,31 MiB</text>
+<text class="label" x="82" y="321.5" text-anchor="end">Plain</text>
+<path class="s-crab" d="M90.0,310.0 H247.7 Q251.2,310.0 251.2,313.5 V321.5 Q251.2,325.0 247.7,325.0 H90.0 Z"/>
+<text class="value" x="257.2" y="321.5">34,70 MiB<tspan class="delta-muted" dx="6">-9,4%</tspan></text>
+<text class="label" x="82" y="341.5" text-anchor="end">LZ4</text>
+<path class="s-lz4" d="M90.0,330.0 H231.0 Q234.5,330.0 234.5,333.5 V341.5 Q234.5,345.0 231.0,345.0 H90.0 Z"/>
+<text class="value" x="240.5" y="341.5">31,10 MiB<tspan class="delta-muted" dx="6">-18,8%</tspan></text>
+<text class="label" x="82" y="361.5" text-anchor="end">Auto</text>
+<path class="s-auto" d="M90.0,350.0 H153.4 Q156.9,350.0 156.9,353.5 V361.5 Q156.9,365.0 153.4,365.0 H90.0 Z"/>
+<text class="value" x="162.9" y="361.5">14,40 MiB<tspan class="delta-good" dx="6">-62,4% (3,50×)</tspan></text>
+<line class="axis" x1="90" y1="287" x2="90" y2="368"/>
+<rect class="card" x="448" y="254" width="408" height="136" rx="8"/>
+<text class="panel-title" x="462" y="274">API JSON · 40 itens · 100k chaves</text>
+<text class="panel-sub" x="842" y="274" text-anchor="end">3.955,1 B/valor</text>
+<text class="label" x="506" y="301.5" text-anchor="end">Redis 8</text>
+<path class="s-redis" d="M514.0,290.0 H688.5 Q692.0,290.0 692.0,293.5 V301.5 Q692.0,305.0 688.5,305.0 H514.0 Z"/>
+<text class="value" x="698.0" y="301.5">397,64 MiB</text>
+<text class="label" x="506" y="321.5" text-anchor="end">Plain</text>
+<path class="s-crab" d="M514.0,310.0 H681.7 Q685.2,310.0 685.2,313.5 V321.5 Q685.2,325.0 681.7,325.0 H514.0 Z"/>
+<text class="value" x="691.2" y="321.5">382,42 MiB<tspan class="delta-muted" dx="6">-3,8%</tspan></text>
+<text class="label" x="506" y="341.5" text-anchor="end">LZ4</text>
+<path class="s-lz4" d="M514.0,330.0 H557.3 Q560.8,330.0 560.8,333.5 V341.5 Q560.8,345.0 557.3,345.0 H514.0 Z"/>
+<text class="value" x="566.8" y="341.5">104,48 MiB<tspan class="delta-good" dx="6">-73,7% (3,84×)</tspan></text>
+<text class="label" x="506" y="361.5" text-anchor="end">Auto</text>
+<path class="s-auto" d="M514.0,350.0 H532.1 Q535.6,350.0 535.6,353.5 V361.5 Q535.6,365.0 532.1,365.0 H514.0 Z"/>
+<text class="value" x="541.6" y="361.5">48,16 MiB<tspan class="delta-good" dx="6">-87,9% (9,03×)</tspan></text>
+<line class="axis" x1="514" y1="287" x2="514" y2="368"/>
+<rect class="card-accent" x="24" y="406" width="832" height="148" rx="8"/>
+<text class="sec-title" x="38" y="428">Destaque Base Pequena · Sessão JSON (10.000 chaves · 297,5 B/valor)</text>
+<text class="panel-sub" x="38" y="445">Controle de economia líquida v2: Auto economizou +1,81 MiB líquidos; LZ4 bloqueou 26.546 compactações sem ganho líquido</text>
+<text class="label" x="138" y="469.5" text-anchor="end">Redis 8</text>
+<path class="s-redis" d="M148.0,458.0 H534.5 Q538.0,458.0 538.0,461.5 V469.5 Q538.0,473.0 534.5,473.0 H148.0 Z"/>
+<text class="value" x="546.0" y="469.5">4,67 MiB</text>
+<text class="label" x="138" y="489.5" text-anchor="end">Plain</text>
+<path class="s-crab" d="M148.0,478.0 H422.9 Q426.4,478.0 426.4,481.5 V489.5 Q426.4,493.0 422.9,493.0 H148.0 Z"/>
+<text class="value" x="434.4" y="489.5">3,33 MiB<tspan class="delta-good" dx="8">-28,6% vs Redis</tspan></text>
+<text class="label" x="138" y="509.5" text-anchor="end">LZ4</text>
+<path class="s-lz4" d="M148.0,498.0 H426.0 Q429.5,498.0 429.5,501.5 V509.5 Q429.5,513.0 426.0,513.0 H148.0 Z"/>
+<text class="value" x="437.5" y="509.5">3,37 MiB<tspan class="delta-muted" dx="8">10/10k compr. · 26.546 skips</tspan></text>
+<text class="label" x="138" y="529.5" text-anchor="end">Auto</text>
+<path class="s-auto" d="M148.0,518.0 H262.7 Q266.2,518.0 266.2,521.5 V529.5 Q266.2,533.0 262.7,533.0 H148.0 Z"/>
+<text class="value" x="274.2" y="529.5">1,42 MiB<tspan class="delta-good" dx="8">-69,7% vs Redis · -57,5% vs Plain</tspan></text>
+<line class="axis" x1="148" y1="455" x2="148" y2="536"/>
+<text class="note" x="24" y="580">Fonte: 2026-12-03-crabpack-read-v013/summary.json · Em Linux (AWS E5, 300k JSONs), VmRSS caiu de 607,7 para 59,0 MiB (-90,3%).</text>
+</svg>

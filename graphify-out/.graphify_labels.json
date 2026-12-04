@@ -1,7 +1,6 @@
 {
   "0": "Execução de comandos Redis",
   "5": "Parser RESP e configuração",
-  "6": "Layout compacto de entradas",
   "7": "Arquitetura e evidências publicadas",
   "10": "Testes de integração",
   "12": "Custos de leitura e memória",
