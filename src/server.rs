@@ -102,6 +102,7 @@ impl Server {
     pub async fn bind(config: Config) -> io::Result<Self> {
         let tls_acceptor = tls::build_tls_acceptor(&config).map_err(io::Error::other)?;
         let shared = Arc::new(Shared::try_new(config.clone())?);
+        shared.persist.bind_shared(&shared);
         shared.persist.load(&shared.db).map_err(io::Error::other)?;
         let bind_tcp = config.port > 0 || config.tls_port == 0;
         let listener = if bind_tcp {

@@ -703,8 +703,23 @@ pub fn save(c: &mut Ctx, _args: &Args) {
 
 pub fn bgsave(c: &mut Ctx, _args: &Args) {
     match c.shared.persist.request_bgsave() {
-        Ok(()) => reply::simple(c.out, b"Background saving started"),
+        Ok(()) => {
+            // Forkless PIT is only valid after `arm_snapshot`. Redis replies after `fork()`,
+            // so clients may mutate as soon as they see this string.
+            wait_until_snapshot_armed(c);
+            reply::simple(c.out, b"Background saving started")
+        }
         Err(err) => reply::error(c.out, &err),
+    }
+}
+
+fn wait_until_snapshot_armed(c: &Ctx<'_>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if c.db.snapshot_active() || !c.shared.persist.bgsave_in_progress() {
+            return;
+        }
+        std::thread::yield_now();
     }
 }
 

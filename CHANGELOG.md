@@ -7,6 +7,11 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-04
+
+### Corrigido
+- **`BGSAVE` forkless só respondia “started” depois de enfileirar o job:** o loop de accept é que spawnava `crabcache-bgsave`, então mutações (incl. `DEL` em Hash/ZSet) podiam ganhar a corrida contra `arm_snapshot`. O worker arranca na thread do comando e a resposta espera `snapshot_active` (como o `fork()` do Redis). O teste `bgsave_point_in_time_preserves_hash_and_zset_preimages` falhava no Ubuntu do `release.yml` da `v0.14.0`. Notas em [docs/releases/v0.14.1.md](docs/releases/v0.14.1.md).
+
 ## [0.14.0] - 2026-12-04
 
 ### Adicionado

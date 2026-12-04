@@ -16,7 +16,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU64,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 pub use wal::WalOp;
@@ -46,6 +46,8 @@ pub struct Persist {
     wal: RwLock<Option<Arc<wal::Wal>>>,
     snap_gate: Mutex<()>,
     repl: OnceLock<Arc<Replication>>,
+    /// Lets `BGSAVE` spawn the worker from the command thread instead of waiting for the accept loop.
+    worker_shared: OnceLock<Weak<crate::commands::Shared>>,
 }
 
 impl Persist {
@@ -73,6 +75,7 @@ impl Persist {
             wal: RwLock::new(None),
             snap_gate: Mutex::new(()),
             repl: OnceLock::new(),
+            worker_shared: OnceLock::new(),
         };
         if config.appendonly {
             persist.open_wal();
@@ -190,7 +193,20 @@ impl Persist {
         }
         self.job.store(job, Relaxed);
         self.wake.notify_one();
+        self.kick_worker();
         Ok(())
+    }
+
+    pub fn bind_shared(&self, shared: &Arc<crate::commands::Shared>) {
+        let _ = self.worker_shared.set(Arc::downgrade(shared));
+    }
+
+    fn kick_worker(&self) {
+        if let Some(weak) = self.worker_shared.get()
+            && let Some(shared) = weak.upgrade()
+        {
+            self.start_worker(shared);
+        }
     }
 
     /// Starts the forked-less save thread if a job is queued and no worker is running.

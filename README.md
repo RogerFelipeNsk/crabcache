@@ -17,7 +17,7 @@
 
 O CrabCache fala **RESP2** e **RESP3** nativamente e funciona com `redis-cli`, `redis-benchmark`, `memtier_benchmark` e clientes Redis padrão (`go-redis`, `ioredis`, `redis-py`, `redis-rs`, etc.).
 
-> **Status (`v0.14.0`):** Projeto educacional e de pesquisa em sistemas distribuídos com paridade avançada de protocolo Redis (`String`, `Hash`, `ZSet`, `List`, `Set`, `Stream` + Consumer Groups, `PUB/SUB`, `MULTI`/`EXEC`/`WATCH`, `Lua 5.1` multi-core, ACLs multi-usuário, Replicação *forkless* e Cluster Mode), além de recursos nativos ausentes no Redis OSS (CrabPack v2, `PREFIX.DEL` O(1), Anti-Stampede `SW.SET`/`SW.GET` e Tiered Storage RAM → NVMe) e `UNLINK` lazy-free **parcial**. Ainda não é recomendado para produção crítica.
+> **Status (`v0.14.1`):** Projeto educacional e de pesquisa em sistemas distribuídos com paridade avançada de protocolo Redis (`String`, `Hash`, `ZSet`, `List`, `Set`, `Stream` + Consumer Groups, `PUB/SUB`, `MULTI`/`EXEC`/`WATCH`, `Lua 5.1` multi-core, ACLs multi-usuário, Replicação *forkless* e Cluster Mode), além de recursos nativos ausentes no Redis OSS (CrabPack v2, `PREFIX.DEL` O(1), Anti-Stampede `SW.SET`/`SW.GET` e Tiered Storage RAM → NVMe) e `UNLINK` lazy-free **parcial**. Ainda não é recomendado para produção crítica.
 > A versão legada 0.1 está na tag [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1); veja a errata no [CHANGELOG](CHANGELOG.md) e o guia de [migração](#migrando-da-01).
 
 **Comece explorando:**
@@ -29,7 +29,7 @@ O CrabCache fala **RESP2** e **RESP3** nativamente e funciona com `redis-cli`, `
 
 ## Diferenciais Arquiteturais (vs Redis)
 
-| Dimensão | Redis OSS | CrabCache `v0.14.0` |
+| Dimensão | Redis OSS | CrabCache `v0.14.1` |
 |---|---|---|
 | **Modelo de execução** | 1 thread principal de comandos | Multi-thread (*thread-per-core*) + `64 × threads` shards independentes |
 | **Snapshot / Replicação** | `fork()` com *Copy-on-Write* (pico de até 2× RAM) | **100% *forkless*** (pré-imagem por shard + streaming `.crab`) |
@@ -57,6 +57,7 @@ O CrabCache fala **RESP2** e **RESP3** nativamente e funciona com `redis-cli`, `
 | **v0.12.0** | **Paridade Completa (Fases 4–7)** | `LIST`/`SET`/`BLPOP`, `PUB/SUB`, `WATCH`, `Lua 5.1`, `STREAMS` + Consumer Groups, ACLs, Replicação *forkless* e Cluster Mode ([release](docs/releases/v0.12.0.md), [validação](docs/validation/2026-12-03-full-parity/REPORT.md)) |
 | **v0.13.0** | **Lua Multi-Core & Chaos Suite** | Pool de VMs Lua (`3,32×` mais rápido, `1,91×` Redis), proxy TCP de chaos + soak 5m, fix de quórum no Cluster e Guia Interativo ([release](docs/releases/v0.13.0.md)) |
 | **v0.14.0** | **UNLINK parcial, WAL & Cluster ASK** | `UNLINK` lazy-free só para objectos compostos `> 64` elementos; cauda de `BGSAVE`+WAL **atenuada, não eliminada**; `IMPORTING`+`ASKING` local com cluster down ([release](docs/releases/v0.14.0.md)) |
+| **v0.14.1** | **BGSAVE PIT forkless** | `BGSAVE` só responde “started” depois de `arm_snapshot`, para Hash/ZSet não desaparecerem do `.crab` sob mutação concorrente ([release](docs/releases/v0.14.1.md)) |
 
 ---
 
@@ -171,13 +172,13 @@ Campanha auditável de **03/12/2026** na `v0.13.0` (`--threads 1`, loopback TCP,
 # Via binário local
 target/release/crabcache --compression --compression-algorithm auto
 
-# Ou via Docker (v0.14.0)
+# Ou via Docker (v0.14.1)
 docker run -d --name crabcache-pack -p 127.0.0.1:6379:6379 -p 127.0.0.1:9090:9090 \
   -e CRABCACHE_REQUIREPASS=troque-esta-senha \
   -e CRABCACHE_COMPRESSION=true \
   -e CRABCACHE_COMPRESSION_ALGORITHM=auto \
   -e CRABCACHE_METRICS_PORT=9090 \
-  rogerfelipensk/crabcache:v0.14.0
+  rogerfelipensk/crabcache:v0.14.1
 ```
 
 Em runtime via protocolo Redis:
@@ -196,7 +197,7 @@ redis-cli INFO compression
 ```bash
 docker run -d --name crabcache -p 127.0.0.1:6379:6379 \
   -e CRABCACHE_REQUIREPASS=troque-esta-senha \
-  rogerfelipensk/crabcache:v0.14.0
+  rogerfelipensk/crabcache:v0.14.1
 
 redis-cli -a troque-esta-senha --no-auth-warning ping
 ```
