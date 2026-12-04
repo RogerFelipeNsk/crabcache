@@ -156,3 +156,39 @@ python3 scripts/bench-crabpack-latency.py \
 
 Cada execução cria uma pasta nova e encerra os processos locais ao final. Os números são evidência
 dos binários identificados, não garantia de qualquer commit posterior ou da latência da API na Fly.
+
+---
+
+## Resumo histórico de leituras (`v0.3.0` — 11/10/2026)
+
+<!-- crabpack-read-summary:start -->
+### CPU, latência e memória do CrabPack
+
+Ensaio complementar de **11/10/2026**: **10.000 chaves por conjunto**, três rodadas
+de 4 s, CrabCache 0.3.0 nativo no Apple M1 Pro/macOS, uma thread de I/O e loopback.
+Zero misses; os valores foram conferidos byte a byte. Estes dados não são a mesma carga da
+auditoria de 300 mil chaves acima. Médias ponderadas pelo número de GETs; **1.000 µs = 1 ms**.
+
+| Objeto JSON | Valor médio | GET individual sem / com CrabPack (µs) | CPU sob carga sem / com CrabPack (µs CPU/GET) |
+|---|---|---|---|
+| Sessão JSON | 298 B | 24,87 / 25,45 | 0,674 / 1,033 |
+| Produto JSON | 281 B | 24,95 / 26,44 | 0,647 / 1,024 |
+| API JSON | 314 B | 22,07 / 25,00 | 0,669 / 1,027 |
+| API JSON · 40 itens | 3913 B | 24,86 / 27,93 | 2,050 / 3,702 |
+
+Com **48 conexões e pipeline 16**, a diferença de custo de CPU por GET foi de **+53% a +81%** com CrabPack.
+GET inclui comunicação local e resposta; CPU/GET mede o processo servidor, incluindo threads auxiliares.
+O cliente recebe o valor original: a compressão do armazenamento não reduz o tráfego do GET.
+
+<p align="center"><img src="docs/analises/leituras-crabpack-2026-10-11/resumo-readme.svg" alt="Médias de latência individual e CPU por GET, CrabPack desligado e ligado, para quatro conjuntos JSON." width="960"></p>
+
+**Base de 10.000 chaves:** a RAM observada após o treino ficou maior com CrabPack em Sessão JSON, Produto JSON, API JSON.
+A amostra pós-treino ficou menor com CrabPack em API JSON · 40 itens.
+Uma verificação adicional de sessões acompanhou o efeito por 20 s, e a RAM continuou maior nesse intervalo.
+Comprimir os dados contabilizados não garante diminuir a RAM física do processo.
+Essas amostras não determinam o pico nem o consumo em prazos maiores; os custos não foram isolados.
+
+O [relatório completo](docs/analises/leituras-crabpack-2026-10-11/RELATORIO.md) mostra p99, faixas de variação,
+RAM, exemplos de objetos e tempo de converter JSON no cliente. As [medições e saídas brutas](docs/benchmark-results/2026-10-11-read-analysis)
+acompanham a documentação. O resumo e este gráfico são gerados desses dados, e o CI rejeita divergências.
+<!-- crabpack-read-summary:end -->
