@@ -1,0 +1,54 @@
+{
+  "rmw_atomicity_32_clients": {
+    "clients": 32,
+    "iters_per_client": 2000,
+    "expected_total": 64000,
+    "observed_total": 64000,
+    "deviations": 0,
+    "errors": [],
+    "elapsed_seconds": 2.887,
+    "pass": true
+  },
+  "concurrent_script_flush": {
+    "workers": 16,
+    "iters_per_worker": 2000,
+    "total_evalsha_ops": 32000,
+    "flushes_executed": 533,
+    "noscript_reloads": 4483,
+    "unexpected_errors": [],
+    "elapsed_seconds": 1.852,
+    "pass": true
+  },
+  "acl_cross_tenant_isolation": {
+    "clients": 16,
+    "attempts": 3200,
+    "own_tenant_ops_ok": 3200,
+    "cross_tenant_noperm_blocked": 3200,
+    "failures": [],
+    "pass": true
+  },
+  "memory_leak_check_200k": {
+    "total_lua_execs": 200000,
+    "errors": [],
+    "dbsize_before_flush": 6400,
+    "dbsize_after_flush": 0,
+    "baseline": {
+      "used_memory": 0,
+      "used_memory_rss": 8880128
+    },
+    "after_200k_lua_execs": {
+      "used_memory": 378480,
+      "used_memory_rss": 10289152
+    },
+    "after_script_flush_and_flushall": {
+      "used_memory": 0,
+      "used_memory_rss": 10305536
+    },
+    "delta_used_memory_after_flush_bytes": 0,
+    "delta_rss_after_200k_bytes": 1409024,
+    "delta_rss_after_flush_bytes": 1425408,
+    "pass": true
+  },
+  "server_alive_after_stress": true,
+  "all_passed": true
+}
