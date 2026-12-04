@@ -71,18 +71,21 @@ Ambiente reproduzível em `us-east-1` ([benchmarks/aws_experiment/](benchmarks/a
 
 | Experimento | Cenário | CrabCache | Redis 8 | Destaque |
 |---|---|---:|---:|---|
-| **E1** | Cache Quente (500w seq, 4 vCPU) | **173.084 req/s** (`519k ops/s`, P99 `6,58 ms`) | 59.668 req/s (`179k ops/s`, P99 `15,12 ms`) | **2,90×** throughput |
-| **E1** | Cache Quente (`MGET`, 100w) | **295.134 req/s** | 151.380 req/s | **1,95×** throughput |
-| **E3** | Cold Start + PostgreSQL real (250w) | **239.506 req/s** (97,4% hit em `2,0 s`) | 131.501 req/s (94,8% hit em `3,0 s`) | **1,82×** throughput |
-| **E4** | Pico 8h + Anti-Stampede (`SW.GET`, 1000w) | **40 queries** ao PostgreSQL (máx. 1 conn) | 3.089 queries ao PostgreSQL | **-98,7%** carga no banco |
-| **E5** | Memória real Linux (`VmRSS`, 300k JSONs) | **59,0 MiB** (`crabcache_pack auto`, `38,8×`) | 607,7 MiB | **-90,3% RAM** |
-| **E6** | Persistência sob carga (`BGSAVE` RSS pico) | **85,7 MiB** (`+19,2 MiB`, snap `25,8 MiB`) | 1.248,5 MiB (`+600,7 MiB` CoW, snap `166,5 MiB`) | **14,5×** menos pico de RAM |
-| **E7** | Invalidação em massa (`user_menu:*`, 100k chaves) | **0,211 ms** (`PREFIX.DEL` O(1)) | 307,243 ms (`SCAN + UNLINK`) | **~1.456×** mais rápido |
-| **E8** | AWS Lambda ARM64 (100 invocações concorrentes) | `0` erros, Client P99 **2.089 ms** | `0` erros, Client P99 3.815 ms | Estável sob rajada serverless |
+| **E1** | Cache Quente (500w seq, 4 vCPU) | **173.084** `[43.266–173.946]` req/s (`519k ops/s`, P99 `6,58 [6,54–13,83] ms`; `1000w` P99 até `235,6 ms`) | 59.668 `[59.347–60.723]` req/s (`179k ops/s`, P99 `15,12 ms`) | **2,90×** mediana (mín. abaixo do Redis sob shaping) |
+| **E1** | Cache Quente (`MGET`, 100w) | **295.134** `[47.152–295.163]` req/s | 151.380 `[149.040–152.215]` req/s | **1,95×** mediana (`100w`) |
+| **E1** | Cache Quente (`MGET`, 250 / 500 / 1000w) | `59,6k / 42,3k / 43,0k` req/s (mín. `42,2k`, máx. `296,1k`) | **147,6k / 141,3k / 122,1k** req/s | **Redis vence na mediana** (teto de *network shaping* `c7g.xlarge`, `N=3`) |
+| **E3** | Cold Start + PostgreSQL real (250w) | **239.506** `[52.868–284.862]` req/s (97,4% hit em `2,0 s`, P99 `6,27 ms`) | 131.501 req/s (94,8% hit em `3,0 s`, P99 `4,89 ms`) | **1,82×** mediana (`250w`) |
+| **E3** | Cold Start + PostgreSQL real (500w) | 48.323 `[47.815–48.373]` req/s (92,6% hit, P99 **`222,2 ms`**) | **127.109** req/s (95,5% hit, P99 **`9,7 ms`**) | **Redis vence na mediana** (*network shaping* `c7g.xlarge`, `N=3`) |
+| **E4** | Pico 8h + Anti-Stampede (`SW.GET`, 1000w, 5 chaves) | **40 queries** ao PostgreSQL (máx. 1 conn; `158,7k [84,0k–353,5k] req/s`, P99 `7,91 ms`) | 3.089 queries ao PostgreSQL (**`178,5k`** `[177,5k–180,3k] req/s`, P99 `4,78 ms`) | **-98,7%** queries PG (`SW.GET` nativo vs `GET`+TTL ingênuo sem Redis+Lua lease; em `req/s` 1000w Redis venceu: `178,5k` vs `158,7k`) |
+| **E5** | Memória real Linux (`VmRSS`, 300k JSONs) | **59,0 MiB** (`crabcache_pack auto`, `38,8×`, JSON homogêneo) | 607,7 MiB | **-90,3% RAM** (melhor caso sintético; planejamento conservador usa `2,5×`) |
+| **E6** | Persistência sob carga (`BGSAVE` + `AOF/WAL`) | **85,7 MiB** pico (`+19,2 MiB`, snap `25,8 MiB`, WAL `508,7 MiB`, recovery `2.084 ms`) | 1.248,5 MiB pico (`+600,7 MiB` CoW, snap `166,5 MiB`, AOF `194,0 MiB`, recovery `1.272 ms`) | **14,5×** menos pico RSS (rodou com **CrabPack ligado junto**; WAL maior/recovery mais lento motivaram `--aof-compact-on-save` na `v0.8.1`, sem reexecução AWS) |
+| **E7** | Invalidação em massa (`user_menu:*`, 100k chaves) | **0,211 ms** (`PREFIX.DEL` O(1) de geração) | 307,243 ms (`SCAN + UNLINK`) | **~1.456×** no comando (bump O(1) vs `SCAN + UNLINK` O(N); reclaim de RAM em background não medido no `E7`) |
+| **E8** | AWS Lambda ARM64 (50 e 100 conc.) | `0` erros, Client P99 **2.089 ms** (`conc=100`, Lambda P99 `1,40 ms`); `conc=50`: `0` cold starts, Client P99 `3.373 ms` | `0` erros, Client P99 3.815 ms (`conc=100`, Lambda P99 `1,40 ms`); `conc=50`: `10` cold starts, Client P99 `3.344 ms` | Empate no Lambda P99 interno (`~1,4 ms`); `10` vs `0` cold starts AWS na `conc=50` |
 
-> **Notas transparentes sobre a AWS:**
-> - Instâncias `c7g.xlarge` possuem créditos de burst de rede; nas rodadas mais pesadas (`E1`/`E3` 500–1000w), ao esgotar o crédito, o CrabCache atingiu o teto de *network shaping* da EC2 (~`41k–52k req/s`), enquanto o Redis saturava 1 vCPU antes do limite de rede.
-> - No `E2` (500–1000w), o backlog fixo de `128` da `v0.8.0` causou P99 de `1,08 s` — corrigido na `v0.8.1` com `--tcp-backlog 4096`.
+> **Notas transparentes sobre a AWS (`v0.8.0`, `N=3`):**
+> - **Network shaping e baseline do Redis:** instâncias `c7g.xlarge` possuem créditos de burst de rede; com `N=3` e amplitude de até `7×`, o CrabCache caiu no teto de *network shaping* (~`41k–52k req/s`) em `E1 MGET` `250/500/1000w` (`59,6k / 42,3k / 43,0k` vs Redis `147,6k / 141,3k / 122,1k`) e `E3 500w` (`48,3k`, P99 `222 ms` vs Redis `127,1k`, P99 `9,7 ms`), dando a mediana ao Redis. Além disso, o Redis rodou na configuração padrão **sem `--io-threads`** (saturando ~1 vCPU).
+> - **APIs e variáveis acopladas:** `E4` compara `SW.GET` nativo contra `GET`+TTL ingênuo em 5 chaves (sem implementar lease via Lua no Redis), onde o Redis ainda obteve mediana `req/s` maior em `1000w` (`178,5k` vs `158,7k`). `E6` rodou persistência com CrabPack ligado junto (WAL `508,7` vs `194,0 MiB`, recovery `2.084` vs `1.272 ms`). `E7` mede apenas o comando `PREFIX.DEL` O(1) de geração (o tempo até o reclaim efetivo de RAM em background não foi medido no `E7`). `E8` empatou em latência interna no Lambda (`~1,4 ms` P99) e teve `10` vs `0` cold starts AWS na rodada `conc=50`.
+> - **Correções pós-AWS ainda sem reexecução na EC2:** no `E2` (`500–1000w`), o backlog fixo de `128` da `v0.8.0` causou P99 de `1,08 s` — corrigido na `v0.8.1` com `--tcp-backlog 4096` junto com `--aof-compact-on-save`, ambos ainda sem nova bateria AWS publicada.
 
 ---
 
@@ -117,11 +120,11 @@ Todas as evidências abaixo acompanham `sha256sums.txt` verificáveis via `shasu
 | Validação | O que foi provado | Evidência |
 |---|---|---|
 | **Suíte `--release` + Diferencial vs Redis** | **171 passed, 0 failed**, incluindo **100 seeds** diferenciais byte a byte contra Redis 8.10.2 (`0` divergências) | [2026-12-03-lua-pool](docs/validation/2026-12-03-lua-pool/REPORT.md) · [2026-12-03-full-parity](docs/validation/2026-12-03-full-parity/REPORT.md) |
-| **Rolling Chaos Cluster (6 nós `3P+3R`)** | 4 rodadas rotativas de `SIGKILL` sob **~2,58M ops mistas** (6 tipos + `XACK` + `EVALSHA` + ACL): failovers em **`1,10–1,23 s`**, **`84/84`** chaves `WAIT 1` íntegras (`0` perdidas), `0` corrompidas, `cluster_state:ok` | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
+| **Rolling Chaos Cluster (6 nós `3P+3R`)** | `3` rodadas `SIGKILL` (`quick`, `51,4 s`, `63/63` `WAIT 1`) + `4` rodadas rotativas `SIGKILL` (`soak-5m`, `157,6 s` de cluster em `230,3 s` totais sob `--duration-secs 300`) com **~2,58M ops mistas** (6 tipos + `XACK` + `EVALSHA` + ACL): failovers em **`1,10–1,23 s`**, **`84/84`** chaves `WAIT 1` íntegras (`0` perdidas), `0` corrompidas, `cluster_state:ok` | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
 | **Partição de Rede via Proxy TCP** | Latência/jitter, `5` `TCP RST` e 2 partições (curta e longa): **`2.085/2.085`** chaves íntegras confirmando **`partial_resync` (`+CONTINUE`)** e **`full_resync` forkless com CrabPack (`+FULLRESYNC`)** | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
-| **Crash Loop de Persistência** | `7` `SIGKILL` repetidos sob `BGSAVE` + `BGREWRITEAOF` + WAL `everysec` → **`0` corrupções** de `.crab`/WAL e `100%` dos checkpoints intactos | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
+| **Crash Loop de Persistência** | `3` `SIGKILL` (`quick`, `27,1 s`) + `4` `SIGKILL` (`soak-5m`, `64,8 s` em `157,6 s` de cluster) sob `BGSAVE` + `BGREWRITEAOF` + WAL `everysec` → **`0` corrupções** de `.crab`/WAL e `100%` dos checkpoints intactos (`18/18` + `24/24` chaves) | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
 | **Stress Lua Multi-Core** | `64.000/64.000` atomicidade RMW na mesma chave (`32` clientes), `533` `SCRIPT FLUSH` concorrentes (`0` panics), `3.200/3.200` bloqueios ACL cross-tenant (`NOPERM`), `used_memory=0` pós-flush | [2026-12-03-lua-pool](docs/validation/2026-12-03-lua-pool/REPORT.md) |
-| **Soak Test 30s & Segurança** | `1.096.649` ops, `0` mismatches, `used_memory=0` após `FLUSHALL` (RSS `14,83 MiB`); `cargo audit` **0 vulnerabilidades**; `unsafe` restrito a 3 arquivos (`entry.rs`, `memory_os.rs`, `main.rs`) | [2026-12-03-full-parity](docs/validation/2026-12-03-full-parity/REPORT.md) |
+| **Stress curto de 30s & Segurança** | `1.096.649` ops em `30 s` (stress curto — soak de longa duração `4h–12h` está no [Roadmap](#roadmap)), `0` mismatches, `used_memory=0` após `FLUSHALL` (RSS `14,83 MiB`); `cargo audit` **0 vulnerabilidades**; `unsafe` restrito a 3 arquivos (`entry.rs`, `memory_os.rs`, `main.rs`) | [2026-12-03-full-parity](docs/validation/2026-12-03-full-parity/REPORT.md) |
 
 ---
 

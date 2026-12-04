@@ -1,6 +1,6 @@
 # Arquitetura
 
-O CrabCache v2 é um único binário que fala o protocolo do Redis, em RESP2 ou RESP3 (via `HELLO 3`). Por isso `redis-cli`,
+O CrabCache v2 (`v0.13.0`) é um único binário que fala o protocolo do Redis, em RESP2 ou RESP3 (via `HELLO 3`). Por isso `redis-cli`,
 `redis-benchmark`, `memtier_benchmark` e as bibliotecas cliente do Redis funcionam sem alteração.
 
 ```
@@ -9,11 +9,11 @@ thread principal: accept + expiração ativa + evictor
   ▼
 threads de I/O (1 por núcleo), cada uma com seu runtime tokio e seu kqueue/epoll
   └─ uma task por conexão
-       lê → analisa todos os comandos completos → executa → acumula respostas → um write
+       lê → analisa todos os comandos completos → executa (Lua/ACL/Cluster/Db) → acumula respostas → um write
                                    │
                                    ▼
                      Db: 2^k shards compartilhados, cada um um Mutex<Shard>
-                       Shard: strings em blocos (Entry 16B) + Hash/ZSet auxiliares + min-heap de expiração
+                       Shard: strings em blocos (Entry 16B) + objetos auxiliares (Hash/ZSet/List/Set/Stream) + min-heap de expiração
 ```
 
 ## Threads e conexões
@@ -59,13 +59,16 @@ threads de I/O (1 por núcleo), cada uma com seu runtime tokio e seu kqueue/epol
   altos indicam TTL e compressão) e 32 bits de metadados de eviction. A alocação contém
   `[tamanho armazenado: u32][expiração: u64, só com TTL][dicionário: u32, tamanho original: u32, só se
   comprimido][chave][valor]`. Campos opcionais não custam nada quando ausentes. Fora as duas chamadas de configuração do mimalloc em `src/main.rs` e a leitura de RSS em `src/memory_os.rs`, o `unsafe` do armazenamento fica isolado em `src/store/entry.rs`.
-* **Armazenamento multi-tipo seguro (`src/store/object.rs`)**: `Hash` e `ZSet` vivem em um vetor auxiliar
-  (`objects: Vec<Object>`) com índice próprio (`object_index: HashTable<u32>`) por shard, mantendo o
-  `Entry` de 16 bytes e o caminho rápido das Strings inalterados (o caminho de String só consulta o
-  mapa auxiliar em misses/sobrescritas). `Hash` mantém ordem de inserção + `HashMap` com TTL opcional
-  por campo (`HEXPIRE`/`HPTTL` com expiração preguiçosa); `ZSet` combina `HashMap<Box<[u8]>, f64>` e
-  `BTreeSet<(OrderedF64, Box<[u8]>)>` com `f64::total_cmp` (rejeitando `NaN`). Ambos participam de
-  `used_memory`, `maxmemory` eviction, expiração de chave, `TYPE`, `SCAN`, `RENAME` e `FLUSHALL`.
+* **Armazenamento multi-tipo seguro (`src/store/object.rs`, `src/store/stream.rs`)**: `Hash`, `ZSet`, `List`, `Set` e
+  `Stream` vivem em um vetor auxiliar (`objects: Vec<Object>`) com índice próprio (`object_index: HashTable<u32>`)
+  por shard, mantendo o `Entry` de 16 bytes e o caminho rápido das Strings inalterados (o caminho de String só
+  consulta o mapa auxiliar em misses/sobrescritas):
+  * `Hash`: ordem de inserção (`Vec<Option<Box<[u8]>>>` com tombstones) + `HashMap` com TTL opcional por campo (`HEXPIRE`/`HPTTL` com expiração preguiçosa).
+  * `ZSet`: `HashMap<Box<[u8]>, f64>` + `BTreeSet<(OrderedF64, Box<[u8]>)>` com `f64::total_cmp` (rejeitando `NaN`).
+  * `List` (`src/commands/lists.rs`): `VecDeque<Box<[u8]>>`, com bloqueantes assíncronos `BLPOP`/`BRPOP` coordenados por fila FIFO de *waiters* (`list_waiters`) sem segurar lock do shard.
+  * `Set` (`src/commands/sets.rs`): `HashSet<Box<[u8]>>`.
+  * `Stream` (`src/store/stream.rs`, `src/commands/streams.rs`): entradas por `StreamId` (`(u64, u64)`), Consumer Groups (`StreamGroup`), consumidores (`StreamConsumer`) e Pending Entry List (`pel: BTreeMap<StreamId, PelEntry>`), suportando `XADD`, `XREAD` (`BLOCK`), `XGROUP`, `XREADGROUP`, `XACK`, `XPENDING`, `XCLAIM` e `XINFO`.
+  * Todos os tipos compostos usam coleções padrão Rust (sem encodings compactos como `listpack`, `intset` ou `quicklist`) e participam de `used_memory`, `maxmemory` eviction, expiração de chave, `TYPE`, `SCAN`, `RENAME` e `FLUSH*`.
 * **Entradas em blocos fixos de 256** (`src/store/chunked.rs`, 4 KB cada). Um `Vec` comum realoca e
   copia ao crescer, deixando folga e buffers antigos; blocos fixos nunca se movem. A posição continua
   O(1), então a amostragem aleatória da eviction funciona. A tabela hash guarda posições `u32`, e
@@ -137,8 +140,8 @@ muito quentes podem permanecer plain de propósito, e um dicionário aposentado 
 
 ## Limite de memória e eviction
 
-* A memória é estimada por entrada (`alocação + 36 bytes` para Strings; `OBJ_BASE + campo/membro` para
-  `Hash`/`ZSet`), contada por shard e publicada num contador global quando o lock do shard é liberado.
+* A memória é estimada por entrada (`alocação + 36 bytes` para Strings; `OBJ_BASE + campo/membro/elemento` para
+  `Hash`/`ZSet`/`List`/`Set`/`Stream`), contada por shard e publicada num contador global quando o lock do shard é liberado.
 * **Guarda `--maxmemory-rss`:** `Db` mantém `cached_rss: AtomicU64` atualizado a cada 200 ms em
   background via `memory_os::resident_size()` (e sob demanda ao configurar `maxmemory-rss`), evitando
   syscalls de OS no caminho quente de escrita.
@@ -148,9 +151,9 @@ muito quentes podem permanecer plain de propósito, e um dicionário aposentado 
   amostrando `maxmemory-samples` entradas aleatórias. O LFU usa o contador logarítmico com decaimento do Redis.
   Se um shard sozinho não cobrir o excesso (ou sob pressão de RSS), um evictor em background varre todos os shards.
 
-* **Prefix-Aware Engine (`src/store/prefix.rs`):**
-  * **Geração O(1) sem engordar `Entry`:** cada shard mantém um vetor paralelo preguiçoso (`entry_gen: Option<Chunked<u64>>`, alocado somente quando alguma geração > 0 é ativada) para Strings, e um campo `generation: u64` em `Object` (`Hash`/`ZSet`). `Entry` permanece em 16 bytes.
-  * **Invalidação instantânea (`PREFIX.DEL` / `PREFIX.BUMP`):** incrementa `PrefixState::generation`, zera `keys` e `used_memory_bytes` do prefixo sob `gen_lock` e registra `OP_PREFIX_DEL` no WAL (e gerações ativas no snapshot `.crab` v3). Leituras comparam `entry_gen < prefix_current_gen` e o sweep cooperativo em `expire_cycle` recupera a RAM em background sem pausar o servidor.
+* **Prefix-Aware Engine (`src/store/prefix.rs`, `src/commands/prefix.rs`):**
+  * **Geração O(1) sem engordar `Entry`:** cada shard mantém um vetor paralelo preguiçoso (`entry_gen: Option<Chunked<u64>>`, alocado somente quando alguma geração > 0 é ativada) para Strings, e um campo `generation: u64` em `Object` (`Hash`/`ZSet`/`List`/`Set`/`Stream`). `Entry` permanece em 16 bytes.
+  * **Invalidação instantânea (`PREFIX.DEL` / `PREFIX.BUMP`):** incrementa `PrefixState::generation`, zera `keys` e `used_memory_bytes` do prefixo sob `gen_lock` e registra `WalOp::PrefixDel` no WAL (e gerações ativas no snapshot `.crab` v3) **sem varrer shards**. Leituras comparam `entry_gen < prefix_current_gen` e o sweep cooperativo em `expire_cycle` (a cada ~100 ms) recupera a RAM em background sem pausar o servidor. Já `UNLINK` é mapeado para o mesmo handler síncrono de `DEL` (`keys::del` em `src/commands/mod.rs`), sem fila *lazy-free* assíncrona como no Redis.
   * **Quotas multi-tenant e observabilidade:** `PREFIX.CONFIG SET <prefix> maxmemory <bytes> [policy ...]` isola a pressão de memória por prefixo (`admit_prefix` / `evict_one_prefix`), sem afetar chaves de outros prefixos. `INFO prefixes`, `PREFIX.INFO` e o endpoint `/metrics` (`crabcache_prefix_*`, top 32 prefixos por memória) expõem as métricas em tempo real.
 
 ## Stale-While-Revalidate e Tiered Storage (`src/commands/swr.rs`, `src/store/spill.rs`)
@@ -181,17 +184,39 @@ em pipeline e 10.000 sobre valores comprimidos, passaram contra Redis 8.10.2 no 
 comandos gerados, além de preparação e conferência de estado. A mesma suíte passou em debug com
 100 sementes. Linux continua coberto pelo CI, mas não foi reexecutado nesta auditoria local.
 
+## Pub/Sub, Transações (`WATCH`) e Scripting Lua 5.1
+
+* **Pub/Sub (`src/pubsub.rs`, `src/commands/pubsub.rs`):** broker em memória sob `RwLock` com suporte a canais exatos (`SUBSCRIBE`), padrões glob (`PSUBSCRIBE`), `PUBLISH`, `PUBSUB CHANNELS|NUMSUB|NUMPAT` e push frames RESP3. Cada cliente inscrito recebe uma fila `mpsc` limitada (`PUBSUB_CHANNEL_CAP = 1024`) para isolar e desconectar *slow consumers*.
+* **Transações otimistas (`MULTI`/`EXEC`/`DISCARD`/`WATCH`/`UNWATCH`):** `src/commands/mod.rs` enfileira comandos em `Txn` e `WATCH` registra as versões das chaves observadas; mutações no shard chamam `bump_key_version`, fazendo `EXEC` abortar com resposta `nil` em caso de conflito concorrente (além de `EXECABORT` e limpeza em `RESET`/desconexão).
+* **Lua 5.1 multi-core (`src/lua.rs`, `src/commands/lua.rs`):** `EVAL`, `EVALSHA`, `EVAL_RO`, `EVALSHA_RO` e `SCRIPT LOAD|EXISTS|FLUSH` rodam sobre `mlua` (`lua51` vendored) em sandbox (sem `io`/`os`/`package`/`debug`), com módulos `cjson` e `bit` e timeout cooperativo (`--lua-time-limit`, padrão `5000 ms`). Na `v0.13.0`, cada thread de I/O mantém uma VM `thread_local!` (com reuso de tabelas `KEYS`/`ARGV` e buffers `LuaScratch`), e a atomicidade entre scripts concorrentes é garantida por `KeyLockStripes` (`256` mutexes alinhados a 128 bytes travados em ordem crescente estrita para evitar deadlock). Scripts em chaves distintas paralelizam entre núcleos; scripts sobre a mesma *hotkey* serializam no mesmo stripe. Chamadas `redis.call`/`redis.pcall` aplicam as regras de ACL da sessão.
+
+## ACLs Multi-Usuário (`src/acl.rs`, `src/commands/acl.rs`)
+
+* Suporta `ACL SETUSER|DELUSER|LIST|GETUSER|WHOAMI|CAT` e `AUTH <user> <pass>`, com permissões por comando/categoria (`CmdMask`) e padrão de chave (`~prefix:*`), preservando compatibilidade com `--requirepass`.
+* **Caminho rápido (`fast_unrestricted`):** enquanto apenas o usuário `default` existir habilitado com `+@all ~*`, a execução de comandos evita locks de ACL e extração de chaves com uma única leitura atômica (`AtomicBool`).
+
+## Replicação Primary → Replica *Forkless* (`src/replication/mod.rs`, `src/commands/replication.rs`)
+
+* Suporta `REPLICAOF`, `REPLICAOF NO ONE`, `WAIT` e `INFO replication` sem `fork()`.
+* A sincronização inicial (`+FULLRESYNC`) transmite por streaming um snapshot `.crab` (incluindo entradas já comprimidas pelo CrabPack e dicionários), e reconexões dentro da janela do backlog circular de WAL em memória (`--repl-backlog-size`) usam ressincronização parcial (`+CONTINUE`) por offset. Réplicas rejeitam escritas com `-READONLY` por padrão (`--replica-read-only`).
+
+## Cluster Mode (`src/cluster/`, `src/commands/cluster.rs`)
+
+* **Sharding e roteamento:** 16.384 hash slots via CRC16-CCITT (XMODEM) com suporte a `{hash_tag}`, redirecionamentos `MOVED`/`ASK`, `ASKING` e validação `CROSSSLOT`.
+* **Gossip, migração online e failover:** bus TCP dedicado (`porta + 10000`, protocolo binário `CCBS` em `src/cluster/bus.rs`), comandos `CLUSTER NODES|SLOTS|SHARDS|INFO|MYID|MEET|ADDSLOTS|ADDSLOTSRANGE|DELSLOTS|REPLICATE|SETSLOT|FAILOVER|KEYSLOT|COUNTKEYSINSLOT|GETKEYSINSLOT`, migração online `MIGRATE`, detecção `PFAIL`/`FAIL` e promoção automática ou manual de réplica com quórum calculado por `primary_count()` (contando apenas primários com slots atribuídos).
+
 ## Persistência
 
-O snapshot `.crab` v2 (com leitura retrocompatível de v1) não usa `fork()`. No início do `SAVE`/`BGSAVE` o epoch sobe e cada shard passa a publicar a imagem anterior de uma chave ainda não visitada (Strings, `Hash` com TTL de campo e `ZSet` com scores em bits IEEE-754) antes de mutá-la. Para Strings, o arquivo grava os valores como já estão (`Plain`, `LZ4` ou `Zstd` com `dict_id`) e os bytes crus dos dicionários, para o boot recolocá-los no mesmo slot sem retreinar. A escrita é atômica (`*.tmp.<pid>`, `fsync`, `rename`, `fsync` do diretório).
+O snapshot `.crab` v3 (com leitura retrocompatível de v1 e v2) não usa `fork()`. No início do `SAVE`/`BGSAVE` o epoch sobe e cada shard passa a publicar a imagem anterior de uma chave ainda não visitada (Strings, `Hash` com TTL de campo, `ZSet` com scores em bits IEEE-754, `List`, `Set` e `Stream` com grupos/PEL, além das gerações de prefixo ativas) antes de mutá-la. Para Strings, o arquivo grava os valores como já estão (`Plain`, `LZ4` ou `Zstd` com `dict_id`) e os bytes crus dos dicionários, para o boot recolocá-los no mesmo slot sem retreinar. A escrita é atômica (`*.tmp.<pid>`, `fsync`, `rename`, `fsync` do diretório).
 
-O WAL é um log append-only de mutações lógicas (`SET`, `DEL`, `EXPIRE`, `RENAME`, `FLUSH`, `HSET`, `HDEL`, `ZADD`, `ZREM`, incluindo mutações executadas via `MULTI`/`EXEC`), com CRC-32C por frame e `fsync` em grupo. No boot, com `--save` ou `--appendonly`, carrega-se o `.crab` e só os frames com `epoch` maior ou igual ao do snapshot. Uma cauda truncada no fim do WAL é descartada; checksum inválido no meio do WAL ou do `.crab` impede o boot. `BGREWRITEAOF` grava um snapshot e apaga os frames anteriores àquele epoch.
+O WAL é um log append-only segmentado de mutações lógicas (`SET`, `DEL`, `EXPIRE`, `RENAME`, `FLUSH`, `HSET`/`HDEL`, `ZADD`/`ZREM`, `LPUSH`..`LTRIM`, `SADD`/`SREM`, `XADD`..`XCLAIM`, `PREFIX.DEL`, `SW.SET`, incluindo mutações executadas via `MULTI`/`EXEC` e Lua), com CRC-32C por frame e `fsync` configurado por `--appendfsync`. No boot, com `--save` ou `--appendonly`, carrega-se o `.crab` e só os frames com `epoch` maior ou igual ao do snapshot. Uma cauda truncada no fim do WAL é descartada; checksum inválido no meio do WAL ou do `.crab` impede o boot. `BGREWRITEAOF` (e `--aof-compact-on-save`, ligado por padrão desde a `v0.8.1`) grava um snapshot e apaga os frames anteriores àquele epoch.
 
 ## Lacunas conhecidas
 
-* Tipos suportados: `String`, `Hash` e `ZSet`; ainda sem listas, sets e streams.
-* Suporte a transações básicas (`MULTI`/`EXEC`/`DISCARD`, `EXECABORT`, limpeza em `RESET`/desconexão); ainda sem `WATCH`, Lua, pub/sub, usuários ACL ou replicação. Persistência (snapshot `.crab` e WAL) é opcional e desligada por padrão.
-* `SCAN` pode pular uma chave que uma remoção concorrente moveu para uma posição já visitada.
-* `APPEND` copia o valor (O(n) por chamada).
-* Conexões não migram entre threads; uma thread com poucas conexões muito ativas pode saturar
-  enquanto outras ficam ociosas.
+* **`KEYS` é O(N) bloqueante (`src/commands/keys.rs`):** `KEYS` percorre `0..shard_count()`, adquire o lock de cada shard sequencialmente e varre `entries`, `objects` e `spilled` sem *yield* ou limite, podendo bloquear threads sob milhões de chaves.
+* **`SCAN` tem garantia mais fraca sob `swap_remove` (`src/commands/keys.rs`):** o cursor codifica `(shard << 32) | position`; como remoções usam `swap_remove`, uma deleção concorrente pode mover uma chave para uma posição já visitada e fazê-la ser pulada durante a varredura (diferente do cursor reverso binário do Redis).
+* **`UNLINK` é síncrono (`src/commands/mod.rs`):** `UNLINK` despacha para `keys::del` (o mesmo handler de `DEL`), sem fila *lazy-free* assíncrona em background.
+* **Tipos compostos sem encodings compactos (`src/store/object.rs`, `src/store/stream.rs`):** `Hash`, `List`, `Set`, `ZSet` e `Stream` usam coleções padrão Rust (`HashMap`, `VecDeque`, `HashSet`, `BTreeSet`, `BTreeMap`) em vez de representações compactas como `listpack`, `intset` ou `quicklist`.
+* **`APPEND` copia o valor:** custo `O(n)` por chamada, regravando a entrada sem compressão.
+* **Afinidade fixa de conexão:** conexões não migram entre threads de I/O; uma thread com poucas conexões muito ativas pode saturar enquanto outras ficam ociosas.
+* **Escopo e recursos ausentes:** persistência (snapshot `.crab` e WAL) é opcional e desligada por padrão; continuam fora do escopo múltiplas DBs (`SELECT 1..15`), `Bitmaps`, `HyperLogLog`, `Geospatial`, `SORT`, `CLIENT TRACKING`, `DUMP`/`RESTORE` RDB e `FCALL`.
