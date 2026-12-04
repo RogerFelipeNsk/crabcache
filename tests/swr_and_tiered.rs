@@ -353,7 +353,7 @@ fn tiered_storage_ram_crabpack_nvme_and_cleanup() {
         "--spill-dir",
         spill_dir.path_str(),
         "--spill-min-size",
-        "256",
+        "16",
     ]);
 
     let mut con = redis::Client::open(format!("redis://{}/", srv.tcp_addr))
