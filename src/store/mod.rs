@@ -963,9 +963,13 @@ impl Db {
     pub fn disarm_snapshot(&self) {
         self.snap_active
             .store(false, std::sync::atomic::Ordering::Release);
+        let mut dropped = Vec::with_capacity(self.shard_count());
         for i in 0..self.shard_count() {
-            self.lock(i).disarm_snapshot();
+            if let Some(track) = self.lock(i).disarm_snapshot() {
+                dropped.push(track);
+            }
         }
+        drop(dropped);
     }
 
     pub fn snapshot_active(&self) -> bool {

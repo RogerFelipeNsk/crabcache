@@ -7,12 +7,13 @@
 use super::crc::crc32c;
 use crate::config::AppendFsync;
 use crate::store::{Db, Entry};
+use parking_lot::{Condvar, Mutex};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tracing::warn;
 
@@ -195,20 +196,28 @@ enum Req {
         bytes: Vec<u8>,
         ack: Option<mpsc::Sender<()>>,
     },
-    Compact {
-        min_epoch: u64,
-        ack: mpsc::Sender<Result<(), String>>,
+    Rotate {
+        ack: mpsc::Sender<Result<Option<(PathBuf, u64)>, String>>,
     },
     Shutdown,
 }
 
+struct QueueState {
+    reqs: Vec<Req>,
+    waiting: bool,
+    closed: bool,
+}
+
 pub struct Wal {
-    tx: SyncSender<Req>,
+    path: PathBuf,
+    queue: Arc<Mutex<QueueState>>,
+    wake: Arc<Condvar>,
     thread: Option<std::thread::JoinHandle<()>>,
     mode: Arc<AtomicU8>,
     /// Bytes accepted by the writer and not yet `fsync`ed.
     pending: Arc<AtomicU64>,
     size: Arc<AtomicU64>,
+    next_pre_seq: Arc<AtomicU64>,
 }
 
 impl Wal {
@@ -218,24 +227,45 @@ impl Wal {
         }
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         let size = file.metadata()?.len();
+        let max_pre = find_pre_wal_files(&path)
+            .into_iter()
+            .map(|(_, seq)| seq)
+            .max()
+            .unwrap_or(0);
+        let next_pre_seq = Arc::new(AtomicU64::new(max_pre + 1));
         let pending = Arc::new(AtomicU64::new(0));
         let size_atom = Arc::new(AtomicU64::new(size));
         let mode = Arc::new(AtomicU8::new(mode as u8));
-        let (tx, rx) = mpsc::sync_channel(4096);
+        let queue = Arc::new(Mutex::new(QueueState {
+            reqs: Vec::with_capacity(256),
+            waiting: false,
+            closed: false,
+        }));
+        let wake = Arc::new(Condvar::new());
+        let queue_bg = Arc::clone(&queue);
+        let wake_bg = Arc::clone(&wake);
         let pending_bg = Arc::clone(&pending);
         let size_bg = Arc::clone(&size_atom);
         let mode_bg = Arc::clone(&mode);
+        let seq_bg = Arc::clone(&next_pre_seq);
         let path_bg = path.clone();
         let thread = std::thread::Builder::new()
             .name("crabcache-wal".into())
-            .spawn(move || writer(rx, file, path_bg, mode_bg, pending_bg, size_bg))
+            .spawn(move || {
+                writer(
+                    queue_bg, wake_bg, file, path_bg, mode_bg, pending_bg, size_bg, seq_bg,
+                )
+            })
             .map_err(std::io::Error::other)?;
         Ok(Self {
-            tx,
+            path,
+            queue,
+            wake,
             thread: Some(thread),
             mode,
             pending,
             size: size_atom,
+            next_pre_seq,
         })
     }
 
@@ -251,7 +281,12 @@ impl Wal {
         self.size.load(Relaxed)
     }
 
-    /// Enqueues an already-encoded frame. `always` waits until this batch has been `fsync`ed.
+    pub fn current_pre_seq(&self) -> u64 {
+        self.next_pre_seq.load(Relaxed)
+    }
+
+    /// Enqueues an already-encoded frame without holding any I/O lock.
+    /// `always` waits until this batch has been `fsync`ed.
     pub fn log_frame(&self, frame: Vec<u8>) {
         let mode = AppendFsync::from_u8(self.mode.load(Relaxed));
         let (ack_tx, ack_rx) = if mode == AppendFsync::Always {
@@ -260,57 +295,139 @@ impl Wal {
         } else {
             (None, None)
         };
-        if self
-            .tx
-            .send(Req::Frame {
+        let should_wake = {
+            let mut state = self.queue.lock();
+            if state.closed {
+                warn!("wal writer is gone; mutation was not logged");
+                return;
+            }
+            state.reqs.push(Req::Frame {
                 bytes: frame,
                 ack: ack_tx,
-            })
-            .is_err()
-        {
-            warn!("wal writer is gone; mutation was not logged");
-            return;
+            });
+            let wake = state.waiting;
+            if wake {
+                state.waiting = false;
+            }
+            wake
+        };
+        if should_wake {
+            self.wake.notify_one();
         }
         if let Some(rx) = ack_rx {
             let _ = rx.recv();
         }
     }
 
-    /// Rewrites the log keeping frames with `epoch >= min_epoch`.
-    pub fn compact(&self, min_epoch: u64) -> Result<(), String> {
+    /// Rotates the active WAL file to an immutable pre-snapshot segment (`*.pre.<seq>`) so the
+    /// writer thread keeps draining mutations without waiting on snapshot or compaction I/O.
+    pub fn rotate_for_snapshot(&self) -> Result<Option<(PathBuf, u64)>, String> {
         let (tx, rx) = mpsc::channel();
-        self.tx
-            .send(Req::Compact { min_epoch, ack: tx })
-            .map_err(|_| "wal writer is gone".to_string())?;
+        let should_wake = {
+            let mut state = self.queue.lock();
+            if state.closed {
+                return Err("wal writer is gone".to_string());
+            }
+            state.reqs.push(Req::Rotate { ack: tx });
+            let wake = state.waiting;
+            if wake {
+                state.waiting = false;
+            }
+            wake
+        };
+        if should_wake {
+            self.wake.notify_one();
+        }
         rx.recv()
-            .map_err(|_| "wal writer dropped compact".to_string())?
+            .map_err(|_| "wal writer dropped rotate".to_string())?
+    }
+
+    /// Removes pre-snapshot WAL segments up through `max_seq` once a snapshot covering them is durable.
+    pub fn purge_pre_segments(&self, max_seq: u64) {
+        let pre_files = find_pre_wal_files(&self.path);
+        let mut removed = false;
+        for (pre_path, seq) in pre_files {
+            if seq <= max_seq && std::fs::remove_file(&pre_path).is_ok() {
+                removed = true;
+            }
+        }
+        if removed
+            && let Some(dir) = self.path.parent()
+            && let Ok(dir_file) = File::open(dir)
+        {
+            let _ = dir_file.sync_all();
+        }
+    }
+
+    /// Rotates the active WAL and compacts the frozen pre-segment off the writer thread,
+    /// keeping frames with `epoch >= min_epoch`.
+    pub fn compact(&self, min_epoch: u64) -> Result<(), String> {
+        let rotated = self.rotate_for_snapshot()?;
+        let max_seq = rotated
+            .as_ref()
+            .map(|(_, s)| *s)
+            .unwrap_or_else(|| self.current_pre_seq());
+        for (pre_path, seq) in find_pre_wal_files(&self.path) {
+            if seq <= max_seq {
+                compact_pre_file(&pre_path, min_epoch)?;
+            }
+        }
+        Ok(())
     }
 }
 
 impl Drop for Wal {
     fn drop(&mut self) {
-        let _ = self.tx.send(Req::Shutdown);
+        {
+            let mut state = self.queue.lock();
+            state.closed = true;
+            state.reqs.push(Req::Shutdown);
+            state.waiting = false;
+        }
+        self.wake.notify_one();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn writer(
-    rx: Receiver<Req>,
+    queue: Arc<Mutex<QueueState>>,
+    wake: Arc<Condvar>,
     mut file: File,
     path: PathBuf,
     mode: Arc<AtomicU8>,
     pending: Arc<AtomicU64>,
     size: Arc<AtomicU64>,
+    next_pre_seq: Arc<AtomicU64>,
 ) {
     let mut last_sync = Instant::now();
     let mut unsynced: u64 = 0;
+    let mut needs_dir_sync = false;
+    let mut batch: Vec<Req> = Vec::with_capacity(256);
+    let mut write_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+    let mut pending_acks: Vec<mpsc::Sender<()>> = Vec::new();
     loop {
-        let mode_now = AppendFsync::from_u8(mode.load(Relaxed));
-        let first = match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(req) => req,
-            Err(RecvTimeoutError::Timeout) => {
+        {
+            let mut state = queue.lock();
+            if state.reqs.is_empty() && !state.closed {
+                let mode_now = AppendFsync::from_u8(mode.load(Relaxed));
+                let wait_dur = if mode_now == AppendFsync::EverySec && unsynced > 0 {
+                    Duration::from_secs(1)
+                        .saturating_sub(last_sync.elapsed())
+                        .clamp(Duration::from_millis(1), Duration::from_millis(200))
+                } else {
+                    Duration::from_millis(200)
+                };
+                state.waiting = true;
+                wake.wait_for(&mut state, wait_dur);
+                state.waiting = false;
+            }
+            if state.reqs.is_empty() {
+                let closed = state.closed;
+                drop(state);
+                let mode_now = AppendFsync::from_u8(mode.load(Relaxed));
                 if mode_now == AppendFsync::EverySec
                     && unsynced > 0
                     && last_sync.elapsed() >= Duration::from_secs(1)
@@ -320,46 +437,79 @@ fn writer(
                     pending.store(0, Relaxed);
                     last_sync = Instant::now();
                 }
+                if closed {
+                    let _ = file.sync_all();
+                    break;
+                }
                 continue;
             }
-            Err(RecvTimeoutError::Disconnected) => break,
-        };
-        let mut batch = vec![first];
-        while batch.len() < 128 {
-            match rx.try_recv() {
-                Ok(req) => batch.push(req),
-                Err(_) => break,
-            }
+            std::mem::swap(&mut batch, &mut state.reqs);
         }
-        let mut compact = None;
+
         let mut shutdown = false;
         let sync_each = AppendFsync::from_u8(mode.load(Relaxed)) == AppendFsync::Always;
-        for req in batch {
+        for req in batch.drain(..) {
             match req {
                 Req::Frame { bytes, ack } => {
-                    if file.write_all(&bytes).is_ok() {
-                        unsynced += bytes.len() as u64;
-                        size.fetch_add(bytes.len() as u64, Relaxed);
-                        pending.store(unsynced, Relaxed);
-                    }
-                    if sync_each {
-                        let _ = file.sync_all();
-                        unsynced = 0;
-                        pending.store(0, Relaxed);
-                        last_sync = Instant::now();
-                    }
+                    write_buf.extend_from_slice(&bytes);
                     if let Some(ack) = ack {
-                        let _ = ack.send(());
+                        pending_acks.push(ack);
+                    }
+                    if write_buf.len() >= 1024 * 1024 {
+                        flush_writes(
+                            &mut file,
+                            &path,
+                            &mut write_buf,
+                            &mut pending_acks,
+                            sync_each,
+                            &mut unsynced,
+                            &pending,
+                            &size,
+                            &mut last_sync,
+                            &mut needs_dir_sync,
+                        );
                     }
                 }
-                Req::Compact { min_epoch, ack } => compact = Some((min_epoch, ack)),
+                Req::Rotate { ack } => {
+                    flush_writes(
+                        &mut file,
+                        &path,
+                        &mut write_buf,
+                        &mut pending_acks,
+                        sync_each,
+                        &mut unsynced,
+                        &pending,
+                        &size,
+                        &mut last_sync,
+                        &mut needs_dir_sync,
+                    );
+                    let result = rotate_active_file(
+                        &mut file,
+                        &path,
+                        &mut unsynced,
+                        &pending,
+                        &size,
+                        &mut last_sync,
+                        &next_pre_seq,
+                        &mut needs_dir_sync,
+                    );
+                    let _ = ack.send(result);
+                }
                 Req::Shutdown => shutdown = true,
             }
         }
-        if let Some((min_epoch, ack)) = compact {
-            let result = compact_file(&mut file, &path, min_epoch, &size);
-            let _ = ack.send(result);
-        }
+        flush_writes(
+            &mut file,
+            &path,
+            &mut write_buf,
+            &mut pending_acks,
+            sync_each,
+            &mut unsynced,
+            &pending,
+            &size,
+            &mut last_sync,
+            &mut needs_dir_sync,
+        );
         let mode_now = AppendFsync::from_u8(mode.load(Relaxed));
         if mode_now == AppendFsync::EverySec
             && unsynced > 0
@@ -377,42 +527,159 @@ fn writer(
     }
 }
 
-fn compact_file(
+#[allow(clippy::too_many_arguments)]
+fn flush_writes(
     file: &mut File,
     path: &Path,
-    min_epoch: u64,
+    write_buf: &mut Vec<u8>,
+    pending_acks: &mut Vec<mpsc::Sender<()>>,
+    sync_each: bool,
+    unsynced: &mut u64,
+    pending: &AtomicU64,
     size: &AtomicU64,
-) -> Result<(), String> {
-    let _ = file.sync_all();
-    let mut input = File::open(path).map_err(|e| e.to_string())?;
-    let mut kept = Vec::new();
-    match read_frames(&mut input, |epoch, raw| {
-        if epoch >= min_epoch {
-            kept.extend_from_slice(raw);
+    last_sync: &mut Instant,
+    needs_dir_sync: &mut bool,
+) {
+    if !write_buf.is_empty() {
+        let len = write_buf.len() as u64;
+        if file.write_all(write_buf).is_ok() {
+            *unsynced += len;
+            size.fetch_add(len, Relaxed);
+            pending.store(*unsynced, Relaxed);
         }
-        Ok(())
-    }) {
-        Ok(()) | Err(ReadStop::TornTail) => {}
-        Err(ReadStop::Corrupt(msg)) => return Err(msg),
+        write_buf.clear();
     }
-    let tmp = path.with_extension(format!("wal.tmp.{}", std::process::id()));
-    {
-        let mut out = File::create(&tmp).map_err(|e| e.to_string())?;
-        out.write_all(&kept).map_err(|e| e.to_string())?;
-        out.sync_all().map_err(|e| e.to_string())?;
+    if !pending_acks.is_empty() || (sync_each && *unsynced > 0) {
+        let _ = file.sync_all();
+        if *needs_dir_sync {
+            if let Some(dir) = path.parent()
+                && let Ok(dir_file) = File::open(dir)
+            {
+                let _ = dir_file.sync_all();
+            }
+            *needs_dir_sync = false;
+        }
+        *unsynced = 0;
+        pending.store(0, Relaxed);
+        *last_sync = Instant::now();
     }
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        File::open(dir)
-            .and_then(|dir_file| dir_file.sync_all())
-            .map_err(|e| e.to_string())?;
+    for ack in pending_acks.drain(..) {
+        let _ = ack.send(());
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rotate_active_file(
+    file: &mut File,
+    path: &Path,
+    unsynced: &mut u64,
+    pending: &AtomicU64,
+    size: &AtomicU64,
+    last_sync: &mut Instant,
+    next_pre_seq: &AtomicU64,
+    needs_dir_sync: &mut bool,
+) -> Result<Option<(PathBuf, u64)>, String> {
+    let cur_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if cur_len == 0 {
+        *unsynced = 0;
+        pending.store(0, Relaxed);
+        size.store(0, Relaxed);
+        return Ok(None);
+    }
+    let seq = next_pre_seq.fetch_add(1, Relaxed);
+    let pre = pre_wal_path(path, seq);
+    std::fs::rename(path, &pre).map_err(|e| e.to_string())?;
     *file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .map_err(|e| e.to_string())?;
-    size.store(kept.len() as u64, Relaxed);
+    *needs_dir_sync = true;
+    *unsynced = 0;
+    pending.store(0, Relaxed);
+    size.store(0, Relaxed);
+    *last_sync = Instant::now();
+    Ok(Some((pre, seq)))
+}
+
+fn pre_wal_path(wal_path: &Path, seq: u64) -> PathBuf {
+    let name = wal_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("appendonly.wal");
+    wal_path.with_file_name(format!("{name}.pre.{seq:016}"))
+}
+
+fn find_pre_wal_files(wal_path: &Path) -> Vec<(PathBuf, u64)> {
+    let Some(dir) = wal_path.parent() else {
+        return Vec::new();
+    };
+    let name = wal_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("appendonly.wal");
+    let prefix = format!("{name}.pre.");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(fname) = fname.to_str() else {
+            continue;
+        };
+        if let Some(rest) = fname.strip_prefix(&prefix)
+            && let Ok(seq) = rest.parse::<u64>()
+        {
+            found.push((entry.path(), seq));
+        }
+    }
+    found.sort_unstable_by_key(|(_, seq)| *seq);
+    found
+}
+
+fn compact_pre_file(pre_path: &Path, min_epoch: u64) -> Result<(), String> {
+    let mut input = File::open(pre_path).map_err(|e| e.to_string())?;
+    let tmp = pre_path.with_extension(format!("tmp.{}", std::process::id()));
+    let mut out: Option<BufWriter<File>> = None;
+    let mut kept_any = false;
+    match read_frames(&mut input, |epoch, raw| {
+        if epoch >= min_epoch {
+            let writer = match &mut out {
+                Some(w) => w,
+                None => {
+                    let f = File::create(&tmp).map_err(|e| e.to_string())?;
+                    out.insert(BufWriter::with_capacity(256 * 1024, f))
+                }
+            };
+            writer.write_all(raw).map_err(|e| e.to_string())?;
+            kept_any = true;
+        }
+        Ok(())
+    }) {
+        Ok(()) | Err(ReadStop::TornTail) => {}
+        Err(ReadStop::Corrupt(msg)) => {
+            if out.is_some() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            return Err(msg);
+        }
+    }
+    if kept_any {
+        let mut writer = out.expect("writer created when kept_any is true");
+        writer.flush().map_err(|e| e.to_string())?;
+        let file = writer.into_inner().map_err(|e| e.error().to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&tmp, pre_path).map_err(|e| e.to_string())?;
+    } else {
+        std::fs::remove_file(pre_path).map_err(|e| e.to_string())?;
+    }
+    if let Some(dir) = pre_path.parent() {
+        File::open(dir)
+            .and_then(|dir_file| dir_file.sync_all())
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -421,56 +688,72 @@ enum ReadStop {
     Corrupt(String),
 }
 
-/// Reads every complete frame. `on_frame` receives the epoch and the full on-disk frame.
+/// Reads every complete frame in streaming chunks. `on_frame` receives the epoch and the full on-disk frame.
 fn read_frames(
     file: &mut File,
     mut on_frame: impl FnMut(u64, &[u8]) -> Result<(), String>,
 ) -> Result<(), ReadStop> {
-    let mut file_buf = Vec::new();
-    file.read_to_end(&mut file_buf)
-        .map_err(|e| ReadStop::Corrupt(e.to_string()))?;
-    let mut pos = 0;
-    while pos < file_buf.len() {
-        if file_buf.len() - pos < 4 {
-            warn!(remaining = file_buf.len() - pos, "wal torn tail discarded");
-            return Err(ReadStop::TornTail);
+    let mut buf = Vec::with_capacity(256 * 1024);
+    let mut chunk = vec![0u8; 256 * 1024];
+    let mut eof = false;
+    loop {
+        if !eof {
+            match file.read(&mut chunk) {
+                Ok(0) => eof = true,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) => return Err(ReadStop::Corrupt(e.to_string())),
+            }
         }
-        let len = u32::from_le_bytes(file_buf[pos..pos + 4].try_into().unwrap()) as usize;
-        // 8 bytes of epoch, 1 of op, 4 of checksum. A smaller length is corrupt, not a torn tail.
-        if len < 13 {
-            return Err(ReadStop::Corrupt("wal frame length is too small".into()));
+        let mut pos = 0;
+        while buf.len() - pos >= 4 {
+            let len = u32::from_le_bytes(buf[pos..pos + 4].try_into().unwrap()) as usize;
+            // 8 bytes of epoch, 1 of op, 4 of checksum. A smaller length is corrupt, not a torn tail.
+            if len < 13 {
+                return Err(ReadStop::Corrupt("wal frame length is too small".into()));
+            }
+            let total = 4 + len;
+            if buf.len() - pos < total {
+                break;
+            }
+            let frame = &buf[pos..pos + total];
+            let body = &frame[4..total - 4];
+            let crc = u32::from_le_bytes(frame[total - 4..total].try_into().unwrap());
+            if crc32c(body) != crc {
+                return Err(ReadStop::Corrupt(
+                    "wal checksum mismatch; refusing to replay a corrupt log".into(),
+                ));
+            }
+            if body.len() < 9 {
+                return Err(ReadStop::Corrupt("wal frame is too short".into()));
+            }
+            let epoch = u64::from_le_bytes(body[..8].try_into().unwrap());
+            on_frame(epoch, frame).map_err(ReadStop::Corrupt)?;
+            pos += total;
         }
-        let total = 4 + len;
-        if file_buf.len() - pos < total {
-            warn!(
-                need = total,
-                have = file_buf.len() - pos,
-                "wal torn tail discarded"
-            );
-            return Err(ReadStop::TornTail);
+        if pos > 0 {
+            buf.drain(..pos);
         }
-        let frame = &file_buf[pos..pos + total];
-        let body = &frame[4..total - 4];
-        let crc = u32::from_le_bytes(frame[total - 4..total].try_into().unwrap());
-        if crc32c(body) != crc {
-            return Err(ReadStop::Corrupt(
-                "wal checksum mismatch; refusing to replay a corrupt log".into(),
-            ));
+        if eof {
+            if !buf.is_empty() {
+                warn!(remaining = buf.len(), "wal torn tail discarded");
+                return Err(ReadStop::TornTail);
+            }
+            return Ok(());
         }
-        if body.len() < 9 {
-            return Err(ReadStop::Corrupt("wal frame is too short".into()));
-        }
-        let epoch = u64::from_le_bytes(body[..8].try_into().unwrap());
-        on_frame(epoch, frame).map_err(ReadStop::Corrupt)?;
-        pos += total;
+    }
+}
+
+pub fn replay(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
+    for (pre_path, _seq) in find_pre_wal_files(path) {
+        replay_one(&pre_path, db, min_epoch)?;
+    }
+    if path.exists() {
+        replay_one(path, db, min_epoch)?;
     }
     Ok(())
 }
 
-pub fn replay(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
+fn replay_one(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let read = read_frames(&mut file, |epoch, raw| {
         if epoch < min_epoch {
@@ -1590,4 +1873,118 @@ fn take_bytes(buf: &mut &[u8]) -> Result<Vec<u8>, String> {
     let bytes = buf[..n].to_vec();
     *buf = &buf[n..];
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Policy;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_wal_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "crabcache-wal-unit-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn read_str(db: &Db, key: &[u8]) -> Option<Vec<u8>> {
+        let (mut g, h) = db.lock_key(key);
+        let i = g.lookup(h, key, 0)?;
+        Some(g.entry(i).stored().to_vec())
+    }
+
+    #[test]
+    fn rotated_pre_segments_replay_in_order_and_purge_cleanly() {
+        let dir = temp_wal_dir("rotate-replay");
+        let wal_path = dir.join("appendonly.wal");
+        let wal = Wal::open(wal_path.clone(), AppendFsync::Always).unwrap();
+
+        wal.log_frame(encode_frame(
+            0,
+            &WalOp::Set {
+                key: b"k:pre".to_vec(),
+                value: b"v0".to_vec(),
+                expire_at: 0,
+            },
+        ));
+        let rotated = wal.rotate_for_snapshot().unwrap();
+        let (pre_path, seq) = rotated.expect("non-empty WAL should rotate");
+        assert!(pre_path.exists());
+        assert_eq!(wal.current_size(), 0);
+
+        wal.log_frame(encode_frame(
+            1,
+            &WalOp::Set {
+                key: b"k:post".to_vec(),
+                value: b"v1".to_vec(),
+                expire_at: 0,
+            },
+        ));
+        drop(wal);
+
+        let db_all = Db::new(4, 0, Policy::NoEviction, 5);
+        replay(&wal_path, &db_all, 0).unwrap();
+        assert_eq!(read_str(&db_all, b"k:pre").as_deref(), Some(&b"v0"[..]));
+        assert_eq!(read_str(&db_all, b"k:post").as_deref(), Some(&b"v1"[..]));
+
+        let db_cut = Db::new(4, 0, Policy::NoEviction, 5);
+        replay(&wal_path, &db_cut, 1).unwrap();
+        assert_eq!(read_str(&db_cut, b"k:pre"), None);
+        assert_eq!(read_str(&db_cut, b"k:post").as_deref(), Some(&b"v1"[..]));
+
+        let wal = Wal::open(wal_path, AppendFsync::Always).unwrap();
+        wal.purge_pre_segments(seq);
+        assert!(!pre_path.exists());
+        drop(wal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compact_filters_epochs_off_writer_and_keeps_subsequent_frames() {
+        let dir = temp_wal_dir("compact-filter");
+        let wal_path = dir.join("appendonly.wal");
+        let wal = Wal::open(wal_path.clone(), AppendFsync::Always).unwrap();
+
+        wal.log_frame(encode_frame(
+            1,
+            &WalOp::Set {
+                key: b"k:old".to_vec(),
+                value: b"stale".to_vec(),
+                expire_at: 0,
+            },
+        ));
+        wal.log_frame(encode_frame(
+            2,
+            &WalOp::Set {
+                key: b"k:keep".to_vec(),
+                value: b"kept".to_vec(),
+                expire_at: 0,
+            },
+        ));
+        wal.compact(2).unwrap();
+        wal.log_frame(encode_frame(
+            3,
+            &WalOp::Set {
+                key: b"k:new".to_vec(),
+                value: b"fresh".to_vec(),
+                expire_at: 0,
+            },
+        ));
+        drop(wal);
+
+        let db = Db::new(4, 0, Policy::NoEviction, 5);
+        replay(&wal_path, &db, 0).unwrap();
+        assert_eq!(read_str(&db, b"k:old"), None);
+        assert_eq!(read_str(&db, b"k:keep").as_deref(), Some(&b"kept"[..]));
+        assert_eq!(read_str(&db, b"k:new").as_deref(), Some(&b"fresh"[..]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

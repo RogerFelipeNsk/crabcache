@@ -43,7 +43,7 @@ pub struct Persist {
     want_shutdown: AtomicBool,
     shutdown_save: AtomicBool,
     pub wake: Notify,
-    wal: Mutex<Option<wal::Wal>>,
+    wal: RwLock<Option<Arc<wal::Wal>>>,
     snap_gate: Mutex<()>,
     repl: OnceLock<Arc<Replication>>,
 }
@@ -70,7 +70,7 @@ impl Persist {
             want_shutdown: AtomicBool::new(false),
             shutdown_save: AtomicBool::new(false),
             wake: Notify::new(),
-            wal: Mutex::new(None),
+            wal: RwLock::new(None),
             snap_gate: Mutex::new(()),
             repl: OnceLock::new(),
         };
@@ -123,7 +123,7 @@ impl Persist {
         if repl_on && let Some(repl) = self.repl.get() {
             repl.publish_frame(&frame);
         }
-        if aof && let Some(wal) = self.wal.lock().as_ref() {
+        if aof && let Some(wal) = self.wal_handle() {
             wal.log_frame(frame);
         }
     }
@@ -164,10 +164,7 @@ impl Persist {
         {
             return Err("ERR Background save already in progress".into());
         }
-        let result = self.write_snapshot(db);
-        if result.is_ok() && self.should_compact_on_save() {
-            self.compact_wal();
-        }
+        let result = self.save_with_compaction(db, self.should_compact_on_save());
         self.busy.store(false, Relaxed);
         result
     }
@@ -234,11 +231,38 @@ impl Persist {
 
     /// Runs a save that was already marked busy by [`Self::request_bgsave`].
     pub fn run_requested_save(&self, db: &Db, rewrite: bool) {
-        let saved = self.write_snapshot(db);
-        if saved.is_ok() && (rewrite || self.should_compact_on_save()) {
-            self.compact_wal();
-        }
+        let compact =
+            self.appendonly.load(Relaxed) && (rewrite || self.aof_compact_on_save.load(Relaxed));
+        let _ = self.save_with_compaction(db, compact);
         self.busy.store(false, Relaxed);
+    }
+
+    fn save_with_compaction(&self, db: &Db, compact: bool) -> Result<(), String> {
+        let _snap_gate = self.snap_gate.lock();
+        let wal = if compact { self.wal_handle() } else { None };
+        let rotated = match &wal {
+            Some(w) => match w.rotate_for_snapshot() {
+                Ok(rot) => rot,
+                Err(err) => {
+                    tracing::warn!(%err, "wal pre-snapshot rotate failed");
+                    None
+                }
+            },
+            None => None,
+        };
+        let result = self.write_snapshot_locked(db);
+        if result.is_ok() {
+            if let Some(w) = &wal {
+                let max_seq = rotated
+                    .as_ref()
+                    .map(|(_, seq)| *seq)
+                    .unwrap_or_else(|| w.current_pre_seq());
+                w.purge_pre_segments(max_seq);
+            } else if self.should_compact_on_save() {
+                self.compact_wal();
+            }
+        }
+        result
     }
 
     fn should_compact_on_save(&self) -> bool {
@@ -247,7 +271,7 @@ impl Persist {
 
     fn compact_wal(&self) {
         let epoch = self.epoch.load(Acquire);
-        if let Some(wal) = self.wal.lock().as_ref()
+        if let Some(wal) = self.wal_handle()
             && let Err(err) = wal.compact(epoch)
         {
             tracing::warn!(%err, "wal compact failed");
@@ -306,19 +330,11 @@ impl Persist {
     }
 
     pub fn aof_size(&self) -> u64 {
-        self.wal
-            .lock()
-            .as_ref()
-            .map(|w| w.current_size())
-            .unwrap_or(0)
+        self.wal_handle().map(|w| w.current_size()).unwrap_or(0)
     }
 
     pub fn wal_pending(&self) -> u64 {
-        self.wal
-            .lock()
-            .as_ref()
-            .map(|w| w.pending_bytes())
-            .unwrap_or(0)
+        self.wal_handle().map(|w| w.pending_bytes()).unwrap_or(0)
     }
 
     pub fn dir(&self) -> String {
@@ -369,7 +385,7 @@ impl Persist {
 
     pub fn set_fsync(&self, mode: AppendFsync) {
         self.fsync.store(mode as u8, Relaxed);
-        if let Some(wal) = self.wal.lock().as_ref() {
+        if let Some(wal) = self.wal_handle() {
             wal.set_mode(mode);
         }
     }
@@ -395,8 +411,7 @@ impl Persist {
         self.request_bgsave().is_ok()
     }
 
-    fn write_snapshot(&self, db: &Db) -> Result<(), String> {
-        let _snap_gate = self.snap_gate.lock();
+    fn write_snapshot_locked(&self, db: &Db) -> Result<(), String> {
         let started = std::time::Instant::now();
         let epoch = self.epoch.fetch_add(1, AcqRel) + 1;
         let path = self.snapshot_path();
@@ -427,8 +442,15 @@ impl Persist {
         }
     }
 
+    fn wal_handle(&self) -> Option<Arc<wal::Wal>> {
+        self.wal.read().as_ref().map(Arc::clone)
+    }
+
     fn open_wal(&self) {
-        let mut slot = self.wal.lock();
+        if self.wal.read().is_some() {
+            return;
+        }
+        let mut slot = self.wal.write();
         if slot.is_some() {
             return;
         }
@@ -436,7 +458,7 @@ impl Persist {
             self.wal_path(),
             AppendFsync::from_u8(self.fsync.load(Relaxed)),
         ) {
-            Ok(wal) => *slot = Some(wal),
+            Ok(wal) => *slot = Some(Arc::new(wal)),
             Err(err) => tracing::error!(%err, "failed to open wal"),
         }
     }

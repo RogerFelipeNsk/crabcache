@@ -87,8 +87,8 @@ pub struct ObjAccess {
     pub create: bool,
 }
 
-struct SnapTrack {
-    visited: HashSet<u64>,
+pub struct SnapTrack {
+    visited: HashSet<u64, RandomState>,
     cursor: usize,
     obj_cursor: usize,
     spilled_keys: Vec<Box<[u8]>>,
@@ -362,8 +362,9 @@ impl Shard {
         } else {
             self.spilled.keys().cloned().collect()
         };
+        let cap = self.entries.len() + self.objects.len() + spilled_keys.len();
         self.snap = Some(SnapTrack {
-            visited: HashSet::new(),
+            visited: HashSet::with_capacity_and_hasher(cap, self.hasher.clone()),
             cursor: 0,
             obj_cursor: 0,
             spilled_keys,
@@ -372,8 +373,8 @@ impl Shard {
         });
     }
 
-    pub fn disarm_snapshot(&mut self) {
-        self.snap = None;
+    pub fn disarm_snapshot(&mut self) -> Option<SnapTrack> {
+        self.snap.take()
     }
 
     /// Publishes up to `limit` not-yet-exported live entries. Returns how many were sent.
