@@ -17,6 +17,7 @@ Trabalho em `main` **depois** da tag `v0.13.0` (`b5e19d4`). Ainda não há tag n
 
 ### Corrigido
 - **Cauda de `BGSAVE` + compactação de WAL** (`src/persistence/`): `rotate_for_snapshot` + compactação em streaming fora da thread `crabcache-wal`. **Atenua, não elimina** o stall. Relatório [2026-12-04-t21-bgsave-fix](docs/validation/2026-12-04-t21-bgsave-fix/REPORT.md): P99 da sonda `17,3 → 2,47 ms`, máximo `1069 → 20 ms` (Redis máx `6,85 ms`); recovery **pior** `1153 → 1399 ms`.
+- **`IMPORTING` + `ASKING` com `cluster_state=fail`:** `route_slot` servia `CLUSTERDOWN` antes de honrar `ASKING` (Redis `getNodeByQuery` serve o slot localmente). Isso fazia `MIGRATE` → `RESTORE` no destino falhar no CI Ubuntu (`online_slot_migration_with_ask_asking_and_migrate`). O teste agora espera gossip nos 3 nós.
 
 ### Documentação
 - README: tabela AWS com `[mín–máx]` e células em que o Redis vence; linhas T10 / T21 pós-fix / Onda 2; baseline `b701f07` mantida como pré-fix WAL.

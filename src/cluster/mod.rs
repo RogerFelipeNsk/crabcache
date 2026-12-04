@@ -130,6 +130,7 @@ pub struct GossipEntry {
 }
 
 /// Decision returned by cluster routing for key-bearing commands.
+#[derive(Debug, PartialEq, Eq)]
 pub enum RouteDecision {
     Local,
     Moved {
@@ -280,6 +281,19 @@ impl ClusterInner {
             repl_offset: n.repl_offset,
             slot_ranges: bitmap_to_ranges(&n.slots),
         }
+    }
+
+    /// Address to MOVED/ASK toward for an IMPORTING slot: the current owner if
+    /// known, otherwise the configured import source.
+    fn importing_owner_addr(&self, slot: u16, owner_idx: u16) -> Option<(String, u16)> {
+        if owner_idx != NO_OWNER && owner_idx != 0 {
+            let n = &self.nodes[owner_idx as usize];
+            return Some((n.ip.clone(), n.port));
+        }
+        let src_id = self.importing.get(&slot)?;
+        let &idx = self.id_to_idx.get(src_id)?;
+        let n = &self.nodes[idx as usize];
+        Some((n.ip.clone(), n.port))
     }
 
     fn primary_count(&self) -> usize {
@@ -434,6 +448,10 @@ impl ClusterState {
     }
 
     /// Evaluates routing for a single slot under `cluster_enabled == true`.
+    ///
+    /// Mirrors Redis `getNodeByQuery`: an `IMPORTING` slot is served locally when
+    /// the client sent `ASKING`, even if `cluster_state` is fail or the slot has
+    /// no owner yet. Other commands still see `CLUSTERDOWN` until coverage is ok.
     #[inline]
     pub fn route_slot(
         &self,
@@ -444,6 +462,21 @@ impl ClusterState {
     ) -> RouteDecision {
         let inner = self.inner.read();
         let owner_idx = inner.slot_owners[slot as usize];
+        if inner.importing.contains_key(&slot) {
+            if asking {
+                return RouteDecision::Local;
+            }
+            if inner.cluster_ok
+                && let Some((ip, port)) = inner.importing_owner_addr(slot, owner_idx)
+            {
+                return RouteDecision::CheckImporting {
+                    slot,
+                    owner_ip: ip,
+                    owner_port: port,
+                };
+            }
+            return RouteDecision::ClusterDown;
+        }
         if !inner.cluster_ok || owner_idx == NO_OWNER {
             return RouteDecision::ClusterDown;
         }
@@ -461,16 +494,6 @@ impl ClusterState {
             return RouteDecision::Local;
         }
         let owner = &inner.nodes[owner_idx as usize];
-        if inner.importing.contains_key(&slot) {
-            if asking {
-                return RouteDecision::Local;
-            }
-            return RouteDecision::CheckImporting {
-                slot,
-                owner_ip: owner.ip.clone(),
-                owner_port: owner.port,
-            };
-        }
         if replica_read_only_client
             && !is_write
             && inner.nodes[0].role == NodeRole::Replica
@@ -483,6 +506,27 @@ impl ClusterState {
             ip: owner.ip.clone(),
             port: owner.port,
         }
+    }
+
+    #[cfg(test)]
+    fn insert_peer(&self, id: &str, ip: &str, port: u16) {
+        let mut inner = self.inner.write();
+        inner.add_or_get_node(
+            &GossipEntry {
+                id: id.to_string(),
+                ip: ip.to_string(),
+                port,
+                bus_port: port.saturating_add(10_000),
+                role: NodeRole::Primary,
+                master_id: None,
+                config_epoch: 0,
+                pfail: false,
+                fail: false,
+                repl_offset: 0,
+                slot_ranges: Vec::new(),
+            },
+            now_unix_ms(),
+        );
     }
 
     pub fn add_slots(&self, slots: &[u16]) -> Result<(), String> {
@@ -1441,4 +1485,55 @@ pub struct CronActions {
 /// Resolves the destination cluster bus port for `CLUSTER MEET <ip> <port> [bus-port]`.
 pub fn default_bus_port(port: u16) -> Option<u16> {
     port.checked_add(10_000)
+}
+
+#[cfg(test)]
+mod route_slot_tests {
+    use super::*;
+    use crate::config::Config;
+    use clap::Parser;
+
+    fn enabled() -> ClusterState {
+        ClusterState::from_config(&Config::parse_from([
+            "crabcache",
+            "--cluster-enabled",
+            "true",
+            "--port",
+            "0",
+        ]))
+    }
+
+    #[test]
+    fn importing_asking_is_local_when_cluster_down() {
+        let cs = enabled();
+        cs.insert_peer("src", "127.0.0.1", 7001);
+        cs.set_slot_importing(42, "src").unwrap();
+        assert_eq!(cs.route_slot(42, true, false, true), RouteDecision::Local);
+        assert_eq!(
+            cs.route_slot(42, true, false, false),
+            RouteDecision::ClusterDown
+        );
+        assert_eq!(
+            cs.route_slot(99, true, false, false),
+            RouteDecision::ClusterDown
+        );
+    }
+
+    #[test]
+    fn importing_without_asking_redirects_when_cluster_ok() {
+        let cs = enabled();
+        cs.insert_peer("src", "10.0.0.2", 7002);
+        cs.add_slot_ranges(&[(0, (SLOTS as u16) - 1)]).unwrap();
+        cs.set_slot_node(42, "src").unwrap();
+        cs.set_slot_importing(42, "src").unwrap();
+        assert_eq!(cs.route_slot(42, true, false, true), RouteDecision::Local);
+        assert_eq!(
+            cs.route_slot(42, true, false, false),
+            RouteDecision::CheckImporting {
+                slot: 42,
+                owner_ip: "10.0.0.2".into(),
+                owner_port: 7002,
+            }
+        );
+    }
 }

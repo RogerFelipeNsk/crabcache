@@ -418,10 +418,16 @@ fn online_slot_migration_with_ask_asking_and_migrate() {
         .query(&mut c3)
         .unwrap();
 
-    wait_until(Duration::from_secs(5), || {
-        let info = cluster_info(&mut c1);
-        field_str(&info, "cluster_state") == "ok" && field_u64(&info, "cluster_known_nodes") == 3
-    });
+    // Wait for gossip on every node. MIGRATE's target RESTORE is slot-routed; if
+    // n2 still has cluster_state=fail, ASKING+RESTORE used to return CLUSTERDOWN.
+    for con in [&mut c1, &mut c2, &mut c3] {
+        wait_until(Duration::from_secs(8), || {
+            let info = cluster_info(con);
+            field_str(&info, "cluster_state") == "ok"
+                && field_u64(&info, "cluster_known_nodes") == 3
+                && field_u64(&info, "cluster_slots_assigned") == 16384
+        });
+    }
 
     // Populate keys in `slot` on n1: String with TTL, plain String, Hash, ZSet, List, Set, Stream.
     let _: String = redis::cmd("SETEX")
