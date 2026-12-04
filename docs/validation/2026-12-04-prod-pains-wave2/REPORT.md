@@ -1,14 +1,15 @@
 # CrabCache v0.13.0 vs Redis 8.10.2 — Bateria Local de Dores Reais de Produção (Onda 2)
 
 - **Data:** `2026-12-04`
-- **Branch / Commit:** `test/prod-pains-wave2` (`559cd27b667241dbad6a48bc8e0fce3eec793d0c`)
+- **Branch / Commit gravado pelo harness:** `test/prod-pains-wave2` (`559cd27b667241dbad6a48bc8e0fce3eec793d0c`)
+- **Proveniência do binário:** worktree `crabcache-pains-wave2` sobre `559cd27`. SHA-256 `d6e0da33de83f886b0c5865b3ba7639801876626ff672e99e4871fc8a68a47a9` (`5 630 840` B). Este SHA **não** é o binário do T21-fix (`bbcb4813…`, `5 632 776` B). **Não** tratar `559cd27` como identidade única dos dois relatórios de `2026-12-04`.
 - **OS / Arch:** `macOS-27.2.1-arm64-arm-64bit` (`arm64`, `10` CPUs)
 - **CPU:** `Apple M1 Pro`
 - **CrabCache:** `crabcache 0.13.0` (`target/release/crabcache`, SHA-256 `d6e0da33de83f886b0c5865b3ba7639801876626ff672e99e4871fc8a68a47a9`)
 - **Redis:** `Redis server v=8.10.2 sha=00000000:1 malloc=libc bits=64 build=764b3e45065a66fb`
 - **Harness:** `scripts/bench-prod-pains-wave2.py` (100% stdlib Python + binários locais)
 
-> Nota de transparência: bateria executada localmente em loopback (`127.0.0.1`) no mesmo host (`malloc=libc` no Redis Homebrew macOS). Todos os resultados — incluindo derrotas, spikes de latência e comportamentos de buffer do CrabCache e do Redis — estão reportados com transparência.
+> Nota de transparência: bateria executada localmente em loopback (`127.0.0.1`) no mesmo host (`malloc=libc` no Redis Homebrew macOS). Todos os resultados — incluindo derrotas, spikes de latência e comportamentos de buffer do CrabCache e do Redis — estão reportados com transparência. T01 usa **500k** chaves, não os 5M do cenário original.
 
 ## T01 — Vizinho Barulhento (`KEYS *` em `500.000` chaves e `LRANGE biglist 0 -1` em `200.000` itens vs `GET` paralelo)
 

@@ -1,14 +1,15 @@
 # CrabCache v0.13.0 vs Redis 8.10.2 — Bateria Local de Dores Reais de Produção
 
 - **Data:** `2026-12-04`
-- **Branch / Commit:** `perf/bgsave-tail-latency-fix` (`559cd27b667241dbad6a48bc8e0fce3eec793d0c`)
+- **Branch / Commit gravado pelo harness:** `perf/bgsave-tail-latency-fix` (`559cd27b667241dbad6a48bc8e0fce3eec793d0c`)
+- **Proveniência do binário:** worktree `crabcache-bgsave-fix` com o rewrite do WAL **ainda não commitado** nesse hash. SHA-256 `bbcb481392f87f7ec690cde46c5cdf047ce7c428cb5d0937ba4cee6622b28209` (`5 632 776` B). O código correspondente entrou em `c3bcd74`. **Não** tratar `559cd27` como tree limpo deste binário.
 - **OS / Arch:** `macOS-27.2.1-arm64-arm-64bit` (`arm64`, `10` CPUs)
 - **CPU:** `Apple M1 Pro`
 - **CrabCache:** `crabcache 0.13.0` (`target/release/crabcache`, SHA-256 `bbcb481392f87f7ec690cde46c5cdf047ce7c428cb5d0937ba4cee6622b28209`)
 - **Redis:** `Redis server v=8.10.2 sha=00000000:1 malloc=libc bits=64 build=764b3e45065a66fb`
 - **Harness:** `scripts/bench-prod-pains.py` (Python stdlib + binários locais)
 
-> Nota de transparência: bateria executada localmente em loopback (`127.0.0.1`) no mesmo host (`malloc=libc` no Redis Homebrew macOS). Todos os resultados — incluindo vitórias do Redis e limitações arquiteturais do CrabCache — estão reportados abaixo.
+> Nota de transparência: bateria executada localmente em loopback (`127.0.0.1`) no mesmo host (`malloc=libc` no Redis Homebrew macOS). Todos os resultados — incluindo vitórias do Redis, regressões vs o run de `2026-12-03` e o facto de o stall de cauda ter sido **atenuado, não eliminado** — estão reportados abaixo.
 
 ## T21 — Persistência Ligada no Path Quente (`80/20 GET/SET` + WAL `everysec` + `BGSAVE`, `150k` chaves × `512 B`)
 
@@ -26,7 +27,7 @@
 | WAL / AOF dir ao fim da carga (MiB) | 285.20 | 26.96 |
 | Restart / Recovery até `DBSIZE=150k` (ms) | 1399.5 [1386.2–1408.7] | 295.7 [259.8–331.4] |
 
-- **Veredito T21 (pós-fix):** **CrabCache supera o Redis 8.10.2 em throughput agregado (`773,559` vs `615,306 ops/s`), P99 geral (`1.11` vs `1.39 ms`) e P99 da sonda durante `BGSAVE` (`2.467` vs `3.579 ms`)**; Redis mantém vantagem no pico máximo isolado (`6.851` vs `20.023 ms`), duração do `BGSAVE` (`195.2` vs `317.7 ms`), tamanho em disco (`3.90` vs `77.71 MiB` no snapshot LZF) e recovery (`295.7` vs `1399.5 ms`), enquanto o pico de RSS ficou próximo (`215.4` vs `237.9 MiB`).
+- **Veredito T21 (pós-fix):** o stall de ~1 s **saiu**; o P99 da sonda durante `BGSAVE` caiu de `17.258` para **`2.467` ms** e o máximo de `1068.970` para **`20.023` ms**. Isso **atenua** a contenção do WAL, **não elimina** o efeito no vizinho (Redis máx **`6.851` ms**, duração **`195.2` vs `317.7` ms**). Neste run, CrabCache ganha throughput (`773,559` vs `615,306 ops/s`) e P99 geral (`1.11` vs `1.39 ms`). O P99 da sonda (`2.467` vs Redis `3.579 ms`) **não** deve ser lido como vitória estável contra Redis: no run de `2026-12-03` o Redis estava em **`2.500` ms**. Redis continua à frente em recovery (`295.7` vs `1399.5 ms`), snapshot (`3.90` vs `77.71 MiB`) e máx isolado. RSS ficou próximo (`237.9` vs `215.4 MiB`).
 
 ## Comparação Antes vs Depois (`2026-12-03-prod-pains` vs `perf/bgsave-tail-latency-fix`)
 
@@ -39,7 +40,9 @@
 | Sonda Máx **durante `BGSAVE`** (ms) | **1068.970** | **20.023** | **-98.1% (53.4x menor)** | 6.851 |
 | Duração `BGSAVE` (ms) | 1160.3 | **317.7** | **-72.6% (3.65x mais rápido)** | 195.2 |
 | Pico RSS (MiB) | 625.2 | **237.9** | **-61.9% (-387.3 MiB)** | 215.4 |
-| WAL logo após `BGSAVE` (MiB) | 19.89 | 24.75 | compatível | n/a |
+| WAL logo após `BGSAVE` (MiB) | 19.89 | 24.75 | +24.4% | n/a |
+| WAL / AOF dir ao fim da carga (MiB) | 225.84 | 285.20 | **+26.3%** | 26.96 |
+| Restart / Recovery até `DBSIZE=150k` (ms) | 1152.8 | 1399.5 | **+21.4% (pior)** | 295.7 |
 
 ### Causa Raiz e Correção Aplicada
 1. **Contenção no lock global do WAL (`src/persistence/mod.rs`):** `Persist::compact_wal()` mantinha `self.wal.lock()` durante toda a chamada síncrona `wal.compact(epoch)`, bloqueando `Persist::note()` no hot path de todos os `SET`s e congelando as threads de I/O (`crabcache-io-*`) que multiplexavam conexões. Substituído por `RwLock<Option<Arc<wal::Wal>>>` com `wal_handle()` clonando o `Arc` e liberando o lock imediatamente antes de `log_frame`, `rotate_for_snapshot` e `compact`.

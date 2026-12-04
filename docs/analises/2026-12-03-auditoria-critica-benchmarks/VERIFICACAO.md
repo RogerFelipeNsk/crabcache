@@ -48,7 +48,7 @@
 ## 2. Verificação das Lacunas de Produção (`T01`–`T23` em `b701f07`)
 
 **Veredito geral `T01`–`T23` (no snapshot `b701f07`): CONFIRMA (23/23 lacunas reais naquele commit).**
-Na árvore `b701f07`, nenhum desses 23 cenários de estresse extremo de produção (ex.: `KEYS *` em 5M chaves com vizinho medindo P99, `BGSAVE` em 8–16 GiB com THP, `UNLINK` em hash de 1M campos, rehash 2²⁴ chaves, `tc netem` 10% loss a 100k SET/s, `PUBLISH` fan-out de 2k clientes no cluster, benchmark TLS, payload não-JSON/incompressível, Dragonfly/KeyDB e Redis `--io-threads 4`) possuía evidência executada e versionada no repositório. *(Para o estado atualizado em `HEAD`, onde 6/23 `T*` foram medidos localmente e `T10` parcialmente medido em `300k` campos, veja a Secção 4 abaixo.)*
+Na árvore `b701f07`, nenhum desses 23 cenários de estresse extremo de produção (ex.: `KEYS *` em 5M chaves com vizinho medindo P99, `BGSAVE` em 8–16 GiB com THP, `UNLINK` em hash de 1M campos, rehash 2²⁴ chaves, `tc netem` 10% loss a 100k SET/s, `PUBLISH` fan-out de 2k clientes no cluster, benchmark TLS, payload não-JSON/incompressível, Dragonfly/KeyDB e Redis `--io-threads 4`) possuía evidência executada e versionada no repositório. *(Para o estado atualizado em `HEAD`, veja a Secção 4: ~11/23 `T*` tocados em loopback, 12 intocados.)*
 
 ---
 
@@ -68,15 +68,16 @@ A auditoria crítica é **tecnicamente sólida, justa e confirmada em 30/30 pont
 
 ---
 
-## 4. Delta Pós-Correções (`ced8b05` e commit seguinte)
+## 4. Delta Pós-Correções (`ced8b05` → `99f499b`)
 
-Após a verificação acima sobre `b701f07`, os seguintes itens mudaram em `HEAD` (conforme cruzado em [`REVISAO-HEAD-ced8b05.md`](./REVISAO-HEAD-ced8b05.md)):
+Após a verificação acima sobre `b701f07`, os seguintes itens mudaram em `HEAD` (cruzado em [`REVISAO-HEAD-ced8b05.md`](./REVISAO-HEAD-ced8b05.md), [`REVISAO-HEAD-89c2c87.md`](./REVISAO-HEAD-89c2c87.md) e [`REVISAO-HEAD-99f499b.md`](./REVISAO-HEAD-99f499b.md)):
 
 | Item | Estado em `b701f07` | Estado atual em `HEAD` |
 |---|---|---|
 | **P03 (`ARCHITECTURE.md`)** | Desatualizado (`String`/`Hash`/`ZSet`) | **Corrigido** (atualizado para `v0.13.0` e `UNLINK` parcial alinhado ao código) |
-| **P04 (`UNLINK`)** | Síncrono (`keys::del`) | **Parcialmente corrigido:** `UNLINK` usa worker `crab-lazyfree` para objetos compostos com `element_count() > 64`; `String`/spill/objetos `<= 64` e `FLUSHALL` seguem síncronos |
-| **P09–P11, P13, P16–P18, P23 (`README.md`)** | Recorte otimista na tabela AWS / `7 SIGKILL` | **Corrigido** (faixas `[mín–máx]`, derrotas MGET 250–1000w / E3 500w, notas E4/E6/E7/E8, `3+4` SIGKILL, stress 30s, link para `prod-pains`) |
-| **`T03`, `T09`, `T19`, `T20`, `T21`, `T23`** | Sem medição | **Medidos localmente** em `docs/validation/2026-12-03-prod-pains/REPORT.md` (macOS loopback, commit `b701f07`, reportando inclusive derrotas em `T09`, `T21` cauda `BGSAVE` e `T03` default `32` conns/thread) |
-| **`T10` (Hash gigante `UNLINK`)** | Sem medição | **Parcialmente medido** em `tests/lazyfree_unlink.rs` (`300k` campos, não `1M`) |
-| **Prioridade 1 AWS + 17/23 `T*`** | Aberto | **Ainda aberto** (nova rodada AWS sem burst, E2 pós-fix, E4 Redis+Lua, E6 4 braços, E7 reclaim, `KEYS` 5M, `BGSAVE` 8–16 GiB, `tc netem`, Dragonfly/KeyDB) |
+| **P04 (`UNLINK`)** | Síncrono (`keys::del`) | **Parcialmente corrigido:** `UNLINK` usa worker `crab-lazyfree` para objetos compostos com `element_count() > 64`; `String`/spill/objetos `<= 64` e `FLUSHDB`/`FLUSHALL` seguem síncronos |
+| **P09–P11, P13, P16–P18, P23 (`README.md`)** | Recorte otimista na tabela AWS / `7 SIGKILL` | **Corrigido** (faixas `[mín–máx]`, derrotas MGET 250–1000w / E3 500w, notas E4/E6/E7/E8, `3+4` SIGKILL, stress 30s, links para prod-pains / T10 / T21-fix / Wave 2) |
+| **`T03`, `T09`, `T19`, `T20`, `T21`, `T23`** | Sem medição | **Medidos** em `docs/validation/2026-12-03-prod-pains/REPORT.md` (`b701f07`). T21 **re-medido** após rewrite WAL em `docs/validation/2026-12-04-t21-bgsave-fix/REPORT.md` (P99 `17,3→2,47 ms`, máx `1069→20 ms` — atenuado, não eliminado; recovery `1153→1399 ms` pior) |
+| **`T10` (Hash gigante `UNLINK`)** | Sem medição | **Parcialmente medido e versionado** em `docs/validation/2026-12-04-t10-unlink/` (`300k` campos, não `1M`) |
+| **`T01`, `T05`, `T13`, `T16`** | Sem medição | **Medidos em escala reduzida** em `docs/validation/2026-12-04-prod-pains-wave2/REPORT.md` (T01 = 500k chaves, não 5M; T01 default ainda bloqueia) |
+| **Prioridade 1 AWS + 12/23 `T*` intocados** | Aberto | **Ainda aberto:** T02, T04, T06–T08, T11, T12, T14, T15, T17, T18, T22; T01/T10 abaixo da escala original; T21 local 150k chaves (não 8–16 GiB + THP); AWS sem burst / `N≥11` / Redis `--io-threads` / E2 pós-fix / E4 Lua lease / E6 4 braços / E7 reclaim |
