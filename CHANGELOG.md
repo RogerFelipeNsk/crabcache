@@ -5,6 +5,23 @@ Todas as mudanças notáveis neste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Trabalho em `main` **depois** da tag `v0.13.0` (`b5e19d4`). Ainda não há tag nova.
+
+### Adicionado
+- **`UNLINK` lazy-free parcial** (`src/commands/keys.rs`, `src/store/mod.rs`, `tests/lazyfree_unlink.rs`): objectos compostos com `element_count() > 64` vão para a thread `crab-lazyfree` (fila `mpsc` ilimitada). String, spill, objectos `<= 64` e `FLUSHDB`/`FLUSHALL` continuam síncronos. Evidência versionada em [docs/validation/2026-12-04-t10-unlink/REPORT.md](docs/validation/2026-12-04-t10-unlink/REPORT.md) (`300k` campos, não `1M`): `DEL` ~`23 ms` no shard vizinho vs `UNLINK` ≪ `1 ms`.
+- **Baterias locais de dores de produção:** [2026-12-03-prod-pains](docs/validation/2026-12-03-prod-pains/REPORT.md) (`T03`, `T09`, `T19`, `T20`, `T21`, `T23`) e [2026-12-04-prod-pains-wave2](docs/validation/2026-12-04-prod-pains-wave2/REPORT.md) (`T01` 500k chaves, `T05`, `T13`, `T16`). Loopback Darwin, Redis `malloc=libc`.
+- **Auditoria crítica de benchmarks** em [docs/analises/2026-12-03-auditoria-critica-benchmarks/](docs/analises/2026-12-03-auditoria-critica-benchmarks/) (`RELATORIO.md`, `VERIFICACAO.md`, revisões de `HEAD`).
+- CI: `python3 scripts/gen-charts-v013.py --check` no job de lint.
+
+### Corrigido
+- **Cauda de `BGSAVE` + compactação de WAL** (`src/persistence/`): `rotate_for_snapshot` + compactação em streaming fora da thread `crabcache-wal`. **Atenua, não elimina** o stall. Relatório [2026-12-04-t21-bgsave-fix](docs/validation/2026-12-04-t21-bgsave-fix/REPORT.md): P99 da sonda `17,3 → 2,47 ms`, máximo `1069 → 20 ms` (Redis máx `6,85 ms`); recovery **pior** `1153 → 1399 ms`.
+
+### Documentação
+- README: tabela AWS com `[mín–máx]` e células em que o Redis vence; linhas T10 / T21 pós-fix / Onda 2; baseline `b701f07` mantida como pré-fix WAL.
+- `docs/ARCHITECTURE.md`: `UNLINK` parcial e rotate/purge do WAL alinhados ao código.
+
 ## [0.13.0] - 2026-12-03
 
 ### Melhorado
