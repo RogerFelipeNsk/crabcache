@@ -45,10 +45,10 @@
 
 ---
 
-## 2. Verificação das Lacunas de Produção (`T01`–`T23`)
+## 2. Verificação das Lacunas de Produção (`T01`–`T23` em `b701f07`)
 
-**Veredito geral `T01`–`T23`: CONFIRMA (23/23 lacunas reais).**
-Nenhum desses 23 cenários de estresse extremo de produção (ex.: `KEYS *` em 5M chaves com vizinho medindo P99, `BGSAVE` em 8–16 GiB com THP, `UNLINK` em hash de 1M campos, rehash 2²⁴ chaves, `tc netem` 10% loss a 100k SET/s, `PUBLISH` fan-out de 2k clientes no cluster, benchmark TLS, payload não-JSON/incompressível, Dragonfly/KeyDB e Redis `--io-threads 4`) possui hoje evidência executada e versionada no repositório.
+**Veredito geral `T01`–`T23` (no snapshot `b701f07`): CONFIRMA (23/23 lacunas reais naquele commit).**
+Na árvore `b701f07`, nenhum desses 23 cenários de estresse extremo de produção (ex.: `KEYS *` em 5M chaves com vizinho medindo P99, `BGSAVE` em 8–16 GiB com THP, `UNLINK` em hash de 1M campos, rehash 2²⁴ chaves, `tc netem` 10% loss a 100k SET/s, `PUBLISH` fan-out de 2k clientes no cluster, benchmark TLS, payload não-JSON/incompressível, Dragonfly/KeyDB e Redis `--io-threads 4`) possuía evidência executada e versionada no repositório. *(Para o estado atualizado em `HEAD`, onde 6/23 `T*` foram medidos localmente e `T10` parcialmente medido em `300k` campos, veja a Secção 4 abaixo.)*
 
 ---
 
