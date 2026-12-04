@@ -1,17 +1,17 @@
 # Graph Report - crabcache  (2026-12-04)
 
 ## Corpus Check
-- 368 files · ~735,129 words
+- 369 files · ~735,486 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 150 file(s) not represented in the graph (top: .log 106, .stdout 24, (none) 7)
 
 ## Summary
-- 3598 nodes · 9191 edges · 177 communities (152 shown, 25 thin omitted)
+- 3606 nodes · 9203 edges · 170 communities (145 shown, 25 thin omitted)
 - Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 420 edges (avg confidence: 0.86)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `7c453de9`
+- Built from commit: `fd7c1590`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -29,7 +29,7 @@
 - Testes de integração
 - argparse
 - Custos de leitura e memória
-- Blocos fixos de entradas
+- Raw
 - dataset.rs
 - bench-crabpack-v013.py
 - json
@@ -38,7 +38,7 @@
 - Serialização de respostas RESP
 - hashes.rs
 - bench-prod-pains.py
-- run_scenario_2
+- run_hardening.py
 - session_json
 - Argumentos emprestados do protocolo
 - Objeto pronto no cliente
@@ -59,7 +59,7 @@
 - strings.rs
 - bus.rs
 - Persist
-- _ProxyRoute
+- swr_and_tiered.rs
 - spill.rs
 - parse_i64
 - PrefixRegistry
@@ -80,7 +80,7 @@
 - stream.rs
 - replication/mod.rs
 - cluster_chaos.py
-- lazyfree_unlink.rs
+- persistence/mod.rs
 - report.go
 - AclRegistry
 - sets.rs
@@ -91,7 +91,7 @@
 - Wal
 - PGStore
 - src/acl.rs
-- duration
+- prefix_engine.rs
 - hardening_chaos.rs
 - Dict
 - zsets.rs
@@ -101,11 +101,11 @@
 - object.rs
 - main.rs
 - .hash_mut
-- ChaosProxyManager
+- relaxed
 - soak.rs
 - instant
 - metrics.go
-- CrabCache 0.3.0 CrabPack release
+- 2026-12-03-hardening/REPORT.md
 - Policy
 - .zset
 - scenarios.go
@@ -126,18 +126,17 @@
 - Config
 - .new
 - Entry
-- run_scenario_2
-- SnapEntry
+- .remove_spilled
+- ClusterNode
 - member_mem
 - Body
 - .hset
 - CrabCache v0.13.0 vs Redis 8.10.2 — Bateria Local de Dores Reais de Produção
-- commands/lua.rs
 - ObjAccess
 - CrabPack adaptativo: implementação e validação local
 - CrabPack v2: Adaptive Compression, Dynamic Dictionaries & Cost-Benefit Control
 - Principais Novidades
-- CrabCache — Auditable Full Parity Validation Report (2026-12-03)
+- CrabCache 0.3.0 CrabPack release
 - ClusterState
 - clone_fields
 - ShardGuard
@@ -146,15 +145,15 @@
 - CrabCache v0.8.1 — Backlog Configurável, Compactação Automática de WAL e Hardening Pós-Experimento AWS
 - CrabCache Hardening & Chaos Validation Report (2026-12-03)
 - .take_key
-- PubSub
+- CrabCache v0.14.0 — `UNLINK` lazy-free parcial, cauda de WAL atenuada e `IMPORTING`+`ASKING`
 - CompressionAlgo
-- Session
-- RSS Summary (KiB)
-- test_benchmark.py
+- .with_value
+- .unpack_retired_at
+- Req
 - AuthError
 - DictRegistry
 - Experimento AWS: CrabCache v0.8.0 vs Redis 8 (OpenTofu + Go ARM64)
-- gen-charts.py
+- owned_packed_bytes_survive_overwrite_and_disabling_compression
 - LazyFree
 - .offer_sample
 - CrabCache v0.4.0 — CrabPack adaptativo
@@ -165,7 +164,7 @@
 - destroy.sh
 - run.sh
 - up.sh
-- run_scenario_1
+- TrainOutcome
 - build.sh
 - github.com/rogerfelipensk/crabcache-aws-lambda
 - github.com/rogerfelipensk/crabcache-aws-sim
@@ -173,24 +172,18 @@
 - CrabCache Distributed Hardening & Chaos Suite
 - Revisão independente de `main` (`ced8b05`) — o que o auditor aceita
 - Mutex protected sharded store
-- ClusterClient
 - json
-- pel_mem
+- StreamId
 - slot.rs
 - CrabCache v0.13.0 vs Redis 8.10.2 — Bateria Local de Dores Reais de Produção (Onda 2)
 - memory_os.rs
 - commands/acl.rs
 - generate_repl_id
-- parse_xadd_id
-- crc32c
 - Parsed
 - AppendFsync
-- CrabCache — Artefato Oficial de Validação T10 (`UNLINK` Lazy-Free vs `DEL`)
-- PackStats
 - SwrState
-- Principais Novidades
+- v0.13.0.md
 - RouteDecision
-- Comparação Antes vs Depois (`2026-12-03-prod-pains` vs `perf/bgsave-tail-latency-fix`)
 - GroupStartId
 
 ## God Nodes (most connected - your core abstractions)
@@ -241,27 +234,27 @@
 - **Recorded evidence to verified published artifacts** — docs_benchmark_results_2026_10_09_readme_evidence, docs_benchmarks_audit, _github_workflows_ci_benchmark_consistency [EXTRACTED 1.00]
 - **Complementary read cost and memory views** — docs_analises_leituras_crabpack_2026_10_11_comparacao_leituras_chart, docs_analises_leituras_crabpack_2026_10_11_memoria_apos_treino_chart, docs_analises_leituras_crabpack_2026_10_11_objeto_pronto_chart, docs_analises_leituras_crabpack_2026_10_11_relatorio_read_analysis [INFERRED 0.95]
 
-## Communities (177 total, 25 thin omitted)
+## Communities (170 total, 25 thin omitted)
 
 ### Community 0 - "Execução de comandos Redis"
-Cohesion: 0.06
-Nodes (56): asking(), dump(), readonly(), readwrite(), count_existing(), dbsize(), del(), delete_keys() (+48 more)
+Cohesion: 0.07
+Nodes (78): asking(), dump(), readonly(), readwrite(), count_existing(), dbsize(), del(), delete_keys() (+70 more)
 
 ### Community 1 - "serve_replica_link"
 Cohesion: 0.10
 Nodes (13): append_repl_msg(), Backlog, PartialResync, ReplicaEntry, ReplicaState, Online, WaitSnap, ReplMsg (+5 more)
 
 ### Community 2 - "compress.rs"
-Cohesion: 0.07
-Nodes (28): atomic_saturating_sub_u64(), atomic_saturating_sub_usize(), CodecStats, compress_with(), compress_with_gain(), compressor(), configure_compressor(), DEFAULT_LATENCY_TARGET_US (+20 more)
+Cohesion: 0.08
+Nodes (25): atomic_saturating_sub_usize(), compress_with(), compress_with_gain(), compressor(), configure_compressor(), DEFAULT_LATENCY_TARGET_US, DEFAULT_PACK_BUDGET_MS, DEFAULT_PACK_BYTES (+17 more)
 
 ### Community 3 - "bench-prod-pains-wave2.py"
 Cohesion: 0.08
-Nodes (33): build_report(), build_zipf_cdf(), encode_resp(), ensure_nofile(), fmt_rng(), free_port(), latency_stats(), main() (+25 more)
+Nodes (34): build_report(), build_zipf_cdf(), encode_resp(), ensure_nofile(), fmt_rng(), free_port(), latency_stats(), main() (+26 more)
 
 ### Community 4 - "Shared"
-Cohesion: 0.06
-Nodes (27): Shared, escape_prom_label(), handle_connection(), MAX_REQ_BYTES, READ_TIMEOUT, render_prometheus(), serve(), write_response() (+19 more)
+Cohesion: 0.08
+Nodes (20): Shared, accept_opt(), admit_conn(), bind_listener(), ClientSlot, dispatch_accept(), evict_task(), expire_task() (+12 more)
 
 ### Community 5 - "Parser RESP e configuração"
 Cohesion: 0.14
@@ -276,43 +269,43 @@ Cohesion: 0.11
 Nodes (13): Test gated multiarchitecture Docker publishing, Version tag release pipeline, CrabCache request and storage architecture, Validated background dictionary training, Preserved 99 record benchmark evidence, Audit Rust Python and shell validation commands, October 9 reproducible performance audit, 300000 key synthetic JSON CrabPack results (+5 more)
 
 ### Community 8 - "differential.rs"
-Cohesion: 0.13
-Nodes (28): array_items(), Raw, reply_len(), wait_for_packed(), commands_match_redis(), compare_state(), connect_pair(), connect_redis() (+20 more)
+Cohesion: 0.16
+Nodes (26): array_items(), reply_len(), commands_match_redis(), compare_state(), connect_pair(), connect_redis(), far_future_secs(), hash_pairs() (+18 more)
 
 ### Community 9 - "benchmark.py"
-Cohesion: 0.06
-Nodes (19): aggregate(), audit(), close(), open_dataset(), plot_pairs(), selected(), application_readback(), compression_ready() (+11 more)
+Cohesion: 0.05
+Nodes (13): aggregate(), audit(), close(), open_dataset(), plot_pairs(), selected(), bar(), chart() (+5 more)
 
 ### Community 10 - "Testes de integração"
 Cohesion: 0.07
 Nodes (6): crabpack_compresses_idle_values_transparently(), info_field(), info_text(), maxmemory_with_eviction_stays_under_limit(), multi_type_keyspace_flushall_and_maxmemory_eviction(), unknown_command_and_arity_messages_match_redis()
 
 ### Community 11 - "argparse"
-Cohesion: 0.17
-Nodes (9): main(), main(), Analysis, blocks(), chart(), close(), main(), pair() (+1 more)
+Cohesion: 0.23
+Nodes (7): Analysis, blocks(), chart(), close(), main(), pair(), pt()
 
 ### Community 12 - "Custos de leitura e memória"
 Cohesion: 0.09
 Nodes (19): Synthetic Loopback Benchmark Scope, CrabPack Read Cost Comparison, CrabPack ligado e desligado, Latência de GET individual, GET sob carga concorrente, RAM por chave após treino, Metodologia e limites do benchmark, GET e objeto pronto em Python (+11 more)
 
-### Community 13 - "Blocos fixos de entradas"
-Cohesion: 0.19
-Nodes (4): CHUNK, Chunked<T>, drains_to_empty(), matches_vec_semantics()
+### Community 13 - "Raw"
+Cohesion: 0.16
+Nodes (3): Raw, TestServer, wait_for_packed()
 
 ### Community 14 - "dataset.rs"
 Cohesion: 0.22
 Nodes (11): ADJ, api(), CATS, FIRST, LAST, main(), product(), Rng (+3 more)
 
 ### Community 15 - "bench-crabpack-v013.py"
-Cohesion: 0.11
-Nodes (26): P27 — Harness local com falha explícita, check_directory(), compute_aggregates(), config_flags(), fmt_mib(), fmt_pt(), generate_dataset(), large_api_value() (+18 more)
+Cohesion: 0.10
+Nodes (31): P27 — Harness local com falha explícita, main(), check_directory(), compute_aggregates(), config_flags(), fmt_mib(), fmt_pt(), generate_dataset() (+23 more)
 
 ### Community 16 - "json"
-Cohesion: 0.16
-Nodes (19): verify_all_byte_by_byte(), build_mixed_dataset(), display_path(), drifted_xml(), large_blob_json(), main(), measure_gets(), parse_info() (+11 more)
+Cohesion: 0.17
+Nodes (19): build_mixed_dataset(), check(), display_path(), drifted_xml(), large_blob_json(), main(), measure_gets(), parse_info() (+11 more)
 
 ### Community 17 - "StreamObj"
-Cohesion: 0.22
+Cohesion: 0.23
 Nodes (3): entry_mem(), group_mem(), StreamObj
 
 ### Community 18 - "src/lua.rs"
@@ -331,9 +324,9 @@ Nodes (22): access(), hdel(), hexists(), hexpire(), hget(), hgetall(), hincrby()
 Cohesion: 0.10
 Nodes (38): build_report(), build_t20_dataset(), calibrate_lua_iters(), cpu_seconds(), deterministic_rand_bytes(), dir_size_files(), encode_resp(), fmt_rng() (+30 more)
 
-### Community 22 - "run_scenario_2"
-Cohesion: 0.10
-Nodes (18): alloc_free_port_pair(), assert_rss_bounded(), CrabNode, _crc16_ccitt(), find_tags_per_shard(), key_slot(), main(), make_session_json() (+10 more)
+### Community 22 - "run_hardening.py"
+Cohesion: 0.05
+Nodes (40): ChaosProxyManager, main(), alloc_free_port_pair(), assert_rss_bounded(), b2s(), ClusterClient, configure_node_acls_and_lua(), CrabNode (+32 more)
 
 ### Community 23 - "session_json"
 Cohesion: 0.11
@@ -368,12 +361,12 @@ Cohesion: 0.67
 Nodes (3): Throughput With Pipeline 16, Single I/O Thread Throughput Benchmark, Throughput Without Pipelining
 
 ### Community 38 - "commands/streams.rs"
-Cohesion: 0.08
-Nodes (60): access(), BlockStreamMode, Read, ReadGroup, BlockStreamReq, missing_key_xgroup_err(), nogroup_err(), oom() (+52 more)
+Cohesion: 0.09
+Nodes (58): access(), BlockStreamMode, Read, ReadGroup, BlockStreamReq, missing_key_xgroup_err(), nogroup_err(), oom() (+50 more)
 
 ### Community 39 - "Shard"
-Cohesion: 0.08
-Nodes (5): DictRegistry, ShardPrefixEntry, Shard, SnapTrack, SwrMeta
+Cohesion: 0.07
+Nodes (5): ShardPrefixEntry, PackStats, Shard, ShardStats, SwrMeta
 
 ### Community 40 - "strings.rs"
 Cohesion: 0.10
@@ -383,25 +376,21 @@ Nodes (48): append(), capture(), commit(), CORRUPT, Deadline, At, deadline(), Pa
 Cohesion: 0.07
 Nodes (43): bind_bus_listener(), bind_tcp(), BusPacket, Fail, FailoverAuthAck, FailoverAuthReq, Gossip, MfAck (+35 more)
 
-### Community 42 - "Persist"
-Cohesion: 0.06
-Nodes (3): parse_save(), Persist, unix_secs()
-
-### Community 43 - "_ProxyRoute"
-Cohesion: 0.23
-Nodes (5): _abort_with_rst(), _ActiveConn, _close_graceful(), _ProxyRoute, _set_nodelay()
+### Community 43 - "swr_and_tiered.rs"
+Cohesion: 0.16
+Nodes (7): free_port(), http_get(), info_field_u64(), swr_persists_through_wal_restart(), TempDir, tiered_storage_ram_crabpack_nvme_and_cleanup(), TieredServer
 
 ### Community 44 - "spill.rs"
 Cohesion: 0.09
-Nodes (19): cleanup_stale_files(), CRC_LEN, enforces_min_size_and_max_bytes(), FLAG_PACKED, FRAGMENT_MIN_BYTES, HEADER_LEN, read_exact_at(), SEGMENT_MAX_BYTES (+11 more)
+Nodes (18): cleanup_stale_files(), CRC_LEN, enforces_min_size_and_max_bytes(), FLAG_PACKED, FRAGMENT_MIN_BYTES, HEADER_LEN, read_exact_at(), SEGMENT_MAX_BYTES (+10 more)
 
 ### Community 45 - "parse_i64"
 Cohesion: 0.16
 Nodes (27): access(), blpop(), bpop_generic(), brpop(), lindex(), ListWaitGuard, llen(), lpop() (+19 more)
 
 ### Community 46 - "PrefixRegistry"
-Cohesion: 0.08
-Nodes (7): EXPLICIT_CAP, MAX_PREFIXES, OTHER_BUCKET, PrefixRegistry, PrefixSnapshot, PrefixState, sub_sat()
+Cohesion: 0.09
+Nodes (6): EXPLICIT_CAP, MAX_PREFIXES, OTHER_BUCKET, PrefixRegistry, PrefixState, sub_sat()
 
 ### Community 47 - "context.Context"
 Cohesion: 0.17
@@ -409,23 +398,19 @@ Nodes (30): KeysForUser(), FetchCacheInfo(), newLatencyHist(), NewOSMetricsClien
 
 ### Community 48 - "wal.rs"
 Cohesion: 0.06
-Nodes (44): apply_op(), decode_op(), encode_op(), find_pre_wal_files(), move_key(), OP_DEL, OP_EXPIRE, OP_FLUSH (+36 more)
+Nodes (44): crc32c(), decode_frame(), decode_op(), encode_op(), OP_DEL, OP_EXPIRE, OP_FLUSH, OP_HDEL (+36 more)
 
 ### Community 49 - "WalOp"
 Cohesion: 0.07
 Nodes (30): WalOp, Del, Expire, Flush, HashDel, HashSet, ListPop, ListPush (+22 more)
 
 ### Community 50 - "Codec"
-Cohesion: 0.07
-Nodes (4): Codec, compress_lz4_with_gain(), Sampler, ttl_and_pressure_controls_have_explicit_boundaries()
+Cohesion: 0.09
+Nodes (3): Codec, compress_lz4_with_gain(), Sampler
 
 ### Community 51 - "commands/mod.rs"
-Cohesion: 0.16
-Nodes (15): all_keys_exist(), arity_ok(), check_acl(), check_cluster_route(), command_spec(), discard(), exec_txn(), execute() (+7 more)
-
-### Community 52 - "Db"
-Cohesion: 0.13
-Nodes (3): Db, eviction_keeps_memory_near_limit(), PrefixLimit
+Cohesion: 0.05
+Nodes (27): all_keys_exist(), arity_ok(), check_acl(), check_cluster_route(), command_spec(), discard(), exec_txn(), execute() (+19 more)
 
 ### Community 53 - "tls_and_metrics.rs"
 Cohesion: 0.09
@@ -436,16 +421,20 @@ Cohesion: 0.19
 Nodes (18): BlockMigrateReq, DUMP_MAGIC, DUMP_VER, encode_resp(), execute_migrate(), put_bytes(), put_u32(), put_u64() (+10 more)
 
 ### Community 55 - "snapshot.rs"
-Cohesion: 0.24
-Nodes (14): load_snapshot(), load_snapshot_bytes(), MAGIC, parse_into(), read_stream_snap(), take_bytes(), take_i32(), take_u16() (+6 more)
+Cohesion: 0.14
+Nodes (23): DisarmGuard, export_all_shards(), load_snapshot(), load_snapshot_bytes(), MAGIC, parse_into(), read_stream_snap(), SaveReport (+15 more)
 
 ### Community 56 - "Replication"
-Cohesion: 0.08
-Nodes (4): replica_supervisor(), ReplicaDropGuard, Replication, wait_generation_change()
+Cohesion: 0.09
+Nodes (3): replica_supervisor(), ReplicaDropGuard, Replication
 
 ### Community 57 - "Object"
 Cohesion: 0.09
 Nodes (3): index_range(), list_elem_mem(), Object
+
+### Community 58 - "prefix_of"
+Cohesion: 0.20
+Nodes (3): prefix_of(), Footprint, SpillWritten
 
 ### Community 59 - "lazyfree_unlink.rs"
 Cohesion: 0.15
@@ -457,19 +446,15 @@ Nodes (26): 10. Limitações Declaradas, 11. Guia de Dimensionamento e Custo (Qu
 
 ### Community 61 - "stream.rs"
 Cohesion: 0.13
-Nodes (11): consumer_mem(), NoGroup, PendingDetail, PendingSummary, STREAM_CONSUMER_OVERHEAD, STREAM_ENTRY_OVERHEAD, STREAM_FIELD_OVERHEAD, STREAM_GROUP_OVERHEAD (+3 more)
+Nodes (17): parse_range_bound(), parse_u64_strict(), parse_xadd_id(), PelEntry, STREAM_CONSUMER_OVERHEAD, STREAM_ENTRY_OVERHEAD, STREAM_FIELD_OVERHEAD, STREAM_GROUP_OVERHEAD (+9 more)
 
 ### Community 62 - "replication/mod.rs"
-Cohesion: 0.11
-Nodes (12): ACK_INTERVAL, connect_and_replicate(), encode_resp_cmd(), FRAME_BATCH_LIMIT, INITIAL_BACKOFF, MAX_BACKOFF, OUT_FLUSH, read_exact_from_buf() (+4 more)
+Cohesion: 0.12
+Nodes (13): ACK_INTERVAL, connect_and_replicate(), encode_resp_cmd(), FRAME_BATCH_LIMIT, INITIAL_BACKOFF, MAX_BACKOFF, OUT_FLUSH, read_exact_from_buf() (+5 more)
 
 ### Community 63 - "cluster_chaos.py"
 Cohesion: 0.12
-Nodes (11): Conn, free_port(), main(), converged(), failed_over(), Node, parse_kv(), read_resp() (+3 more)
-
-### Community 64 - "lazyfree_unlink.rs"
-Cohesion: 0.20
-Nodes (9): ClientSubs, PUBSUB_CHANNEL_CAP, PubSubInner, PubSubMsg, Message, PMessage, SubHandle, SubTarget (+1 more)
+Nodes (12): Conn, encode(), free_port(), main(), converged(), failed_over(), Node, parse_kv() (+4 more)
 
 ### Community 65 - "report.go"
 Cohesion: 0.26
@@ -480,8 +465,8 @@ Cohesion: 0.13
 Nodes (7): AccessError, CommandDenied, KeyDenied, AclRegistry, AclUser, fast_path_toggles_cleanly(), format_commands_round_trips()
 
 ### Community 67 - "sets.rs"
-Cohesion: 0.17
-Nodes (23): access(), oom(), sadd(), scard(), sdiff(), set_op(), SetOp, Diff (+15 more)
+Cohesion: 0.16
+Nodes (24): access(), oom(), sadd(), scard(), sdiff(), set_op(), SetOp, Diff (+16 more)
 
 ### Community 68 - "tests/lua.rs"
 Cohesion: 0.13
@@ -497,11 +482,11 @@ Nodes (22): addLog(), backgroundExpireSweep(), bootServer(), cmdDel(), cmdGet(),
 
 ### Community 71 - "parse_i64"
 Cohesion: 0.16
-Nodes (21): cluster(), migrate(), parse_slot(), restore(), scan(), BlockReq, List, Migrate (+13 more)
+Nodes (20): cluster(), migrate(), parse_slot(), restore(), scan(), BlockReq, List, Migrate (+12 more)
 
 ### Community 72 - "Wal"
-Cohesion: 0.18
-Nodes (6): compact_filters_epochs_off_writer_and_keeps_subsequent_frames(), compact_pre_file(), encode_frame(), rotated_pre_segments_replay_in_order_and_purge_cleanly(), temp_wal_dir(), Wal
+Cohesion: 0.13
+Nodes (13): compact_filters_epochs_off_writer_and_keeps_subsequent_frames(), compact_pre_file(), encode_frame(), find_pre_wal_files(), flush_writes(), pre_wal_path(), QueueState, replay() (+5 more)
 
 ### Community 73 - "PGStore"
 Cohesion: 0.13
@@ -511,61 +496,65 @@ Nodes (5): NewPGStore(), StartPGSampler(), pgCounters, PGSampler, PGStore
 Cohesion: 0.12
 Nodes (19): ADMIN, command_index_ci(), command_index_upper(), CONNECTION, DANGEROUS, HASH, KEYSPACE, LIST (+11 more)
 
-### Community 75 - "duration"
-Cohesion: 0.07
-Nodes (15): free_port(), http_get(), info_prefixes_and_prometheus_metrics(), info_used_memory(), MetricsServer, o1_prefix_del_latency_and_background_reclaim(), prefix_invalidation_persists_across_snapshot_v3_and_wal_restart(), TempDir (+7 more)
+### Community 75 - "prefix_engine.rs"
+Cohesion: 0.14
+Nodes (8): free_port(), http_get(), info_prefixes_and_prometheus_metrics(), info_used_memory(), MetricsServer, o1_prefix_del_latency_and_background_reclaim(), prefix_invalidation_persists_across_snapshot_v3_and_wal_restart(), TempDir
 
 ### Community 76 - "hardening_chaos.rs"
-Cohesion: 0.16
+Cohesion: 0.17
 Nodes (12): alloc_port_pair(), ChaosTcpProxy, ChildGuard, field_str(), field_u64(), hardening_chaos_condensed_cycle(), info_section(), phase_persistence_compaction_crash_loop() (+4 more)
 
 ### Community 78 - "zsets.rs"
-Cohesion: 0.21
-Nodes (27): Ctx, psubscribe(), publish(), pubsub(), punsubscribe(), subscribe(), unsubscribe(), access() (+19 more)
+Cohesion: 0.24
+Nodes (20): access(), note_add(), note_rem(), oom(), range(), rank(), write_range(), write_score() (+12 more)
 
 ### Community 79 - ".new"
-Cohesion: 0.14
-Nodes (13): adaptive_dictionary_optimizes_observed_total_not_only_ratio(), adaptive_selection_switches_between_zstd_lz4_and_plain(), Corrupt, decompressor(), direct_decode_appends_binary_and_rolls_back_on_length_or_frame_errors(), owned_packed_bytes_survive_overwrite_and_disabling_compression(), prepared_memory_cannot_be_amortized_by_a_tiny_population(), rejects_dictionaries_that_do_not_help() (+5 more)
+Cohesion: 0.15
+Nodes (12): adaptive_dictionary_optimizes_observed_total_not_only_ratio(), adaptive_selection_switches_between_zstd_lz4_and_plain(), cost_benefit_tracks_p95_p99_and_retires_unprofitable_dictionaries(), direct_decode_appends_binary_and_rolls_back_on_length_or_frame_errors(), prepared_memory_cannot_be_amortized_by_a_tiny_population(), rejects_dictionaries_that_do_not_help(), repeated_keys_cannot_leak_into_training_and_held_out_samples(), sample_values() (+4 more)
 
 ### Community 80 - "dataset.go"
 Cohesion: 0.11
 Nodes (13): TestHandleMissingEnvReturnsStructuredError(), NewRng(), NewZipfSampler(), PayloadForEntity(), UserMenuJSON(), UserPermJSON(), UserProfileJSON(), pickUserID() (+5 more)
 
 ### Community 81 - "cluster/mod.rs"
-Cohesion: 0.07
-Nodes (20): AuthRequest, ClusterNode, CronActions, enabled(), FailoverMode, Force, Graceful, Takeover (+12 more)
+Cohesion: 0.10
+Nodes (12): AuthRequest, CronActions, enabled(), FailoverMode, Force, Graceful, Takeover, importing_asking_is_local_when_cluster_down() (+4 more)
 
 ### Community 82 - "object.rs"
-Cohesion: 0.14
+Cohesion: 0.13
 Nodes (13): FIELD_OVERHEAD, in_bound(), in_bound_max(), LIST_ELEM_OVERHEAD, MEMBER_OVERHEAD, OBJ_BASE, parse_bound(), parse_score() (+5 more)
 
 ### Community 83 - "main.rs"
-Cohesion: 0.18
-Nodes (5): configure_allocator(), GLOBAL, main(), MI_OPTION_PURGE_DELAY, shutdown_signal()
+Cohesion: 0.16
+Nodes (6): configure_allocator(), GLOBAL, main(), MI_OPTION_PURGE_DELAY, shutdown_signal(), log_startup()
 
 ### Community 84 - ".hash_mut"
 Cohesion: 0.18
 Nodes (3): Field, FieldExpire, HashObj
+
+### Community 85 - "relaxed"
+Cohesion: 0.22
+Nodes (7): escape_prom_label(), handle_connection(), MAX_REQ_BYTES, READ_TIMEOUT, render_prometheus(), serve(), write_response()
 
 ### Community 86 - "soak.rs"
 Cohesion: 0.22
 Nodes (15): check_get(), client(), CLIENTS, concurrent_clients_keep_last_write_and_memory_accounting(), duration_ms(), field(), field_u64(), info_section() (+7 more)
 
 ### Community 87 - "instant"
-Cohesion: 0.09
+Cohesion: 0.08
 Nodes (12): assert_noperm(), bulk_text(), multi_tenant_acl_with_prefix_quota_isolation(), multi_tenant_acls_commands_keys_and_inspection(), encode_cmd(), parse_frame_items(), parse_int_reply(), pubsub_multi_client_channels_patterns_and_introspection() (+4 more)
 
 ### Community 88 - "metrics.go"
 Cohesion: 0.17
 Nodes (6): FetchPromMetrics(), StartResourceSampler(), OSMetricsClient, OSMetricsSnapshot, ResourceSample, ResourceSampler
 
-### Community 89 - "CrabCache 0.3.0 CrabPack release"
-Cohesion: 0.12
-Nodes (12): CrabCache 0.3.0 CrabPack release, CrabCache Hardening & Chaos Report, RSS Summary (KiB), scenario_1 (peak: 55568 KiB), scenario_2 (peak: 27392 KiB), scenario_3 (peak: 38736 KiB), Scenario Results, 1. Static Checks & Full `--release` Test Suite (`tests-release.txt`) (+4 more)
+### Community 89 - "2026-12-03-hardening/REPORT.md"
+Cohesion: 0.13
+Nodes (12): CrabCache Hardening & Chaos Report, RSS Summary (KiB), scenario_1 (peak: 55568 KiB), scenario_2 (peak: 27392 KiB), scenario_3 (peak: 38736 KiB), Scenario Results, CrabCache Hardening & Chaos Report, RSS Summary (KiB) (+4 more)
 
 ### Community 90 - "Policy"
-Cohesion: 0.16
-Nodes (6): Padded, Policy, AllKeysLfu, AllKeysLru, AllKeysRandom, NoEviction
+Cohesion: 0.14
+Nodes (7): Padded, Policy, AllKeysLfu, AllKeysLru, AllKeysRandom, NoEviction, PrefixSnapshot
 
 ### Community 91 - ".zset"
 Cohesion: 0.21
@@ -576,7 +565,7 @@ Cohesion: 0.16
 Nodes (14): runE8(), P18 — E8: P99 do cliente ≠ latência do cache; cold starts desiguais, E1Run, E2Run, E3Run, E4Run, E5Run, E6Run (+6 more)
 
 ### Community 93 - "tests/replication.rs"
-Cohesion: 0.30
+Cohesion: 0.33
 Nodes (10): continuous_streaming_concurrent_writes_and_wait(), DropProxy, field_str(), field_u64(), full_sync_forkless_crabpack_and_all_types_across_two_replicas(), info_repl(), partial_resync_resumes_from_circular_backlog_without_full_sync(), read_only_rejection_and_failover_with_replicaof_no_one() (+2 more)
 
 ### Community 94 - "persistence.rs"
@@ -588,16 +577,16 @@ Cohesion: 0.14
 Nodes (15): CmdDef, COMMANDS, def(), KeySpec, AllButLast, AllFrom1, Arg1, Arg2 (+7 more)
 
 ### Community 96 - "Clock"
-Cohesion: 0.22
-Nodes (8): Clock, candidate(), lfu_counter_grows_logarithmically_and_decays(), lfu_decayed(), lfu_incr(), lfu_minutes(), PackCandidate, Policy
+Cohesion: 0.16
+Nodes (10): apply_op(), move_key(), rename_in(), replay_access(), Clock, lfu_counter_grows_logarithmically_and_decays(), lfu_decayed(), lfu_incr() (+2 more)
 
 ### Community 97 - "Write"
 Cohesion: 0.23
 Nodes (8): Crc32c, known_vector_and_split_matches(), POLY, table_once(), put_bytes(), put_u32(), put_u64(), write_stream_snap()
 
 ### Community 98 - "ChaosProxyEngine"
-Cohesion: 0.12
-Nodes (7): ChaosProxyEngine, main(), _parse_host_port(), _parse_route_spec(), RouteConfig, RouteStats, _run_cli()
+Cohesion: 0.10
+Nodes (11): _abort_with_rst(), _ActiveConn, ChaosProxyEngine, _close_graceful(), _parse_host_port(), _parse_route_spec(), _ProxyRoute, RouteConfig (+3 more)
 
 ### Community 99 - "bench-lua.py"
 Cohesion: 0.22
@@ -608,16 +597,16 @@ Cohesion: 0.24
 Nodes (7): main(), must(), parseIntList(), parseScenarioSet(), runReportCmd(), NewTargetController(), defaultDate()
 
 ### Community 101 - "tests/cluster.rs"
-Cohesion: 0.14
-Nodes (13): cluster_bus_port(), cluster_info(), cluster_myid(), ClusterRouter, field_str(), field_u64(), manual_and_automatic_failover_with_replica(), meet_node() (+5 more)
+Cohesion: 0.25
+Nodes (12): cluster_bus_port(), cluster_info(), cluster_myid(), ClusterRouter, field_str(), field_u64(), manual_and_automatic_failover_with_replica(), meet_node() (+4 more)
 
 ### Community 102 - "CmdMask"
 Cohesion: 0.33
 Nodes (4): build_all_mask(), category_mask(), CmdMask, .EMPTY
 
 ### Community 104 - "SnapKind"
-Cohesion: 0.32
-Nodes (8): snap_object(), SnapKind, Hash, List, Set, Stream, String, ZSet
+Cohesion: 0.19
+Nodes (11): snap_image(), snap_object(), SnapEntry, SnapKind, Hash, List, Set, Stream (+3 more)
 
 ### Community 105 - "lambda/main.go"
 Cohesion: 0.27
@@ -632,32 +621,24 @@ Cohesion: 0.11
 Nodes (18): access_clock_memory_is_lazy_accounted_and_retained_when_disabled(), adaptive_pack_step_selects_zstd_lz4_and_plain(), concurrent_promotions_share_one_maxmemory_reservation(), dynamic_dict_retraining_migrates_entries_and_reclaims_retired_version(), expired_budget_and_oversized_values_do_no_compression(), memory_accounting_tracks_writes_and_flush(), net_compression_savings_accounts_for_dicts_headers_and_metadata(), noeviction_rejects_writes_over_limit() (+10 more)
 
 ### Community 109 - "Entry"
-Cohesion: 0.09
-Nodes (18): Sampled shard eviction and global evictor, Lazy and min heap active expiration, Mutex protected sharded store, accessors_and_mutation(), dropping_mixed_entries_after_overwrite_frees_every_layout(), empty_and_large_keys_round_trip_binary_values(), Entry, EXPIRE_BYTES (+10 more)
+Cohesion: 0.06
+Nodes (22): Sampled shard eviction and global evictor, Lazy and min heap active expiration, Mutex protected sharded store, CHUNK, Chunked<T>, drains_to_empty(), matches_vec_semantics(), accessors_and_mutation() (+14 more)
 
-### Community 110 - "run_scenario_2"
-Cohesion: 0.29
-Nodes (4): encode_cmd(), read_resp(), RespClient, RespError
-
-### Community 111 - "SnapEntry"
-Cohesion: 0.23
-Nodes (10): DisarmGuard, export_all_shards(), SaveReport, tmp_path(), write_file(), write_snapshot(), write_snapshot_bytes(), write_stream() (+2 more)
+### Community 111 - "ClusterNode"
+Cohesion: 0.20
+Nodes (7): ClusterNode, LinkState, Connected, Disconnected, NodeRole, Primary, Replica
 
 ### Community 113 - "Body"
-Cohesion: 0.18
-Nodes (7): Body, Hash, List, Set, Stream, ZSet, ListObj
+Cohesion: 0.15
+Nodes (8): Body, Hash, List, Set, Stream, ZSet, ListObj, SetObj
 
 ### Community 114 - ".hset"
 Cohesion: 0.20
 Nodes (6): field_mem(), NumErr, Nan, NotInteger, Overflow, value_delta()
 
 ### Community 115 - "CrabCache v0.13.0 vs Redis 8.10.2 — Bateria Local de Dores Reais de Produção"
-Cohesion: 0.25
+Cohesion: 0.29
 Nodes (7): CrabCache v0.13.0 vs Redis 8.10.2 — Bateria Local de Dores Reais de Produção, T03 — Isolamento de Lua Longo (`~50 ms` em `key:A` vs `GET` paralelo em `key:B` e `key:A`), T09 — Hotkey Nativo (`INCR hot:counter` 100% na mesma chave, 50 conns, `P=16`), T19 — Overhead de TLS (`rustls` nativo vs TCP; Redis OpenSSL TLS vs TCP, 20 conns, `P=16`), T20 — Payloads Não-JSON / Incompressíveis (`30.000` chaves ~1 KB: `rand:` + `gzip:` + `uuid_bin:`), T21 — Persistência Ligada no Path Quente (`80/20 GET/SET` + WAL `everysec` + `BGSAVE`, `150k` chaves × `512 B`), T23 — Baseline Justo: CrabCache vs Redis Default vs Redis Tunado (`--io-threads 4 --io-threads-do-reads yes`)
-
-### Community 116 - "commands/lua.rs"
-Cohesion: 0.33
-Nodes (10): eval(), eval_impl(), eval_ro(), evalsha(), evalsha_impl(), evalsha_ro(), script(), STACK_EVAL_SLICE (+2 more)
 
 ### Community 118 - "CrabPack adaptativo: implementação e validação local"
 Cohesion: 0.22
@@ -671,17 +652,17 @@ Nodes (8): 1. Architecture & Configuration, 2. Recorded Benchmark Results (`2026
 Cohesion: 0.22
 Nodes (8): CrabCache v0.8.0 — Persistência Forkless, HASH/ZSET, TLS/Prometheus, Prefix-Aware Engine, SWR e Tiered Storage, Diferenciais Nativos (Prefix-Aware Engine, SWR e Tiered Storage), Estruturas de Dados & Transações, Persistência Forkless + WAL, Principais Novidades, Segurança, Observabilidade e Proteção de Memória, Usar a imagem, Validação
 
-### Community 121 - "CrabCache — Auditable Full Parity Validation Report (2026-12-03)"
-Cohesion: 0.22
-Nodes (9): CrabCache — Auditable Full Parity Validation Report (2026-12-03), Environment & Binary, Honest Notes & Limitations, Stage 1 — Static Quality, Security & `unsafe` Inventory, Stage 2 — Full `--release` Test Suite + 100-Seed Differential vs Redis 8, Stage 3 — 6-Node Cluster Chaos Test (3 Primaries + 3 Replicas, `SIGKILL`), Stage 4 — Cross-Feature Security & Failover (ACL + Lua + WAL + CrabPack + Replication), Stage 5A — Head-to-Head Benchmark vs Redis 8.10.2 (3 Alternating Repeats, 50 Conns, 100B, 50k Keys) (+1 more)
+### Community 121 - "CrabCache 0.3.0 CrabPack release"
+Cohesion: 0.10
+Nodes (18): CrabCache 0.3.0 CrabPack release, CrabCache — Auditable Full Parity Validation Report (2026-12-03), Environment & Binary, Honest Notes & Limitations, Stage 1 — Static Quality, Security & `unsafe` Inventory, Stage 2 — Full `--release` Test Suite + 100-Seed Differential vs Redis 8, Stage 3 — 6-Node Cluster Chaos Test (3 Primaries + 3 Replicas, `SIGKILL`), Stage 4 — Cross-Feature Security & Failover (ACL + Lua + WAL + CrabPack + Replication) (+10 more)
 
 ### Community 122 - "ClusterState"
 Cohesion: 0.09
 Nodes (6): ClusterInner, ClusterState, count_fresh_fail_reports(), GossipEntry, now_unix_ms(), bitmap_to_ranges()
 
 ### Community 123 - "clone_fields"
-Cohesion: 0.23
-Nodes (5): clone_fields(), StreamGroupSnap, StreamInfo, StreamSnap, XClaimResult
+Cohesion: 0.17
+Nodes (4): clone_fields(), StreamGroupSnap, StreamInfo, StreamSnap
 
 ### Community 125 - "Branch de testes: perf/crabpack-latency"
 Cohesion: 0.25
@@ -700,36 +681,36 @@ Cohesion: 0.25
 Nodes (8): CrabCache Hardening & Chaos Validation Report (2026-12-03), Invariant Verification Checklist, Quick Scenario 1 Op Breakdown, Soak Scenario 1 Op Breakdown, Soak Scenario 1 RSS Curve (OS RSS KiB over `106` samples, `0s → 158s`), Stage 1 — Static Analysis & Rust Release Tests (`tests-release.txt`), Stage 2 — Quick Profile (`quick/`, `86.68s`), Stage 3 — Extended Soak (`soak-5m/`, `--duration-secs 300`, `230.31s`)
 
 ### Community 129 - ".take_key"
-Cohesion: 0.13
-Nodes (6): Held, Obj, Str, snap_image(), SpillLoc, SpillRecord
+Cohesion: 0.26
+Nodes (3): Held, Obj, Str
+
+### Community 130 - "CrabCache v0.14.0 — `UNLINK` lazy-free parcial, cauda de WAL atenuada e `IMPORTING`+`ASKING`"
+Cohesion: 0.29
+Nodes (7): 1. `UNLINK` lazy-free parcial (`src/commands/keys.rs`, `src/store/mod.rs`), 2. Cauda de `BGSAVE` + compactação de WAL (`src/persistence/`), 3. Cluster: `IMPORTING` + `ASKING` com `cluster_state=fail` (`src/cluster/mod.rs`), CrabCache v0.14.0 — `UNLINK` lazy-free parcial, cauda de WAL atenuada e `IMPORTING`+`ASKING`, Evidências e transparência, Principais Novidades, Usar a imagem
 
 ### Community 131 - "CompressionAlgo"
 Cohesion: 0.22
 Nodes (5): parse_algo_arg(), CompressionAlgo, Auto, Lz4, Zstd
 
-### Community 132 - "Session"
-Cohesion: 0.18
-Nodes (3): Session, Txn, watch()
-
-### Community 133 - "RSS Summary (KiB)"
-Cohesion: 0.29
-Nodes (6): CrabCache Hardening & Chaos Report, RSS Summary (KiB), scenario_1 (peak: 112608 KiB), scenario_2 (peak: 21888 KiB), scenario_3 (peak: 68752 KiB), Scenario Results
+### Community 134 - "Req"
+Cohesion: 0.40
+Nodes (4): Req, Frame, Rotate, Shutdown
 
 ### Community 135 - "AuthError"
 Cohesion: 0.33
 Nodes (4): AuthError, NoPasswordConfigured, WrongPass, secure_eq()
 
 ### Community 136 - "DictRegistry"
-Cohesion: 0.16
-Nodes (7): cost_benefit_tracks_p95_p99_and_retires_unprofitable_dictionaries(), drifted_sample_values(), dynamic_dictionary_retrains_on_drift_and_retains_old_version_until_unreferenced(), TrainOutcome, Accepted, Failed, Rejected
+Cohesion: 0.21
+Nodes (4): atomic_saturating_sub_u64(), DictRegistry, drifted_sample_values(), dynamic_dictionary_retrains_on_drift_and_retains_old_version_until_unreferenced()
 
 ### Community 137 - "Experimento AWS: CrabCache v0.8.0 vs Redis 8 (OpenTofu + Go ARM64)"
 Cohesion: 0.33
 Nodes (5): Estrutura, Experimento AWS: CrabCache v0.8.0 vs Redis 8 (OpenTofu + Go ARM64), Pré-requisitos, Segurança e Custos, Uso
 
-### Community 138 - "gen-charts.py"
-Cohesion: 0.22
-Nodes (4): bar(), chart(), rows(), value()
+### Community 138 - "owned_packed_bytes_survive_overwrite_and_disabling_compression"
+Cohesion: 0.40
+Nodes (3): CodecStats, owned_packed_bytes_survive_overwrite_and_disabling_compression(), Training
 
 ### Community 141 - "CrabCache v0.4.0 — CrabPack adaptativo"
 Cohesion: 0.40
@@ -744,12 +725,12 @@ Cohesion: 0.22
 Nodes (9): 2. Auditoria dos headlines do README (AWS E1–E8), P08 — Aritmética dos headlines vs `REPORT.md` (medianas), P09 — Cherry-pick E1 MGET: Redis ganha na mediana em 250/500/1000 workers, P10 — Cherry-pick E1 seq 500w: o mínimo do CrabCache é pior que Redis, P11 — Cherry-pick E3: 250w no README, 500w omitido (Redis ganha), P12 — E2 perdido e “corrigido” sem reexecução no REPORT publicado, P13 — E4 não compara o mesmo algoritmo, P15 — CrabPack no macOS: `used_memory` cai, RSS **sobe** (+1 more)
 
 ### Community 144 - "shard.rs"
-Cohesion: 0.16
-Nodes (17): Chunked, access_clocks_follow_swap_remove_and_clear_without_enlarging_entries(), access_or_identical_write_after_snapshot_prevents_packing(), clock(), expiry_heap_is_compacted(), get(), insert_overwrite_remove_keep_index_consistent(), lazy_and_active_expiry() (+9 more)
+Cohesion: 0.19
+Nodes (18): Chunked, access_clocks_follow_swap_remove_and_clear_without_enlarging_entries(), access_or_identical_write_after_snapshot_prevents_packing(), candidate(), clock(), expiry_heap_is_compacted(), get(), insert_overwrite_remove_keep_index_consistent() (+10 more)
 
 ### Community 145 - "ObjKind"
-Cohesion: 0.20
-Nodes (9): held_obj_kind(), rename_across(), rename_same_shard(), ObjKind, Hash, List, Set, Stream (+1 more)
+Cohesion: 0.22
+Nodes (6): ObjKind, Hash, List, Set, Stream, ZSet
 
 ### Community 146 - "destroy.sh"
 Cohesion: 0.50
@@ -763,13 +744,13 @@ Nodes (3): AWS_PROFILE, AWS_REGION, run.sh script
 Cohesion: 0.50
 Nodes (3): AWS_PROFILE, AWS_REGION, up.sh script
 
-### Community 149 - "run_scenario_1"
-Cohesion: 0.25
-Nodes (13): b2s(), configure_node_acls_and_lua(), parse_info_kv(), run_scenario_1(), all_know_6(), all_replicas_up(), discover_shard_nodes(), failover_complete() (+5 more)
+### Community 149 - "TrainOutcome"
+Cohesion: 0.50
+Nodes (4): TrainOutcome, Accepted, Failed, Rejected
 
 ### Community 153 - "gen-charts-v013.py"
-Cohesion: 0.42
-Nodes (10): build_aws_highlights(), build_crabpack_memory(), build_crabpack_throughput_cpu(), build_head_to_head_ops(), _crabpack_index(), draw_legend(), hbar(), pt_dec() (+2 more)
+Cohesion: 0.37
+Nodes (11): build_aws_highlights(), build_crabpack_memory(), build_crabpack_throughput_cpu(), build_head_to_head_ops(), _crabpack_index(), draw_legend(), hbar(), main() (+3 more)
 
 ### Community 154 - "CrabCache Distributed Hardening & Chaos Suite"
 Cohesion: 0.18
@@ -784,12 +765,12 @@ Cohesion: 0.14
 Nodes (11): CI compatibility and artifact validation, Mandatory Redis differential tests, Authenticated Docker and CrabPack smoke test, Rust 1.85 minimum supported version, CrabPack six metric read comparison chart, Twenty second post training RAM diagnostic, GET to usable Python object timing chart, October 11 complementary CrabPack read analysis (+3 more)
 
 ### Community 158 - "json"
-Cohesion: 0.16
-Nodes (17): check(), display_path(), main(), run(), check(), Client, dataset(), display_path() (+9 more)
+Cohesion: 0.12
+Nodes (23): application_readback(), compression_ready(), large_api(), main(), make_datasets(), measure_get(), values_from(), check() (+15 more)
 
-### Community 159 - "pel_mem"
-Cohesion: 0.25
-Nodes (5): pel_mem(), PelEntry, StreamConsumer, StreamGroup, XClaimOpts
+### Community 159 - "StreamId"
+Cohesion: 0.18
+Nodes (7): consumer_mem(), NoGroup, pel_mem(), PendingDetail, PendingSummary, XClaimOpts, XClaimResult
 
 ### Community 160 - "slot.rs"
 Cohesion: 0.24
@@ -808,44 +789,28 @@ Cohesion: 0.33
 Nodes (9): ALL_COMMANDS_MASK, CATEGORIES, category_bit_by_name(), category_commands(), sha256_hex(), acl(), deluser(), getuser() (+1 more)
 
 ### Community 164 - "generate_repl_id"
-Cohesion: 0.20
-Nodes (5): parse_mem_arg(), parse_pack_bytes(), parse_policy_arg(), parse_replicaof(), UpstreamState
-
-### Community 165 - "parse_xadd_id"
-Cohesion: 0.47
-Nodes (5): parse_xadd_id(), XAddId, Auto, AutoSeq, Exact
-
-### Community 166 - "crc32c"
-Cohesion: 0.33
-Nodes (6): crc32c(), decode_frame(), read_frames(), ReadStop, Corrupt, TornTail
+Cohesion: 0.17
+Nodes (6): parse_mem_arg(), parse_pack_bytes(), parse_policy_arg(), parse_replicaof(), generate_repl_id(), UpstreamState
 
 ### Community 167 - "Parsed"
 Cohesion: 0.29
 Nodes (4): Parsed, Command, Empty, Incomplete
 
 ### Community 168 - "AppendFsync"
-Cohesion: 0.13
-Nodes (13): AppendFsync, Always, EverySec, No, flush_writes(), pre_wal_path(), QueueState, Req (+5 more)
-
-### Community 169 - "CrabCache — Artefato Oficial de Validação T10 (`UNLINK` Lazy-Free vs `DEL`)"
-Cohesion: 0.40
-Nodes (4): 1. Resultados Medidos — T10 (`300k` campos no mesmo shard que `hot:k`), 2. Notas de Escopo e Limitações (Transparência), CrabCache — Artefato Oficial de Validação T10 (`UNLINK` Lazy-Free vs `DEL`), Ordem de Grandeza (sem canonizar um único run)
+Cohesion: 0.29
+Nodes (4): AppendFsync, Always, EverySec, No
 
 ### Community 171 - "SwrState"
 Cohesion: 0.40
 Nodes (4): SwrState, Fresh, Refresh, Stale
 
-### Community 172 - "Principais Novidades"
-Cohesion: 0.33
-Nodes (6): 1. Pool de VMs Lua por Thread + Striped Key Locks (`src/lua.rs`), 2. Suíte de Endurecimento Distribuído & Chaos + Fix de Quórum de Cluster, 3. Guia Interativo no GitHub Pages, CrabCache v0.13.0 — Lua Multi-Core (`3,3×` mais rápido), Suíte de Chaos Distribuído, Fix de Quórum de Cluster e Guia Interativo, Principais Novidades, Usar a imagem
+### Community 172 - "v0.13.0.md"
+Cohesion: 0.14
+Nodes (11): 1. Pool de VMs Lua por Thread + Striped Key Locks (`src/lua.rs`), 2. Suíte de Endurecimento Distribuído & Chaos + Fix de Quórum de Cluster, 3. Guia Interativo no GitHub Pages, CrabCache v0.13.0 — Lua Multi-Core (`3,3×` mais rápido), Suíte de Chaos Distribuído, Fix de Quórum de Cluster e Guia Interativo, Principais Novidades, Usar a imagem, 1. Static Checks & Full `--release` Test Suite (`tests-release.txt`), 2. Head-to-Head Lua Benchmarks vs Redis 8.10.2 (`benchmark-lua-vs-redis.json`) (+3 more)
 
 ### Community 173 - "RouteDecision"
 Cohesion: 0.33
 Nodes (6): RouteDecision, CheckImporting, CheckMigrating, ClusterDown, Local, Moved
-
-### Community 174 - "Comparação Antes vs Depois (`2026-12-03-prod-pains` vs `perf/bgsave-tail-latency-fix`)"
-Cohesion: 0.40
-Nodes (4): Causa Raiz e Correção Aplicada, Comparação Antes vs Depois (`2026-12-03-prod-pains` vs `perf/bgsave-tail-latency-fix`), CrabCache v0.13.0 vs Redis 8.10.2 — Bateria Local de Dores Reais de Produção, T21 — Persistência Ligada no Path Quente (`80/20 GET/SET` + WAL `everysec` + `BGSAVE`, `150k` chaves × `512 B`)
 
 ### Community 175 - "GroupStartId"
 Cohesion: 0.50
@@ -853,23 +818,23 @@ Nodes (3): GroupStartId, Id, Last
 
 ## Knowledge Gaps
 - **192 isolated node(s):** `crabcache`, `github.com/rogerfelipensk/crabcache-aws-lambda`, `AWS_PROFILE`, `AWS_REGION`, `AWS_PROFILE` (+187 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 997 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1002 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **25 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `require()` connect `bench-crabpack-v013.py` to `json`, `benchmark.py`, `argparse`?**
-  _High betweenness centrality (0.097) - this node is a cross-community bridge._
+- **Why does `Db` connect `Db` to `Execução de comandos Redis`, `Shared`, `LazyFree`, `slot.rs`, `commands/streams.rs`, `Shard`, `strings.rs`, `Persist`, `spill.rs`, `parse_i64`, `PrefixRegistry`, `wal.rs`, `Codec`, `commands/mod.rs`, `commands/cluster.rs`, `snapshot.rs`, `persistence/mod.rs`, `Wal`, `Policy`, `Clock`, `ListWaiters`, `.new`, `Entry`, `ShardGuard`?**
+  _High betweenness centrality (0.090) - this node is a cross-community bridge._
 - **What connects `crabcache`, `github.com/rogerfelipensk/crabcache-aws-lambda`, `AWS_PROFILE` to the rest of the system?**
   _192 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Execução de comandos Redis` be split into smaller, more focused modules?**
-  _Cohesion score 0.06448412698412699 - nodes in this community are weakly interconnected._
-- **Why does `Db` connect `Db` to `Session`, `Shared`, `LazyFree`, `slot.rs`, `commands/streams.rs`, `Shard`, `strings.rs`, `Persist`, `spill.rs`, `parse_i64`, `PrefixRegistry`, `wal.rs`, `Codec`, `commands/mod.rs`, `commands/cluster.rs`, `snapshot.rs`, `zsets.rs`, `Policy`, `ListWaiters`, `.new`, `Entry`, `SnapEntry`, `ShardGuard`?**
-  _High betweenness centrality (0.086) - this node is a cross-community bridge._
+  _Cohesion score 0.06504702194357367 - nodes in this community are weakly interconnected._
+- **Why does `require()` connect `bench-crabpack-v013.py` to `json`, `argparse`?**
+  _High betweenness centrality (0.081) - this node is a cross-community bridge._
 - **Should `serve_replica_link` be split into smaller, more focused modules?**
   _Cohesion score 0.09523809523809523 - nodes in this community are weakly interconnected._
-- **Why does `P22 — Benches locais: loopback, persist off, mesmo host, Redis `malloc=libc`` connect `Auditoria crítica de benchmarking — CrabCache vs Redis` to `bench-crabpack-v013.py`?**
-  _High betweenness centrality (0.085) - this node is a cross-community bridge._
+- **Why does `CrabCache 0.3.0 CrabPack release` connect `CrabCache 0.3.0 CrabPack release` to `CrabCache v0.13.0 vs Redis 8.10.2 — Bateria Local de Dores Reais de Produção (Onda 2)`, `Arquitetura e evidências publicadas`, `v0.13.0.md`, `CrabPack adaptativo: implementação e validação local`, `CrabPack v2: Adaptive Compression, Dynamic Dictionaries & Cost-Benefit Control`, `2026-12-03-hardening/REPORT.md`, `CrabCache v0.8.1 — Backlog Configurável, Compactação Automática de WAL e Hardening Pós-Experimento AWS`?**
+  _High betweenness centrality (0.073) - this node is a cross-community bridge._
 - **Should `compress.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.06585365853658537 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.07563025210084033 - nodes in this community are weakly interconnected._

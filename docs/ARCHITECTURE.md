@@ -1,6 +1,6 @@
 # Arquitetura
 
-O CrabCache v2 (`v0.13.0`) é um único binário que fala o protocolo do Redis, em RESP2 ou RESP3 (via `HELLO 3`). Por isso `redis-cli`,
+O CrabCache v2 (`v0.14.0`) é um único binário que fala o protocolo do Redis, em RESP2 ou RESP3 (via `HELLO 3`). Por isso `redis-cli`,
 `redis-benchmark`, `memtier_benchmark` e as bibliotecas cliente do Redis funcionam sem alteração.
 
 ```
