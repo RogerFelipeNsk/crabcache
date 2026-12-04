@@ -283,10 +283,21 @@ impl ClusterInner {
     }
 
     fn primary_count(&self) -> usize {
-        self.nodes
+        // Only primaries owning slots participate in quorum (mirrors Redis cluster->size),
+        // so failed former primaries that already lost their slots do not inflate quorum.
+        let with_slots = self
+            .nodes
             .iter()
-            .filter(|n| n.role == NodeRole::Primary)
-            .count()
+            .filter(|n| n.role == NodeRole::Primary && n.slot_count() > 0)
+            .count();
+        if with_slots > 0 {
+            with_slots
+        } else {
+            self.nodes
+                .iter()
+                .filter(|n| n.role == NodeRole::Primary)
+                .count()
+        }
     }
 }
 

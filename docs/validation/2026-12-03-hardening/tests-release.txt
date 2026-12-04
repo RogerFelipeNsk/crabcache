@@ -1,0 +1,63 @@
+=== 1. cargo fmt --all --check ===
+EXIT=0
+
+=== 2. cargo clippy --all-targets -- -D warnings ===
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.22s
+EXIT=0
+
+=== 3. cargo test --release --test cluster --test replication --test persistence ===
+   Compiling crabcache v0.12.0 (<repo>)
+    Finished `release` profile [optimized + debuginfo] target(s) in 36.86s
+     Running tests/cluster.rs (target/release/build/crabcache/20779dc56c158765/out/cluster-20779dc56c158765)
+
+running 4 tests
+test crc16_hash_tags_and_crossslot ... ok
+test three_primaries_gossip_moved_and_distributed_types ... ok
+test online_slot_migration_with_ask_asking_and_migrate ... ok
+test manual_and_automatic_failover_with_replica ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+
+     Running tests/persistence.rs (target/release/build/crabcache/964b487c27595c59/out/persistence-964b487c27595c59)
+
+running 10 tests
+test wal_rejects_a_frame_whose_length_is_too_small ... ok
+test wal_replay_discards_a_torn_tail_and_keeps_complete_frames ... ok
+test bgsave_point_in_time_survives_concurrent_writers ... ok
+test bgsave_point_in_time_preserves_hash_and_zset_preimages ... ok
+test bgrewriteaof_shrinks_the_log_without_losing_the_latest_value ... ok
+test save_and_bgsave_compact_wal_automatically_when_enabled ... ok
+test snapshot_is_smaller_than_raw_and_bgsave_latency_is_measured ... ok
+test crabpack_snapshot_roundtrip_keeps_bytes_ttls_and_dicts ... ok
+test mixed_crabpack_hash_zset_and_multi_survive_snapshot_and_wal_crash ... ok
+test list_and_set_snapshot_roundtrip_bgsave_and_wal_crash_recovery ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 52.76s
+
+     Running tests/replication.rs (target/release/build/crabcache/59ddc68ecf7d41e1/out/replication-59ddc68ecf7d41e1)
+
+running 5 tests
+test read_only_rejection_and_failover_with_replicaof_no_one ... ok
+test continuous_streaming_concurrent_writes_and_wait ... ok
+test partial_resync_resumes_from_circular_backlog_without_full_sync ... ok
+test slaveof_alias_writable_replica_wait_timeout_and_backlog_overflow ... ok
+test full_sync_forkless_crabpack_and_all_types_across_two_replicas ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.55s
+
+EXIT=0
+
+=== 4. cargo test --release --test hardening_chaos -- --ignored --nocapture ===
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.21s
+     Running tests/hardening_chaos.rs (target/release/build/crabcache/7bebaec081e10237/out/hardening_chaos-7bebaec081e10237)
+
+running 1 test
+hardening_chaos_condensed_cycle passed in 12.15s
+test hardening_chaos_condensed_cycle ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.15s
+
+real 12.41
+user 2.29
+sys 5.03
+EXIT=0
