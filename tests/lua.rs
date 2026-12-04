@@ -484,3 +484,472 @@ fn lua_mutations_survive_wal_restart() {
 fn entry_stays_16_bytes() {
     assert_eq!(std::mem::size_of::<crabcache::store::Entry>(), 16);
 }
+
+struct MultiThreadServer {
+    addr: std::net::SocketAddr,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MultiThreadServer {
+    fn start(extra_flags: &[&str]) -> Self {
+        use clap::Parser;
+        use crabcache::config::Config;
+        use crabcache::server::Server;
+
+        let mut argv = vec![
+            "crabcache",
+            "--port",
+            "0",
+            "--threads",
+            "4",
+            "--shards",
+            "16",
+            "--io-conns-per-thread",
+            "1",
+        ];
+        argv.extend_from_slice(extra_flags);
+        let config = Config::parse_from(argv);
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let server = Server::bind(config).await.expect("bind");
+                addr_tx.send(server.local_addr().unwrap()).unwrap();
+                server
+                    .run(async {
+                        let _ = stop_rx.await;
+                    })
+                    .await;
+            });
+        });
+        let addr = addr_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server start");
+        Self {
+            addr,
+            shutdown: Some(stop_tx),
+            thread: Some(thread),
+        }
+    }
+
+    fn client(&self) -> redis::Connection {
+        redis::Client::open(format!("redis://{}/", self.addr))
+            .unwrap()
+            .get_connection()
+            .unwrap()
+    }
+
+    fn raw(&self) -> common::Raw {
+        common::Raw::connect(self.addr)
+    }
+}
+
+impl Drop for MultiThreadServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[test]
+fn concurrent_same_key_rmw_atomicity() {
+    let srv = Arc::new(MultiThreadServer::start(&[]));
+    let mut setup = srv.client();
+
+    let rmw_script = r#"
+        local cur = redis.call("GET", KEYS[1])
+        local next = (cur and tonumber(cur) or 0) + 1
+        redis.call("SET", KEYS[1], tostring(next))
+        return next
+    "#;
+    let rmw_sha: String = redis::cmd("SCRIPT")
+        .arg("LOAD")
+        .arg(rmw_script)
+        .query(&mut setup)
+        .unwrap();
+
+    // 16 concurrent clients doing non-atomic GET+SET+1 on the same key must serialize cleanly.
+    const TASKS: usize = 16;
+    const ITERS: usize = 100;
+    let barrier = Arc::new(Barrier::new(TASKS));
+    let mut handles = Vec::with_capacity(TASKS);
+    for _ in 0..TASKS {
+        let srv = Arc::clone(&srv);
+        let barrier = Arc::clone(&barrier);
+        let sha = rmw_sha.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut c = srv.client();
+            barrier.wait();
+            for _ in 0..ITERS {
+                let _: i64 = redis::cmd("EVALSHA")
+                    .arg(&sha)
+                    .arg(1)
+                    .arg("rmw:shared")
+                    .query(&mut c)
+                    .unwrap();
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert_eq!(
+        setup.get::<_, i64>("rmw:shared").unwrap(),
+        (TASKS * ITERS) as i64
+    );
+
+    // Multi-key transfer in opposing key orders (KEYS={A,B} vs KEYS={B,A}) must never deadlock
+    // and must preserve the total balance invariant.
+    let _: () = setup.set("acct:a", 5_000).unwrap();
+    let _: () = setup.set("acct:b", 5_000).unwrap();
+    let transfer_script = r#"
+        local from_v = tonumber(redis.call("GET", KEYS[1]))
+        local to_v = tonumber(redis.call("GET", KEYS[2]))
+        redis.call("SET", KEYS[1], tostring(from_v - 1))
+        redis.call("SET", KEYS[2], tostring(to_v + 1))
+        return from_v + to_v
+    "#;
+    let transfer_sha: String = redis::cmd("SCRIPT")
+        .arg("LOAD")
+        .arg(transfer_script)
+        .query(&mut setup)
+        .unwrap();
+
+    let barrier = Arc::new(Barrier::new(TASKS));
+    let mut handles = Vec::with_capacity(TASKS);
+    for tid in 0..TASKS {
+        let srv = Arc::clone(&srv);
+        let barrier = Arc::clone(&barrier);
+        let sha = transfer_sha.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut c = srv.client();
+            let (k1, k2) = if tid % 2 == 0 {
+                ("acct:a", "acct:b")
+            } else {
+                ("acct:b", "acct:a")
+            };
+            barrier.wait();
+            for _ in 0..50 {
+                let sum: i64 = redis::cmd("EVALSHA")
+                    .arg(&sha)
+                    .arg(2)
+                    .arg(k1)
+                    .arg(k2)
+                    .query(&mut c)
+                    .unwrap();
+                assert_eq!(sum, 10_000);
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let final_a: i64 = setup.get("acct:a").unwrap();
+    let final_b: i64 = setup.get("acct:b").unwrap();
+    assert_eq!(final_a + final_b, 10_000);
+}
+
+#[test]
+fn parallel_distinct_keys_and_concurrent_script_flush() {
+    let srv = Arc::new(MultiThreadServer::start(&[]));
+
+    // Checks global isolation (leaked == nil) AND KEYS/ARGV table reuse (no stale elements).
+    let script_one = r#"
+        assert(leaked == nil, "global variable leaked across invocations")
+        assert(KEYS[2] == nil, "stale KEYS[2] leaked")
+        assert(ARGV[2] == nil, "stale ARGV[2] leaked")
+        leaked = tonumber(ARGV[1])
+        return redis.call("INCR", KEYS[1])
+    "#;
+    let script_two = r#"
+        assert(leaked == nil, "global variable leaked across invocations")
+        assert(#KEYS == 2, "expected 2 KEYS")
+        assert(#ARGV == 3, "expected 3 ARGV")
+        leaked = 999
+        return redis.call("INCRBY", KEYS[1], tonumber(ARGV[1]) + tonumber(ARGV[2]) + tonumber(ARGV[3]))
+    "#;
+
+    let mut setup = srv.client();
+    let sha1: String = redis::cmd("SCRIPT")
+        .arg("LOAD")
+        .arg(script_one)
+        .query(&mut setup)
+        .unwrap();
+    let sha2: String = redis::cmd("SCRIPT")
+        .arg("LOAD")
+        .arg(script_two)
+        .query(&mut setup)
+        .unwrap();
+
+    const WORKERS: usize = 8;
+    const ITERS: usize = 80;
+    let barrier = Arc::new(Barrier::new(WORKERS + 1));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut handles = Vec::new();
+
+    for tid in 0..WORKERS {
+        let srv = Arc::clone(&srv);
+        let barrier = Arc::clone(&barrier);
+        let sha1 = sha1.clone();
+        let sha2 = sha2.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut c = srv.client();
+            let k1 = format!("distinct:{tid}:primary");
+            let k2 = format!("distinct:{tid}:secondary");
+            barrier.wait();
+            let mut expected = 0i64;
+            for iter in 0..ITERS {
+                if iter % 2 == 0 {
+                    let res = redis::cmd("EVALSHA")
+                        .arg(&sha1)
+                        .arg(1)
+                        .arg(&k1)
+                        .arg(iter as i64)
+                        .query::<i64>(&mut c);
+                    let val = match res {
+                        Ok(v) => v,
+                        Err(e) if e.code() == Some("NOSCRIPT") => redis::cmd("EVAL")
+                            .arg(script_one)
+                            .arg(1)
+                            .arg(&k1)
+                            .arg(iter as i64)
+                            .query::<i64>(&mut c)
+                            .unwrap(),
+                        Err(e) => panic!("unexpected EVALSHA error: {e}"),
+                    };
+                    expected += 1;
+                    assert_eq!(val, expected);
+                } else {
+                    let res = redis::cmd("EVALSHA")
+                        .arg(&sha2)
+                        .arg(2)
+                        .arg(&k1)
+                        .arg(&k2)
+                        .arg(1)
+                        .arg(2)
+                        .arg(3)
+                        .query::<i64>(&mut c);
+                    let val = match res {
+                        Ok(v) => v,
+                        Err(e) if e.code() == Some("NOSCRIPT") => redis::cmd("EVAL")
+                            .arg(script_two)
+                            .arg(2)
+                            .arg(&k1)
+                            .arg(&k2)
+                            .arg(1)
+                            .arg(2)
+                            .arg(3)
+                            .query::<i64>(&mut c)
+                            .unwrap(),
+                        Err(e) => panic!("unexpected EVALSHA error: {e}"),
+                    };
+                    expected += 6;
+                    assert_eq!(val, expected);
+                }
+            }
+            assert_eq!(c.get::<_, i64>(&k1).unwrap(), expected);
+        }));
+    }
+
+    let flusher = {
+        let srv = Arc::clone(&srv);
+        let barrier = Arc::clone(&barrier);
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            let mut c = srv.client();
+            barrier.wait();
+            while !done.load(Ordering::Relaxed) {
+                let ok: String = redis::cmd("SCRIPT").arg("FLUSH").query(&mut c).unwrap();
+                assert_eq!(ok, "OK");
+                std::thread::yield_now();
+            }
+        })
+    };
+
+    for h in handles {
+        h.join().unwrap();
+    }
+    done.store(true, Ordering::Relaxed);
+    flusher.join().unwrap();
+}
+
+#[test]
+fn acl_isolation_eval_ro_and_timeout_under_pool() {
+    // Also run a second independent server concurrently to verify engine_id VM isolation.
+    let other_srv = MultiThreadServer::start(&["--lua-time-limit", "500"]);
+    let srv = Arc::new(MultiThreadServer::start(&["--lua-time-limit", "40"]));
+
+    {
+        let mut other_c = other_srv.client();
+        let v: i64 = redis::Script::new("return 777")
+            .invoke(&mut other_c)
+            .unwrap();
+        assert_eq!(v, 777);
+    }
+
+    let mut admin = srv.raw();
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL",
+            b"SETUSER",
+            b"alice",
+            b"on",
+            b">passA",
+            b"~alice:*",
+            b"+@read",
+            b"+@write",
+            b"+@scripting",
+        ]),
+        b"+OK\r\n"
+    );
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL",
+            b"SETUSER",
+            b"bob",
+            b"on",
+            b">passB",
+            b"~bob:*",
+            b"+@read",
+            b"+@scripting",
+            b"-@write",
+        ]),
+        b"+OK\r\n"
+    );
+    assert_eq!(admin.cmd(&[b"SET", b"bob:secret", b"42"]), b"+OK\r\n");
+
+    let write_script = b"return redis.call('SET', KEYS[1], ARGV[1])";
+    let read_script = b"return redis.call('GET', KEYS[1])";
+    let cross_read = b"return redis.call('GET', 'bob:secret')";
+    let loop_script = b"while true do end";
+
+    let load_sha = |raw: &mut common::Raw, s: &[u8]| -> Vec<u8> {
+        let r = raw.cmd(&[b"SCRIPT", b"LOAD", s]);
+        assert!(r.starts_with(b"$40\r\n"), "bad sha reply: {r:?}");
+        r[5..45].to_vec()
+    };
+    let write_sha = load_sha(&mut admin, write_script);
+    let read_sha = load_sha(&mut admin, read_script);
+    let cross_sha = load_sha(&mut admin, cross_read);
+    let loop_sha = load_sha(&mut admin, loop_script);
+
+    let barrier = Arc::new(Barrier::new(6));
+    let mut handles = Vec::new();
+
+    for tid in 0..4 {
+        let srv = Arc::clone(&srv);
+        let barrier = Arc::clone(&barrier);
+        let write_sha = write_sha.clone();
+        let read_sha = read_sha.clone();
+        let cross_sha = cross_sha.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut c = srv.raw();
+            assert_eq!(c.cmd(&[b"AUTH", b"alice", b"passA"]), b"+OK\r\n");
+            let key = format!("alice:k{tid}");
+            barrier.wait();
+
+            for round in 0..20 {
+                let val = format!("v{round}");
+                assert_eq!(
+                    c.cmd(&[b"EVALSHA", &write_sha, b"1", key.as_bytes(), val.as_bytes(),]),
+                    b"+OK\r\n"
+                );
+                let expected_bulk = format!("${}\r\n{}\r\n", val.len(), val);
+                assert_eq!(
+                    c.cmd(&[b"EVALSHA_RO", &read_sha, b"1", key.as_bytes()]),
+                    expected_bulk.as_bytes()
+                );
+
+                // EVALSHA_RO must reject writes even for a user with +@write.
+                let ro_err = c.cmd(&[b"EVALSHA_RO", &write_sha, b"1", key.as_bytes(), b"mutated"]);
+                assert!(
+                    String::from_utf8_lossy(&ro_err)
+                        .contains("Write commands are not allowed from read-only scripts"),
+                    "expected read-only error, got: {}",
+                    String::from_utf8_lossy(&ro_err)
+                );
+
+                // Cross-tenant key access inside Lua must be rejected by ACL.
+                let acl_err = c.cmd(&[b"EVALSHA", &cross_sha, b"0"]);
+                let acl_msg = String::from_utf8_lossy(&acl_err);
+                assert!(
+                    acl_msg.contains("NOPERM"),
+                    "expected NOPERM, got: {acl_msg}"
+                );
+                // Cross-tenant key declared in KEYS must also be rejected upfront by ACL.
+                let direct_acl_err = c.cmd(&[b"EVALSHA", &read_sha, b"1", b"bob:secret"]);
+                assert!(
+                    direct_acl_err.starts_with(b"-NOPERM "),
+                    "expected -NOPERM, got: {}",
+                    String::from_utf8_lossy(&direct_acl_err)
+                );
+            }
+        }));
+    }
+
+    // Bob has read-only ACL and cannot write via EVAL/EVALSHA.
+    handles.push(std::thread::spawn({
+        let srv = Arc::clone(&srv);
+        let barrier = Arc::clone(&barrier);
+        let write_sha = write_sha.clone();
+        let read_sha = read_sha.clone();
+        move || {
+            let mut c = srv.raw();
+            assert_eq!(c.cmd(&[b"AUTH", b"bob", b"passB"]), b"+OK\r\n");
+            barrier.wait();
+            assert_eq!(
+                c.cmd(&[b"EVAL_RO", read_script, b"1", b"bob:secret"]),
+                b"$2\r\n42\r\n"
+            );
+            assert_eq!(
+                c.cmd(&[b"EVALSHA_RO", &read_sha, b"1", b"bob:secret"]),
+                b"$2\r\n42\r\n"
+            );
+            let deny = c.cmd(&[b"EVALSHA", &write_sha, b"1", b"bob:secret", b"99"]);
+            let deny_msg = String::from_utf8_lossy(&deny);
+            assert!(
+                deny_msg.contains("NOPERM"),
+                "expected NOPERM, got: {deny_msg}"
+            );
+            assert_eq!(c.cmd(&[b"GET", b"bob:secret"]), b"$2\r\n42\r\n");
+        }
+    }));
+
+    // Timeout enforcement under the VM pool.
+    handles.push(std::thread::spawn({
+        let srv = Arc::clone(&srv);
+        let barrier = Arc::clone(&barrier);
+        move || {
+            let mut c = srv.raw();
+            barrier.wait();
+            let err = c.cmd(&[b"EVALSHA", &loop_sha, b"0"]);
+            assert!(
+                String::from_utf8_lossy(&err).contains("lua-time-limit"),
+                "expected timeout, got: {}",
+                String::from_utf8_lossy(&err)
+            );
+            assert_eq!(c.cmd(&[b"PING"]), b"+PONG\r\n");
+        }
+    }));
+
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    // Other independent server instance remains completely unaffected.
+    let mut other_c = other_srv.client();
+    let v: i64 = redis::Script::new("return 777")
+        .invoke(&mut other_c)
+        .unwrap();
+    assert_eq!(v, 777);
+}

@@ -3,18 +3,27 @@
 use crate::commands::{self, Ctx, Session, Shared};
 use crate::protocol::{Args, reply};
 use crate::store::Clock;
+use crate::util::parse_i64;
+use ahash::RandomState;
+use hashbrown::HashMap;
 use mlua::{
     Function, HookTriggers, Lua, LuaOptions, MultiValue, RegistryKey, StdLib, Table, Value, VmState,
 };
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::io::Write as _;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
+use std::time::Instant;
 
 const MAX_NESTING_DEPTH: usize = 128;
 const HOOK_INSTRUCTION_INTERVAL: u32 = 10_000;
+const KEY_LOCK_STRIPES: usize = 256;
+
+static NEXT_ENGINE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Computes the raw 20-byte SHA-1 digest of `script`.
 pub fn sha1_bytes(script: &[u8]) -> [u8; 20] {
@@ -60,7 +69,7 @@ pub fn parse_sha1_hex(s: &[u8]) -> Option<[u8; 20]> {
 /// Thread-safe cache of Lua script sources keyed by SHA-1 digest.
 #[derive(Default)]
 pub struct ScriptCache {
-    scripts: RwLock<HashMap<[u8; 20], Vec<u8>>>,
+    scripts: RwLock<HashMap<[u8; 20], Vec<u8>, RandomState>>,
     epoch: AtomicU64,
 }
 
@@ -79,26 +88,160 @@ impl ScriptCache {
 
     pub fn flush(&self) {
         self.scripts.write().clear();
-        self.epoch.fetch_add(1, Relaxed);
+        self.epoch.fetch_add(1, Release);
     }
 
     pub fn epoch(&self) -> u64 {
-        self.epoch.load(Relaxed)
+        self.epoch.load(Acquire)
     }
 }
 
-/// Serialized sandboxed Lua 5.1 execution engine shared across connections.
+#[repr(align(128))]
+struct PaddedMutex(Mutex<()>);
+
+struct KeyLockStripes {
+    stripes: Box<[PaddedMutex]>,
+    fallback: PaddedMutex,
+}
+
+#[allow(dead_code)]
+enum KeyLockGuard<'a> {
+    None,
+    Single(MutexGuard<'a, ()>),
+    Pair(MutexGuard<'a, ()>, MutexGuard<'a, ()>),
+    Many(Vec<MutexGuard<'a, ()>>),
+}
+
+#[inline]
+fn stripe_index(key: &[u8]) -> usize {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in key {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    (h as usize) & (KEY_LOCK_STRIPES - 1)
+}
+
+impl KeyLockStripes {
+    fn new() -> Self {
+        let stripes = (0..KEY_LOCK_STRIPES)
+            .map(|_| PaddedMutex(Mutex::new(())))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            stripes,
+            fallback: PaddedMutex(Mutex::new(())),
+        }
+    }
+
+    fn lock(&self, eval_args: &EvalArgs<'_>) -> KeyLockGuard<'_> {
+        match eval_args.keys {
+            [] => {
+                if eval_args.read_only {
+                    KeyLockGuard::None
+                } else {
+                    KeyLockGuard::Single(self.fallback.0.lock())
+                }
+            }
+            [k] => KeyLockGuard::Single(self.stripes[stripe_index(k)].0.lock()),
+            [k1, k2] => {
+                let a = stripe_index(k1);
+                let b = stripe_index(k2);
+                if a == b {
+                    KeyLockGuard::Single(self.stripes[a].0.lock())
+                } else if a < b {
+                    KeyLockGuard::Pair(self.stripes[a].0.lock(), self.stripes[b].0.lock())
+                } else {
+                    KeyLockGuard::Pair(self.stripes[b].0.lock(), self.stripes[a].0.lock())
+                }
+            }
+            keys => {
+                // Deduplicate and lock in strictly ascending stripe order to prevent deadlocks.
+                let mut bits = [0u64; KEY_LOCK_STRIPES / 64];
+                for k in keys {
+                    let idx = stripe_index(k);
+                    bits[idx >> 6] |= 1u64 << (idx & 63);
+                }
+                let mut guards = Vec::with_capacity(keys.len().min(KEY_LOCK_STRIPES));
+                for (word_idx, &word) in bits.iter().enumerate() {
+                    let mut w = word;
+                    while w != 0 {
+                        let tz = w.trailing_zeros() as usize;
+                        let idx = (word_idx << 6) | tz;
+                        guards.push(self.stripes[idx].0.lock());
+                        w &= w - 1;
+                    }
+                }
+                KeyLockGuard::Many(guards)
+            }
+        }
+    }
+}
+
+/// Sandboxed Lua 5.1 execution engine using per-thread VMs and striped key locks.
 pub struct LuaEngine {
-    inner: Mutex<Option<LuaInner>>,
+    engine_id: u64,
+    alive: Arc<AtomicBool>,
+    key_locks: KeyLockStripes,
     pub cache: ScriptCache,
     pub time_limit_ms: AtomicU64,
+}
+
+impl Drop for LuaEngine {
+    fn drop(&mut self) {
+        self.alive.store(false, Relaxed);
+    }
+}
+
+struct TimeoutState {
+    start: Instant,
+    deadline_ns: AtomicU64,
+    limit_ms: AtomicU64,
+    timed_out: AtomicBool,
+}
+
+struct LuaScratch {
+    arg_buf: Vec<u8>,
+    arg_ranges: Vec<(usize, usize)>,
+    sub_out: Vec<u8>,
+}
+
+impl LuaScratch {
+    fn new() -> Self {
+        Self {
+            arg_buf: Vec::with_capacity(128),
+            arg_ranges: Vec::with_capacity(8),
+            sub_out: Vec::with_capacity(128),
+        }
+    }
 }
 
 struct LuaInner {
     lua: Lua,
     epoch: u64,
-    compiled: HashMap<[u8; 20], RegistryKey>,
-    timed_out: Arc<AtomicBool>,
+    compiled: HashMap<[u8; 20], RegistryKey, RandomState>,
+    timeout: Arc<TimeoutState>,
+    hook_installed: bool,
+    keys_tbl: Table,
+    argv_tbl: Table,
+    prev_keys_len: usize,
+    prev_argv_len: usize,
+    env_mt: Table,
+    redis_tbl: Table,
+    scratch: LuaScratch,
+}
+
+struct ThreadVmSlot {
+    engine_id: u64,
+    alive: Arc<AtomicBool>,
+    inner: LuaInner,
+}
+
+thread_local! {
+    static THREAD_VMS: RefCell<Vec<ThreadVmSlot>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Inputs for a single Lua script invocation.
@@ -111,45 +254,75 @@ pub struct EvalArgs<'a> {
 impl LuaEngine {
     pub fn new(time_limit_ms: u64) -> Self {
         Self {
-            inner: Mutex::new(None),
+            engine_id: NEXT_ENGINE_ID.fetch_add(1, Relaxed),
+            alive: Arc::new(AtomicBool::new(true)),
+            key_locks: KeyLockStripes::new(),
             cache: ScriptCache::default(),
             time_limit_ms: AtomicU64::new(time_limit_ms),
         }
     }
 
+    fn with_thread_vm<R>(
+        &self,
+        f: impl FnOnce(&mut LuaInner) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let cache_epoch = self.cache.epoch();
+        THREAD_VMS.with(|cell| {
+            let mut vms = cell.borrow_mut();
+            let pos = if let Some(idx) = vms.iter().position(|s| s.engine_id == self.engine_id) {
+                idx
+            } else {
+                vms.retain(|s| s.alive.load(Relaxed));
+                let inner =
+                    LuaInner::new(cache_epoch).map_err(|e| format!("ERR Lua init failed: {e}"))?;
+                vms.push(ThreadVmSlot {
+                    engine_id: self.engine_id,
+                    alive: Arc::clone(&self.alive),
+                    inner,
+                });
+                vms.len() - 1
+            };
+            let inner = &mut vms[pos].inner;
+            if inner.epoch != cache_epoch {
+                inner.compiled.clear();
+                inner.epoch = cache_epoch;
+            }
+            f(inner)
+        })
+    }
+
     /// Compiles and caches a script via `SCRIPT LOAD`, returning its 40-char hex SHA-1.
     pub fn load_script(&self, script: &[u8]) -> Result<String, String> {
         let sha1 = sha1_bytes(script);
-        let mut guard = self.inner.lock();
-        let inner = ensure_inner(&mut guard, self.cache.epoch())?;
-        let chunk_name = format!("@user_script_{}", format_sha1(&sha1));
-        let func = inner
-            .lua
-            .load(script)
-            .set_name(chunk_name)
-            .into_function()
-            .map_err(|e| format!("ERR Error compiling script (new function): {e}"))?;
-        let key = inner
-            .lua
-            .create_registry_value(func)
-            .map_err(|e| format!("ERR Error caching script: {e}"))?;
-        inner.compiled.insert(sha1, key);
+        let sha_hex = format_sha1(&sha1);
+        self.with_thread_vm(|inner| {
+            let chunk_name = format!("@user_script_{sha_hex}");
+            let func = inner
+                .lua
+                .load(script)
+                .set_name(chunk_name)
+                .into_function()
+                .map_err(|e| format!("ERR Error compiling script (new function): {e}"))?;
+            let key = inner
+                .lua
+                .create_registry_value(func)
+                .map_err(|e| format!("ERR Error caching script: {e}"))?;
+            inner.compiled.insert(sha1, key);
+            Ok(())
+        })?;
         self.cache.insert(sha1, script.to_vec());
-        Ok(format_sha1(&sha1))
+        Ok(sha_hex)
     }
 
-    /// Executes a script (caching it by SHA-1) atomically under the engine lock.
+    /// Executes a script (caching it by SHA-1) atomically across overlapping keys.
     pub fn eval(&self, c: &mut Ctx<'_>, script: &[u8], eval_args: EvalArgs<'_>) {
         let sha1 = sha1_bytes(script);
         self.eval_with_sha1(c, sha1, Some(script), eval_args);
     }
 
-    /// Executes a previously cached script by SHA-1 atomically under the engine lock.
+    /// Executes a previously cached script by SHA-1 atomically across overlapping keys.
     pub fn eval_sha1(&self, c: &mut Ctx<'_>, sha1: [u8; 20], eval_args: EvalArgs<'_>) {
-        let Some(script) = self.cache.get(&sha1) else {
-            return reply::error(c.out, "NOSCRIPT No matching script. Please use EVAL.");
-        };
-        self.eval_with_sha1(c, sha1, Some(&script), eval_args);
+        self.eval_with_sha1(c, sha1, None, eval_args);
     }
 
     fn eval_with_sha1(
@@ -160,77 +333,106 @@ impl LuaEngine {
         eval_args: EvalArgs<'_>,
     ) {
         let limit_ms = self.time_limit_ms.load(Relaxed);
-        let mut guard = self.inner.lock();
-        let inner = match ensure_inner(&mut guard, self.cache.epoch()) {
-            Ok(inner) => inner,
-            Err(msg) => return reply::error(c.out, &msg),
-        };
-
-        let sha_hex = format_sha1(&sha1);
-        let func: Function = if let Some(key) = inner.compiled.get(&sha1) {
-            match inner.lua.registry_value::<Function>(key) {
-                Ok(f) => f,
-                Err(e) => return reply::error(c.out, &format!("ERR Error loading script: {e}")),
-            }
-        } else {
-            let Some(script) = source else {
-                return reply::error(c.out, "NOSCRIPT No matching script. Please use EVAL.");
-            };
-            let chunk_name = format!("@user_script_{sha_hex}");
-            let f = match inner.lua.load(script).set_name(chunk_name).into_function() {
-                Ok(f) => f,
-                Err(e) => {
-                    return reply::error(
-                        c.out,
-                        &format!("ERR Error compiling script (new function): {e}"),
-                    );
+        let res = self.with_thread_vm(|inner| {
+            let mut sha_hex: Option<String> = None;
+            let func: Function = if let Some(key) = inner.compiled.get(&sha1) {
+                match inner.lua.registry_value::<Function>(key) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        reply::error(c.out, &format!("ERR Error loading script: {e}"));
+                        return Ok(());
+                    }
                 }
+            } else {
+                let owned_source;
+                let script = match source {
+                    Some(s) => s,
+                    None => match self.cache.get(&sha1) {
+                        Some(cached) => {
+                            owned_source = cached;
+                            &owned_source
+                        }
+                        None => {
+                            reply::error(c.out, "NOSCRIPT No matching script. Please use EVAL.");
+                            return Ok(());
+                        }
+                    },
+                };
+                let hex = format_sha1(&sha1);
+                let chunk_name = format!("@user_script_{hex}");
+                sha_hex = Some(hex);
+                let f = match inner.lua.load(script).set_name(chunk_name).into_function() {
+                    Ok(f) => f,
+                    Err(e) => {
+                        reply::error(
+                            c.out,
+                            &format!("ERR Error compiling script (new function): {e}"),
+                        );
+                        return Ok(());
+                    }
+                };
+                if let Ok(key) = inner.lua.create_registry_value(f.clone()) {
+                    inner.compiled.insert(sha1, key);
+                }
+                if source.is_some() && !self.cache.exists(&sha1) {
+                    self.cache.insert(sha1, script.to_vec());
+                }
+                f
             };
-            if let Ok(key) = inner.lua.create_registry_value(f.clone()) {
-                inner.compiled.insert(sha1, key);
+
+            let _key_guard = self.key_locks.lock(&eval_args);
+            let result = run_sandboxed(inner, func, c, eval_args, limit_ms);
+            drop(_key_guard);
+
+            if let Err(err) = result {
+                let hex = sha_hex.unwrap_or_else(|| format_sha1(&sha1));
+                reply::error(c.out, &format_script_error(&err, &hex));
             }
-            self.cache.insert(sha1, script.to_vec());
-            f
-        };
+            Ok(())
+        });
 
-        let resp3 = c.session.resp3;
-        let result = run_sandboxed(inner, func, c, eval_args, limit_ms);
-
-        match result {
-            Ok(val) => val.write(c.out, resp3),
-            Err(err) => reply::error(c.out, &format_script_error(&err, &sha_hex)),
+        if let Err(msg) = res {
+            reply::error(c.out, &msg);
         }
     }
-}
-
-fn ensure_inner(slot: &mut Option<LuaInner>, cache_epoch: u64) -> Result<&mut LuaInner, String> {
-    if slot.is_none() {
-        *slot = Some(LuaInner::new(cache_epoch).map_err(|e| format!("ERR Lua init failed: {e}"))?);
-    }
-    let inner = slot.as_mut().expect("just initialized");
-    if inner.epoch != cache_epoch {
-        inner.compiled.clear();
-        inner.epoch = cache_epoch;
-    }
-    Ok(inner)
 }
 
 impl LuaInner {
     fn new(epoch: u64) -> mlua::Result<Self> {
         let libs = StdLib::TABLE | StdLib::STRING | StdLib::MATH;
         let lua = Lua::new_with(libs, LuaOptions::default())?;
-        let timed_out = Arc::new(AtomicBool::new(false));
-        configure_sandbox(&lua, &timed_out)?;
+        let timeout = Arc::new(TimeoutState {
+            start: Instant::now(),
+            deadline_ns: AtomicU64::new(u64::MAX),
+            limit_ms: AtomicU64::new(0),
+            timed_out: AtomicBool::new(false),
+        });
+        let redis_tbl = configure_sandbox(&lua, &timeout)?;
+        let globals = lua.globals();
+        let keys_tbl = lua.create_table()?;
+        let argv_tbl = lua.create_table()?;
+        globals.raw_set("KEYS", keys_tbl.clone())?;
+        globals.raw_set("ARGV", argv_tbl.clone())?;
+        let env_mt = lua.create_table_with_capacity(0, 1)?;
+        env_mt.raw_set("__index", globals)?;
         Ok(Self {
             lua,
             epoch,
-            compiled: HashMap::new(),
-            timed_out,
+            compiled: HashMap::with_hasher(RandomState::new()),
+            timeout,
+            hook_installed: false,
+            keys_tbl,
+            argv_tbl,
+            prev_keys_len: 0,
+            prev_argv_len: 0,
+            env_mt,
+            redis_tbl,
+            scratch: LuaScratch::new(),
         })
     }
 }
 
-fn configure_sandbox(lua: &Lua, timed_out: &Arc<AtomicBool>) -> mlua::Result<()> {
+fn configure_sandbox(lua: &Lua, timeout: &Arc<TimeoutState>) -> mlua::Result<Table> {
     let globals = lua.globals();
     for forbidden in [
         "dofile", "loadfile", "io", "os", "package", "debug", "require", "module",
@@ -240,11 +442,11 @@ fn configure_sandbox(lua: &Lua, timed_out: &Arc<AtomicBool>) -> mlua::Result<()>
 
     // Wrap pcall/xpcall so an execution timeout cannot be caught and swallowed inside Lua.
     let orig_pcall: Function = globals.get("pcall")?;
-    let flag = Arc::clone(timed_out);
+    let state = Arc::clone(timeout);
     let safe_pcall =
         lua.create_function(move |_, args: MultiValue| -> mlua::Result<MultiValue> {
             let res: MultiValue = orig_pcall.call(args)?;
-            if flag.load(Relaxed) {
+            if state.timed_out.load(Relaxed) {
                 return Err(mlua::Error::RuntimeError(
                     "Script exceeded lua-time-limit".to_string(),
                 ));
@@ -254,11 +456,11 @@ fn configure_sandbox(lua: &Lua, timed_out: &Arc<AtomicBool>) -> mlua::Result<()>
     globals.set("pcall", safe_pcall)?;
 
     let orig_xpcall: Function = globals.get("xpcall")?;
-    let flag = Arc::clone(timed_out);
+    let state = Arc::clone(timeout);
     let safe_xpcall =
         lua.create_function(move |_, args: MultiValue| -> mlua::Result<MultiValue> {
             let res: MultiValue = orig_xpcall.call(args)?;
-            if flag.load(Relaxed) {
+            if state.timed_out.load(Relaxed) {
                 return Err(mlua::Error::RuntimeError(
                     "Script exceeded lua-time-limit".to_string(),
                 ));
@@ -269,16 +471,9 @@ fn configure_sandbox(lua: &Lua, timed_out: &Arc<AtomicBool>) -> mlua::Result<()>
 
     globals.set("bit", build_bit_lib(lua)?)?;
     globals.set("cjson", build_cjson_lib(lua)?)?;
-    globals.set("redis", build_redis_lib(lua)?)?;
-    Ok(())
-}
-
-struct HookGuard<'a>(&'a Lua);
-
-impl Drop for HookGuard<'_> {
-    fn drop(&mut self) {
-        self.0.remove_hook();
-    }
+    let redis_tbl = build_redis_lib(lua)?;
+    globals.set("redis", redis_tbl.clone())?;
+    Ok(redis_tbl)
 }
 
 struct ScriptExecCtx<'a> {
@@ -286,89 +481,105 @@ struct ScriptExecCtx<'a> {
     session: &'a mut Session,
     clock: Clock,
     read_only: bool,
+    scratch: &'a mut LuaScratch,
 }
 
 fn run_sandboxed(
-    inner: &LuaInner,
+    inner: &mut LuaInner,
     func: Function,
     c: &mut Ctx<'_>,
     eval_args: EvalArgs<'_>,
     limit_ms: u64,
-) -> Result<RespValue, mlua::Error> {
+) -> Result<(), mlua::Error> {
     let lua = &inner.lua;
-    inner.timed_out.store(false, Relaxed);
+    inner.timeout.timed_out.store(false, Relaxed);
 
-    let keys_tbl = lua.create_table_with_capacity(eval_args.keys.len(), 0)?;
     for (i, k) in eval_args.keys.iter().enumerate() {
-        keys_tbl.raw_set(i + 1, lua.create_string(k)?)?;
+        inner.keys_tbl.raw_set(i + 1, lua.create_string(k)?)?;
     }
-    let argv_tbl = lua.create_table_with_capacity(eval_args.argv.len(), 0)?;
-    for (i, a) in eval_args.argv.iter().enumerate() {
-        argv_tbl.raw_set(i + 1, lua.create_string(a)?)?;
+    for i in (eval_args.keys.len() + 1)..=inner.prev_keys_len {
+        inner.keys_tbl.raw_set(i, Value::Nil)?;
     }
+    inner.prev_keys_len = eval_args.keys.len();
 
-    let globals = lua.globals();
-    globals.set("KEYS", keys_tbl.clone())?;
-    globals.set("ARGV", argv_tbl.clone())?;
+    for (i, a) in eval_args.argv.iter().enumerate() {
+        inner.argv_tbl.raw_set(i + 1, lua.create_string(a)?)?;
+    }
+    for i in (eval_args.argv.len() + 1)..=inner.prev_argv_len {
+        inner.argv_tbl.raw_set(i, Value::Nil)?;
+    }
+    inner.prev_argv_len = eval_args.argv.len();
 
     // Per-invocation environment table prevents globals written by one script from leaking to the next.
     let env = lua.create_table()?;
-    env.set("KEYS", keys_tbl)?;
-    env.set("ARGV", argv_tbl)?;
-    let mt = lua.create_table()?;
-    mt.set("__index", globals.clone())?;
-    env.set_metatable(Some(mt))?;
+    env.set_metatable(Some(inner.env_mt.clone()))?;
     func.set_environment(env)?;
 
-    let _hook_guard = if limit_ms > 0 {
-        let deadline = Instant::now() + Duration::from_millis(limit_ms);
-        let flag = Arc::clone(&inner.timed_out);
-        lua.set_hook(
-            HookTriggers::new().every_nth_instruction(HOOK_INSTRUCTION_INTERVAL),
-            move |_lua, _debug| {
-                if Instant::now() >= deadline {
-                    flag.store(true, Relaxed);
-                    Err(mlua::Error::RuntimeError(format!(
-                        "Script exceeded lua-time-limit ({limit_ms} ms)"
-                    )))
-                } else {
-                    Ok(VmState::Continue)
-                }
-            },
-        )?;
-        Some(HookGuard(lua))
-    } else {
-        None
-    };
+    if limit_ms > 0 {
+        let now_ns = inner.timeout.start.elapsed().as_nanos() as u64;
+        let deadline_ns = now_ns.saturating_add(limit_ms.saturating_mul(1_000_000));
+        inner.timeout.limit_ms.store(limit_ms, Relaxed);
+        inner.timeout.deadline_ns.store(deadline_ns, Relaxed);
+        if !inner.hook_installed {
+            let state = Arc::clone(&inner.timeout);
+            lua.set_hook(
+                HookTriggers::new().every_nth_instruction(HOOK_INSTRUCTION_INTERVAL),
+                move |_lua, _debug| {
+                    let limit = state.limit_ms.load(Relaxed);
+                    if limit == 0 {
+                        return Ok(VmState::Continue);
+                    }
+                    let elapsed_ns = state.start.elapsed().as_nanos() as u64;
+                    if elapsed_ns >= state.deadline_ns.load(Relaxed) {
+                        state.timed_out.store(true, Relaxed);
+                        Err(mlua::Error::RuntimeError(format!(
+                            "Script exceeded lua-time-limit ({limit} ms)"
+                        )))
+                    } else {
+                        Ok(VmState::Continue)
+                    }
+                },
+            )?;
+            inner.hook_installed = true;
+        }
+    } else if inner.hook_installed {
+        lua.remove_hook();
+        inner.hook_installed = false;
+    }
 
+    let resp3 = c.session.resp3;
+    let out = &mut *c.out;
     let exec_ctx = RefCell::new(ScriptExecCtx {
         shared: c.shared,
         session: c.session,
         clock: c.clock,
         read_only: eval_args.read_only,
+        scratch: &mut inner.scratch,
     });
+    let redis_tbl = &inner.redis_tbl;
 
-    let ret = lua.scope(|scope| {
-        let redis_tbl: Table = globals.get("redis")?;
+    lua.scope(|scope| {
         let call_fn = scope.create_function_mut(|lua, args: MultiValue| {
             dispatch_redis_call(lua, &exec_ctx, args, false)
         })?;
         let pcall_fn = scope.create_function_mut(|lua, args: MultiValue| {
             dispatch_redis_call(lua, &exec_ctx, args, true)
         })?;
-        redis_tbl.set("call", call_fn)?;
-        redis_tbl.set("pcall", pcall_fn)?;
+        redis_tbl.raw_set("call", call_fn)?;
+        redis_tbl.raw_set("pcall", pcall_fn)?;
 
         let result = func.call::<Value>(());
-        let _ = redis_tbl.set("call", Value::Nil);
-        let _ = redis_tbl.set("pcall", Value::Nil);
+        let _ = redis_tbl.raw_set("call", Value::Nil);
+        let _ = redis_tbl.raw_set("pcall", Value::Nil);
         let value = result?;
-        lua_to_resp(&value, 0)
-    });
 
-    let _ = globals.set("KEYS", Value::Nil);
-    let _ = globals.set("ARGV", Value::Nil);
-    ret
+        let saved_len = out.len();
+        if let Err(err) = write_lua_as_resp(&value, out, resp3, 0) {
+            out.truncate(saved_len);
+            return Err(err);
+        }
+        Ok(())
+    })
 }
 
 fn dispatch_redis_call(
@@ -383,11 +594,18 @@ fn dispatch_redis_call(
         ));
     }
 
-    let mut raw_args: Vec<Vec<u8>> = Vec::with_capacity(args.len());
+    let mut ctx = ctx_cell.borrow_mut();
+    ctx.scratch.arg_buf.clear();
+    ctx.scratch.arg_ranges.clear();
+
     for val in args {
+        let start = ctx.scratch.arg_buf.len();
         match val {
-            Value::String(s) => raw_args.push(s.as_bytes().to_vec()),
-            Value::Integer(i) => raw_args.push(itoa::Buffer::new().format(i).as_bytes().to_vec()),
+            Value::String(s) => ctx.scratch.arg_buf.extend_from_slice(&s.as_bytes()),
+            Value::Integer(i) => ctx
+                .scratch
+                .arg_buf
+                .extend_from_slice(itoa::Buffer::new().format(i).as_bytes()),
             Value::Number(n) => {
                 if !n.is_finite() {
                     return Err(mlua::Error::RuntimeError(
@@ -395,9 +613,11 @@ fn dispatch_redis_call(
                     ));
                 }
                 if n.fract() == 0.0 && n >= (i64::MIN as f64) && n <= (i64::MAX as f64) {
-                    raw_args.push(itoa::Buffer::new().format(n as i64).as_bytes().to_vec());
+                    ctx.scratch
+                        .arg_buf
+                        .extend_from_slice(itoa::Buffer::new().format(n as i64).as_bytes());
                 } else {
-                    raw_args.push(n.to_string().into_bytes());
+                    let _ = write!(&mut ctx.scratch.arg_buf, "{n}");
                 }
             }
             _ => {
@@ -406,10 +626,26 @@ fn dispatch_redis_call(
                 ));
             }
         }
+        let end = ctx.scratch.arg_buf.len();
+        ctx.scratch.arg_ranges.push((start, end));
     }
 
-    let cmd_upper: Vec<u8> = raw_args[0].iter().map(u8::to_ascii_uppercase).collect();
-    if is_forbidden_in_script(&cmd_upper) {
+    let (first_s, first_e) = ctx.scratch.arg_ranges[0];
+    let cmd_raw = &ctx.scratch.arg_buf[first_s..first_e];
+    let mut upper_stack = [0u8; 32];
+    let mut upper_heap = Vec::new();
+    let cmd_upper: &[u8] = if cmd_raw.len() <= upper_stack.len() {
+        for (d, s) in upper_stack.iter_mut().zip(cmd_raw) {
+            *d = s.to_ascii_uppercase();
+        }
+        &upper_stack[..cmd_raw.len()]
+    } else {
+        upper_heap.extend(cmd_raw.iter().map(u8::to_ascii_uppercase));
+        &upper_heap
+    };
+
+    if is_forbidden_in_script(cmd_upper) {
+        drop(ctx);
         let msg = "ERR This Redis command is not allowed from script";
         return if is_pcall {
             make_status_or_error_table(lua, "err", msg.as_bytes())
@@ -418,17 +654,9 @@ fn dispatch_redis_call(
         };
     }
 
-    let mut buf = Vec::new();
-    let mut ranges = Vec::with_capacity(raw_args.len());
-    for a in &raw_args {
-        let start = buf.len();
-        buf.extend_from_slice(a);
-        ranges.push((start, buf.len()));
-    }
-    let cmd_args = Args::new(&buf, &ranges);
-
-    let mut ctx = ctx_cell.borrow_mut();
-    if ctx.read_only && is_write_command(&cmd_upper, &cmd_args) {
+    let cmd_args = Args::new(&ctx.scratch.arg_buf, &ctx.scratch.arg_ranges);
+    if ctx.read_only && is_write_command(cmd_upper, &cmd_args) {
+        drop(ctx);
         let msg = "ERR Write commands are not allowed from read-only scripts.";
         return if is_pcall {
             make_status_or_error_table(lua, "err", msg.as_bytes())
@@ -437,20 +665,29 @@ fn dispatch_redis_call(
         };
     }
 
-    let mut sub_out = Vec::with_capacity(128);
-    let saved_resp3 = ctx.session.resp3;
     let shared = ctx.shared;
     let clock = ctx.clock;
+    let saved_resp3 = ctx.session.resp3;
     ctx.session.resp3 = false;
-    commands::execute(shared, ctx.session, &cmd_args, clock, &mut sub_out);
-    ctx.session.resp3 = saved_resp3;
-    drop(ctx);
+    ctx.scratch.sub_out.clear();
+    let ctx_ref = &mut *ctx;
+    {
+        let cmd_args = Args::new(&ctx_ref.scratch.arg_buf, &ctx_ref.scratch.arg_ranges);
+        commands::execute(
+            shared,
+            ctx_ref.session,
+            &cmd_args,
+            clock,
+            &mut ctx_ref.scratch.sub_out,
+        );
+    }
+    ctx_ref.session.resp3 = saved_resp3;
 
-    if sub_out.is_empty() {
+    if ctx_ref.scratch.sub_out.is_empty() {
         return Ok(Value::Boolean(false));
     }
     let mut pos = 0;
-    resp_to_lua(lua, &sub_out, &mut pos, is_pcall, false)
+    resp_to_lua(lua, &ctx_ref.scratch.sub_out, &mut pos, is_pcall, false)
 }
 
 fn is_forbidden_in_script(cmd: &[u8]) -> bool {
@@ -517,16 +754,22 @@ fn make_status_or_error_table(lua: &Lua, field: &str, msg: &[u8]) -> mlua::Resul
     Ok(Value::Table(tbl))
 }
 
+#[inline]
 fn read_line<'a>(buf: &'a [u8], pos: &mut usize) -> mlua::Result<&'a [u8]> {
     let rest = &buf[*pos..];
-    let Some(idx) = rest.windows(2).position(|w| w == b"\r\n") else {
-        return Err(mlua::Error::RuntimeError(
-            "malformed RESP reply in script".to_string(),
-        ));
-    };
-    let line = &rest[..idx];
-    *pos += idx + 2;
-    Ok(line)
+    let mut off = 0;
+    while let Some(idx) = memchr::memchr(b'\r', &rest[off..]) {
+        let cr = off + idx;
+        if cr + 1 < rest.len() && rest[cr + 1] == b'\n' {
+            let line = &rest[..cr];
+            *pos += cr + 2;
+            return Ok(line);
+        }
+        off = cr + 1;
+    }
+    Err(mlua::Error::RuntimeError(
+        "malformed RESP reply in script".to_string(),
+    ))
 }
 
 fn resp_to_lua(
@@ -558,9 +801,7 @@ fn resp_to_lua(
         }
         b':' => {
             let line = read_line(buf, pos)?;
-            let n: i64 = std::str::from_utf8(line)
-                .ok()
-                .and_then(|s| s.parse().ok())
+            let n = parse_i64(line)
                 .ok_or_else(|| mlua::Error::RuntimeError("invalid integer reply".to_string()))?;
             Ok(Value::Integer(n as mlua::Integer))
         }
@@ -570,9 +811,7 @@ fn resp_to_lua(
         }
         b'$' => {
             let line = read_line(buf, pos)?;
-            let len: isize = std::str::from_utf8(line)
-                .ok()
-                .and_then(|s| s.parse().ok())
+            let len = parse_i64(line)
                 .ok_or_else(|| mlua::Error::RuntimeError("invalid bulk length".to_string()))?;
             if len < 0 {
                 return Ok(Value::Boolean(false));
@@ -589,9 +828,7 @@ fn resp_to_lua(
         }
         b'*' => {
             let line = read_line(buf, pos)?;
-            let len: isize = std::str::from_utf8(line)
-                .ok()
-                .and_then(|s| s.parse().ok())
+            let len = parse_i64(line)
                 .ok_or_else(|| mlua::Error::RuntimeError("invalid array length".to_string()))?;
             if len < 0 {
                 return Ok(Value::Boolean(false));
@@ -610,76 +847,63 @@ fn resp_to_lua(
     }
 }
 
-enum RespValue {
-    Null,
-    Int(i64),
-    Bulk(Vec<u8>),
-    Simple(Vec<u8>),
-    Error(String),
-    Array(Vec<RespValue>),
-}
-
-impl RespValue {
-    fn write(&self, out: &mut Vec<u8>, resp3: bool) {
-        match self {
-            Self::Null => reply::null(out, resp3),
-            Self::Int(n) => reply::int(out, *n),
-            Self::Bulk(b) => reply::bulk(out, b),
-            Self::Simple(s) => reply::simple(out, s),
-            Self::Error(msg) => reply::error(out, msg),
-            Self::Array(items) => {
-                reply::array(out, items.len());
-                for item in items {
-                    item.write(out, resp3);
-                }
-            }
-        }
+fn push_sanitized_line(out: &mut Vec<u8>, prefix: u8, bytes: &[u8]) {
+    out.push(prefix);
+    if memchr::memchr2(b'\r', b'\n', bytes).is_none() {
+        out.extend_from_slice(bytes);
+    } else {
+        out.extend(
+            bytes
+                .iter()
+                .map(|&b| if b == b'\r' || b == b'\n' { b' ' } else { b }),
+        );
     }
+    out.extend_from_slice(b"\r\n");
 }
 
-fn sanitize_line_bytes(bytes: &[u8]) -> Vec<u8> {
-    bytes
-        .iter()
-        .map(|&b| if b == b'\r' || b == b'\n' { b' ' } else { b })
-        .collect()
-}
-
-fn lua_to_resp(val: &Value, depth: usize) -> mlua::Result<RespValue> {
+fn write_lua_as_resp(
+    val: &Value,
+    out: &mut Vec<u8>,
+    resp3: bool,
+    depth: usize,
+) -> mlua::Result<()> {
     if depth >= MAX_NESTING_DEPTH {
         return Err(mlua::Error::RuntimeError(
             "Lua return table exceeds maximum nesting depth".to_string(),
         ));
     }
     match val {
-        Value::Nil | Value::Boolean(false) => Ok(RespValue::Null),
-        Value::Boolean(true) => Ok(RespValue::Int(1)),
-        Value::Integer(i) => Ok(RespValue::Int(*i)),
-        Value::Number(n) => Ok(RespValue::Int(*n as i64)),
-        Value::String(s) => Ok(RespValue::Bulk(s.as_bytes().to_vec())),
+        Value::Nil | Value::Boolean(false) => reply::null(out, resp3),
+        Value::Boolean(true) => reply::int(out, 1),
+        Value::Integer(i) => reply::int(out, *i),
+        Value::Number(n) => reply::int(out, *n as i64),
+        Value::String(s) => reply::bulk(out, &s.as_bytes()),
         Value::Table(t) => {
             if let Value::String(err) = t.raw_get::<Value>("err")? {
-                let clean = sanitize_line_bytes(&err.as_bytes());
-                return Ok(RespValue::Error(
-                    String::from_utf8_lossy(&clean).into_owned(),
-                ));
+                push_sanitized_line(out, b'-', &err.as_bytes());
+                return Ok(());
             }
             if let Value::String(ok) = t.raw_get::<Value>("ok")? {
-                return Ok(RespValue::Simple(sanitize_line_bytes(&ok.as_bytes())));
+                push_sanitized_line(out, b'+', &ok.as_bytes());
+                return Ok(());
             }
-            let mut items = Vec::new();
-            let mut idx: i64 = 1;
+            let mut len: i64 = 0;
             loop {
-                let elem: Value = t.raw_get(idx)?;
+                let elem: Value = t.raw_get(len + 1)?;
                 if matches!(elem, Value::Nil) {
                     break;
                 }
-                items.push(lua_to_resp(&elem, depth + 1)?);
-                idx += 1;
+                len += 1;
             }
-            Ok(RespValue::Array(items))
+            reply::array(out, len as usize);
+            for idx in 1..=len {
+                let elem: Value = t.raw_get(idx)?;
+                write_lua_as_resp(&elem, out, resp3, depth + 1)?;
+            }
         }
-        _ => Ok(RespValue::Null),
+        _ => reply::null(out, resp3),
     }
+    Ok(())
 }
 
 fn root_error_message(err: &mlua::Error) -> String {

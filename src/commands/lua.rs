@@ -5,64 +5,77 @@ use crate::lua::{EvalArgs, parse_sha1_hex};
 use crate::protocol::{Args, reply};
 use crate::util::{eq_ic, parse_i64};
 
-struct ParsedEvalArgs<'a> {
-    keys: Vec<&'a [u8]>,
-    argv: Vec<&'a [u8]>,
-}
+const STACK_EVAL_SLICE: usize = 8;
 
-fn parse_keys_and_args<'a>(args: &'a Args, out: &mut Vec<u8>) -> Option<ParsedEvalArgs<'a>> {
+fn with_eval_args(
+    c: &mut Ctx,
+    args: &Args,
+    read_only: bool,
+    f: impl FnOnce(&mut Ctx, EvalArgs<'_>),
+) {
     let Some(numkeys) = parse_i64(args.get(2)) else {
-        reply::not_integer(out);
-        return None;
+        reply::not_integer(c.out);
+        return;
     };
     if numkeys < 0 {
-        reply::error(out, "ERR Number of keys can't be negative");
-        return None;
+        reply::error(c.out, "ERR Number of keys can't be negative");
+        return;
     }
     let numkeys = numkeys as usize;
     if numkeys > args.len() - 3 {
         reply::error(
-            out,
+            c.out,
             "ERR Number of keys can't be greater than number of args",
         );
-        return None;
+        return;
     }
-    let keys = (3..3 + numkeys).map(|i| args.get(i)).collect();
-    let argv = (3 + numkeys..args.len()).map(|i| args.get(i)).collect();
-    Some(ParsedEvalArgs { keys, argv })
+    let numargv = args.len() - 3 - numkeys;
+    if numkeys <= STACK_EVAL_SLICE && numargv <= STACK_EVAL_SLICE {
+        let mut keys = [b"".as_slice(); STACK_EVAL_SLICE];
+        let mut argv = [b"".as_slice(); STACK_EVAL_SLICE];
+        for (dst, i) in keys[..numkeys].iter_mut().zip(3..3 + numkeys) {
+            *dst = args.get(i);
+        }
+        for (dst, i) in argv[..numargv].iter_mut().zip(3 + numkeys..args.len()) {
+            *dst = args.get(i);
+        }
+        f(
+            c,
+            EvalArgs {
+                keys: &keys[..numkeys],
+                argv: &argv[..numargv],
+                read_only,
+            },
+        );
+    } else {
+        let keys: Vec<&[u8]> = (3..3 + numkeys).map(|i| args.get(i)).collect();
+        let argv: Vec<&[u8]> = (3 + numkeys..args.len()).map(|i| args.get(i)).collect();
+        f(
+            c,
+            EvalArgs {
+                keys: &keys,
+                argv: &argv,
+                read_only,
+            },
+        );
+    }
 }
 
 fn eval_impl(c: &mut Ctx, args: &Args, read_only: bool) {
-    let Some(parsed) = parse_keys_and_args(args, c.out) else {
-        return;
-    };
-    c.shared.lua.eval(
-        c,
-        args.get(1),
-        EvalArgs {
-            keys: &parsed.keys,
-            argv: &parsed.argv,
-            read_only,
-        },
-    );
+    let script = args.get(1);
+    with_eval_args(c, args, read_only, |c, eval_args| {
+        c.shared.lua.eval(c, script, eval_args);
+    });
 }
 
 fn evalsha_impl(c: &mut Ctx, args: &Args, read_only: bool) {
-    let Some(parsed) = parse_keys_and_args(args, c.out) else {
-        return;
-    };
-    let Some(sha1) = parse_sha1_hex(args.get(1)) else {
-        return reply::error(c.out, "NOSCRIPT No matching script. Please use EVAL.");
-    };
-    c.shared.lua.eval_sha1(
-        c,
-        sha1,
-        EvalArgs {
-            keys: &parsed.keys,
-            argv: &parsed.argv,
-            read_only,
-        },
-    );
+    let sha_arg = args.get(1);
+    with_eval_args(c, args, read_only, |c, eval_args| {
+        let Some(sha1) = parse_sha1_hex(sha_arg) else {
+            return reply::error(c.out, "NOSCRIPT No matching script. Please use EVAL.");
+        };
+        c.shared.lua.eval_sha1(c, sha1, eval_args);
+    });
 }
 
 pub fn eval(c: &mut Ctx, args: &Args) {
