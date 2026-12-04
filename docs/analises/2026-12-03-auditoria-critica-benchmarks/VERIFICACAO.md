@@ -1,6 +1,8 @@
 # Verificação Independente da Auditoria Crítica (`P01`–`P30`, `T01`–`T23`)
 
 - **Data:** `2026-12-03`
+- **Commit base verificado (tabela abaixo):** `b701f07` *(snapshot exato auditado por `RELATORIO.md`, **anterior** aos merges de `ced8b05`)*
+- **Revisão posterior contra `HEAD`:** ver [`REVISAO-HEAD-ced8b05.md`](./REVISAO-HEAD-ced8b05.md) e o resumo de delta na Secção 4 abaixo.
 - **Escopo:** Verificação ponto a ponto de `RELATORIO.md` diretamente contra o código-fonte (`src/`), templates Terraform/Docker (`benchmarks/aws_experiment/`), `README.md`, `docs/ARCHITECTURE.md`, `docs/experimento-aws.md` e relatórios versionados em `docs/validation/` e `benchmarks/aws_experiment/results/2026-12-03_032305Z/`.
 - **Critério:** Seguindo estritamente a Secção 7 do `RELATORIO.md` — um ponto `FATO` é confirmado apenas quando verificado no ficheiro-fonte; nuances pontuais de linha/grep são anotadas explicitamente.
 
@@ -63,3 +65,18 @@ A auditoria crítica é **tecnicamente sólida, justa e confirmada em 30/30 pont
 
 ### Ações de médio prazo (quando quiser nova rodada AWS / benchmarks)
 - Seguir a **Prioridade 1** da Secção 8 do `RELATORIO.md`: instância sem burst de rede (`c7g.2xlarge` ou `c7gn`), `N ≥ 11`, Redis default **+** `--io-threads 4 --io-threads-do-reads yes`, E2 reexecutado na `v0.13.0+`, E4 com Redis+Lua lease, E6 com 4 braços (isolando *forkless* sem CrabPack) e E7 medindo também tempo de reclaim de RAM.
+
+---
+
+## 4. Delta Pós-Correções (`ced8b05` e commit seguinte)
+
+Após a verificação acima sobre `b701f07`, os seguintes itens mudaram em `HEAD` (conforme cruzado em [`REVISAO-HEAD-ced8b05.md`](./REVISAO-HEAD-ced8b05.md)):
+
+| Item | Estado em `b701f07` | Estado atual em `HEAD` |
+|---|---|---|
+| **P03 (`ARCHITECTURE.md`)** | Desatualizado (`String`/`Hash`/`ZSet`) | **Corrigido** (atualizado para `v0.13.0` e `UNLINK` parcial alinhado ao código) |
+| **P04 (`UNLINK`)** | Síncrono (`keys::del`) | **Parcialmente corrigido:** `UNLINK` usa worker `crab-lazyfree` para objetos compostos com `element_count() > 64`; `String`/spill/objetos `<= 64` e `FLUSHALL` seguem síncronos |
+| **P09–P11, P13, P16–P18, P23 (`README.md`)** | Recorte otimista na tabela AWS / `7 SIGKILL` | **Corrigido** (faixas `[mín–máx]`, derrotas MGET 250–1000w / E3 500w, notas E4/E6/E7/E8, `3+4` SIGKILL, stress 30s, link para `prod-pains`) |
+| **`T03`, `T09`, `T19`, `T20`, `T21`, `T23`** | Sem medição | **Medidos localmente** em `docs/validation/2026-12-03-prod-pains/REPORT.md` (macOS loopback, commit `b701f07`, reportando inclusive derrotas em `T09`, `T21` cauda `BGSAVE` e `T03` default `32` conns/thread) |
+| **`T10` (Hash gigante `UNLINK`)** | Sem medição | **Parcialmente medido** em `tests/lazyfree_unlink.rs` (`300k` campos, não `1M`) |
+| **Prioridade 1 AWS + 17/23 `T*`** | Aberto | **Ainda aberto** (nova rodada AWS sem burst, E2 pós-fix, E4 Redis+Lua, E6 4 braços, E7 reclaim, `KEYS` 5M, `BGSAVE` 8–16 GiB, `tc netem`, Dragonfly/KeyDB) |
