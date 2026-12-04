@@ -2285,7 +2285,7 @@ impl Shard {
         }
     }
 
-    fn remove_object_at(&mut self, i: usize, hash: u64) -> Object {
+    pub fn remove_object_at(&mut self, i: usize, hash: u64) -> Object {
         self.snap_observe_object(hash, Some(i));
         let last = self.objects.len() - 1;
         match self.object_index.find_entry(hash, |&j| j as usize == i) {

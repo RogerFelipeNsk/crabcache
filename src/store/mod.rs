@@ -28,12 +28,12 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{
-    AtomicI64, AtomicU8, AtomicU64, AtomicUsize,
+    AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed},
 };
 use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 
 /// Time snapshot taken once per batch of commands.
 #[derive(Clone, Copy, Debug)]
@@ -211,6 +211,59 @@ impl ListWaiters {
     }
 }
 
+struct LazyFree {
+    tx: Option<mpsc::UnboundedSender<Object>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    enqueued: AtomicU64,
+    freed: Arc<AtomicU64>,
+}
+
+impl LazyFree {
+    fn new() -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Object>();
+        let freed = Arc::new(AtomicU64::new(0));
+        let freed_worker = Arc::clone(&freed);
+        let handle = std::thread::Builder::new()
+            .name("crab-lazyfree".into())
+            .spawn(move || {
+                while let Some(obj) = rx.blocking_recv() {
+                    drop(obj);
+                    freed_worker.fetch_add(1, Relaxed);
+                }
+            })
+            .expect("spawn crab-lazyfree thread");
+        Self {
+            tx: Some(tx),
+            handle: Some(handle),
+            enqueued: AtomicU64::new(0),
+            freed,
+        }
+    }
+
+    fn enqueue(&self, obj: Object) {
+        if let Some(tx) = &self.tx {
+            self.enqueued.fetch_add(1, Relaxed);
+            if let Err(err) = tx.send(obj) {
+                self.enqueued.fetch_sub(1, Relaxed);
+                drop(err.0);
+            }
+        }
+    }
+
+    fn counts(&self) -> (u64, u64) {
+        (self.enqueued.load(Relaxed), self.freed.load(Relaxed))
+    }
+}
+
+impl Drop for LazyFree {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 pub struct Db {
     shards: Box<[Padded<Mutex<Shard>>]>,
     hasher: RandomState,
@@ -236,6 +289,8 @@ pub struct Db {
     pub spill: Option<Arc<SpillStore>>,
     /// Packed `(epoch: u32, watched_sessions: u32)` for zero-overhead `WATCH` version tracking.
     pub watch_state: Arc<AtomicU64>,
+    snap_active: AtomicBool,
+    lazy_free: LazyFree,
     sample_rng: AtomicU64,
 }
 
@@ -311,8 +366,20 @@ impl Db {
             prefixes,
             spill,
             watch_state,
+            snap_active: AtomicBool::new(false),
+            lazy_free: LazyFree::new(),
             sample_rng: AtomicU64::new(0x2545_F491_4F6C_DD1D),
         }
+    }
+
+    /// Offloads `obj` destruction to the background `crab-lazyfree` worker thread.
+    pub fn lazy_free(&self, obj: Object) {
+        self.lazy_free.enqueue(obj);
+    }
+
+    /// Returns `(enqueued, freed)` counts for background lazy-free operations.
+    pub fn lazy_free_counts(&self) -> (u64, u64) {
+        self.lazy_free.counts()
     }
 
     pub fn watch_inc(&self) {
@@ -889,12 +956,20 @@ impl Db {
         for i in 0..self.shard_count() {
             self.lock(i).arm_snapshot(tx.clone());
         }
+        self.snap_active
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub fn disarm_snapshot(&self) {
+        self.snap_active
+            .store(false, std::sync::atomic::Ordering::Release);
         for i in 0..self.shard_count() {
             self.lock(i).disarm_snapshot();
         }
+    }
+
+    pub fn snapshot_active(&self) -> bool {
+        self.snap_active.load(Acquire)
     }
 
     pub fn snap_export(&self, shard: usize, limit: usize, at_ms: u64) -> usize {
@@ -1651,5 +1726,26 @@ mod hot_tests {
         assert_eq!(results.iter().filter(|&&ok| ok).count(), 1);
         assert!(db.used_memory() <= db.maxmemory());
         assert_eq!(db.dbsize(), 2);
+    }
+
+    #[test]
+    fn lazy_free_drains_on_drop_and_keeps_entry_at_16_bytes() {
+        assert_eq!(std::mem::size_of::<Entry>(), 16);
+        let freed_counter;
+        {
+            let db = Db::new(4, 0, Policy::NoEviction, 5);
+            freed_counter = Arc::clone(&db.lazy_free.freed);
+            for k in 0..8u32 {
+                let mut obj = Object::new_hash(format!("h:{k}").as_bytes(), 0);
+                for f in 0..100u32 {
+                    obj.hset(format!("f:{f}").as_bytes(), b"val", 0);
+                }
+                assert_eq!(obj.element_count(), 100);
+                db.lazy_free(obj);
+            }
+            let (enqueued, _) = db.lazy_free_counts();
+            assert_eq!(enqueued, 8);
+        }
+        assert_eq!(freed_counter.load(Relaxed), 8);
     }
 }

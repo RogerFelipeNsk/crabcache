@@ -561,7 +561,7 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
         b"GETRANGE" => (strings::getrange, 4, "getrange"),
         b"SUBSTR" => (strings::getrange, 4, "substr"),
         b"DEL" => (keys::del, -2, "del"),
-        b"UNLINK" => (keys::del, -2, "unlink"),
+        b"UNLINK" => (keys::unlink, -2, "unlink"),
         b"EXISTS" => (keys::exists, -2, "exists"),
         b"TOUCH" => (keys::touch, -2, "touch"),
         b"EXPIRE" => (keys::expire, -3, "expire"),
