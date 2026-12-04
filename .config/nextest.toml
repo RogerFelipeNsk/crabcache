@@ -1,0 +1,6 @@
+# T10 times UNLINK vs DEL on a 300k-field hash while two GET threads hammer
+# the same shard. Sharing the runner with CrabPack training made UNLINK look
+# ~9x (not 10x) faster than DEL on macOS GitHub Actions (5.5 ms vs 51.5 ms).
+[[profile.default.overrides]]
+filter = 'test(=t10_unlink_vs_del_huge_hash_same_shard_hot_get_latency)'
+threads-required = 'num-test-threads'
