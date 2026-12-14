@@ -1003,7 +1003,7 @@ prefira um grupo por tipo de dado, como `session:` ou `product:`.
 
 ### Referências
 
-- [README: configuração e comandos suportados](../README.md#configuração).
+- [README: configuração e comandos suportados](../README.pt-BR.md#configuração).
 - [Arquitetura e implementação do CrabPack](ARCHITECTURE.md#compressão-crabpack).
 - [Benchmarks auditados e limitações](BENCHMARKS.md).
 - [Notas da release v0.3.0](releases/v0.3.0.md).
