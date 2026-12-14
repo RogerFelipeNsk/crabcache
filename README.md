@@ -3,185 +3,187 @@
 <h1 align="center">CrabCache</h1>
 
 <p align="center">
-  Servidor de cache e dados em memória escrito em Rust, compatível com o protocolo do Redis (RESP2/RESP3).<br>
-  Multi-thread (<em>thread-per-core</em>), 100% <em>forkless</em> e com compressão transparente por dicionário (CrabPack v2).
+  An in-memory cache and data server written in Rust, compatible with the Redis protocol (RESP2/RESP3).<br>
+  Multi-threaded (<em>thread-per-core</em>), 100% <em>forkless</em>, with transparent dictionary compression (CrabPack v2).
 </p>
 
 <p align="center">
   <a href="https://github.com/RogerFelipeNsk/crabcache/actions/workflows/ci.yml"><img src="https://github.com/RogerFelipeNsk/crabcache/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/RogerFelipeNsk/crabcache/releases"><img src="https://img.shields.io/github/v/release/RogerFelipeNsk/crabcache" alt="Release"></a>
   <a href="https://hub.docker.com/r/rogerfelipensk/crabcache"><img src="https://img.shields.io/docker/v/rogerfelipensk/crabcache?sort=semver&label=docker" alt="Docker"></a>
-  <a href="https://rogerfelipensk.github.io/crabcache/"><img src="https://img.shields.io/badge/guia-interativo-f97316" alt="Guia Interativo"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="Licença MIT"></a>
+  <a href="https://rogerfelipensk.github.io/crabcache/"><img src="https://img.shields.io/badge/guide-interactive-f97316" alt="Interactive Guide"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
 </p>
 
-O CrabCache fala **RESP2** e **RESP3** nativamente e funciona com `redis-cli`, `redis-benchmark`, `memtier_benchmark` e clientes Redis padrão (`go-redis`, `ioredis`, `redis-py`, `redis-rs`, etc.).
+<p align="center"><b>English</b> · <a href="README.pt-BR.md">Português (Brasil)</a></p>
 
-> **Status (`v0.14.1`):** Projeto educacional e de pesquisa em sistemas distribuídos com paridade avançada de protocolo Redis (`String`, `Hash`, `ZSet`, `List`, `Set`, `Stream` + Consumer Groups, `PUB/SUB`, `MULTI`/`EXEC`/`WATCH`, `Lua 5.1` multi-core, ACLs multi-usuário, Replicação *forkless* e Cluster Mode), além de recursos nativos ausentes no Redis OSS (CrabPack v2, `PREFIX.DEL` O(1), Anti-Stampede `SW.SET`/`SW.GET` e Tiered Storage RAM → NVMe) e `UNLINK` lazy-free **parcial**. Ainda não é recomendado para produção crítica.
-> A versão legada 0.1 está na tag [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1); veja a errata no [CHANGELOG](CHANGELOG.md) e o guia de [migração](#migrando-da-01).
+CrabCache speaks **RESP2** and **RESP3** natively and works with `redis-cli`, `redis-benchmark`, `memtier_benchmark` and standard Redis clients (`go-redis`, `ioredis`, `redis-py`, `redis-rs`, etc.).
 
-**Comece explorando:**
-- **Guia Interativo no navegador:** [rogerfelipensk.github.io/crabcache](https://rogerfelipensk.github.io/crabcache/) — visualize Shards, `Entry` de 16B, TTL e `PREFIX.DEL` ao vivo.
-- **Guia Didático passo a passo:** [docs/guia-didatico/01-fundamentos-e-operacoes-basicas.md](docs/guia-didatico/01-fundamentos-e-operacoes-basicas.md) · [Tutorial manual completo](docs/TUTORIAL.md).
-- **Experimento Real na AWS (Graviton3 + PostgreSQL 16):** [docs/experimento-aws.md](docs/experimento-aws.md).
+> **Status (`v0.14.1`):** An educational and research project in distributed systems with extensive Redis protocol parity (`String`, `Hash`, `ZSet`, `List`, `Set`, `Stream` + Consumer Groups, `PUB/SUB`, `MULTI`/`EXEC`/`WATCH`, multi-core `Lua 5.1`, multi-user ACLs, *forkless* replication and Cluster Mode), plus native features missing from Redis OSS (CrabPack v2, O(1) `PREFIX.DEL`, anti-stampede `SW.SET`/`SW.GET` and RAM → NVMe Tiered Storage), and **partial** lazy-free `UNLINK`. Not yet recommended for critical production use.
+> The legacy 0.1 version lives in the [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1) tag; see the errata in the [CHANGELOG](CHANGELOG.md) and the [migration guide](#migrating-from-01).
+
+**Start exploring** (the guides below are currently in Portuguese):
+- **Interactive in-browser guide:** [rogerfelipensk.github.io/crabcache](https://rogerfelipensk.github.io/crabcache/) — watch shards, the 16 B `Entry`, TTL and `PREFIX.DEL` live.
+- **Step-by-step teaching guide:** [docs/guia-didatico/01-fundamentos-e-operacoes-basicas.md](docs/guia-didatico/01-fundamentos-e-operacoes-basicas.md) · [Full hands-on tutorial](docs/TUTORIAL.md).
+- **Real-world AWS experiment (Graviton3 + PostgreSQL 16):** [docs/experimento-aws.md](docs/experimento-aws.md).
 
 ---
 
-## Diferenciais Arquiteturais (vs Redis)
+## Architectural Differences (vs Redis)
 
-| Dimensão | Redis OSS | CrabCache `v0.14.1` |
+| Dimension | Redis OSS | CrabCache `v0.14.1` |
 |---|---|---|
-| **Modelo de execução** | 1 thread principal de comandos | Multi-thread (*thread-per-core*) + `64 × threads` shards independentes |
-| **Snapshot / Replicação** | `fork()` com *Copy-on-Write* (pico de até 2× RAM) | **100% *forkless*** (pré-imagem por shard + streaming `.crab`) |
-| **Memória para JSON repetitivo** | Sem compressão por dicionário | **CrabPack v2** adaptativo (Zstd/LZ4/Plain por prefixo, até **-90,3% RSS** em Linux) |
-| **Invalidação em massa** | `SCAN` + `UNLINK` — **O(N)** | `PREFIX.DEL` por geração — **O(1)** (`~211 µs` para 100k chaves) |
-| **Proteção contra Stampede** | Implementação manual na aplicação | Nativo: `SW.SET` / `SW.GET` (lease único atômico, **-98,7%** queries ao banco) |
-| **Tiered Storage (RAM → Disco)** | Recurso comercial | Nativo: `--spill-dir` (RAM → CrabPack → NVMe com CRC-32C) |
-| **Lua 5.1 (`EVALSHA`)** | 1 VM na thread única | Pool de VMs por thread + `KeyLockStripes` (atomicidade por chave, **1,91×** Redis) |
-| **TLS & Observabilidade** | OpenSSL + exporter externo | TLS/mTLS nativo (`rustls`, zero OpenSSL) + `/metrics` Prometheus + `/healthz` |
+| **Execution model** | 1 main command thread | Multi-threaded (*thread-per-core*) + `64 × threads` independent shards |
+| **Snapshot / Replication** | `fork()` with *Copy-on-Write* (up to 2× RAM peak) | **100% *forkless*** (per-shard pre-image + `.crab` streaming) |
+| **Memory for repetitive JSON** | No dictionary compression | Adaptive **CrabPack v2** (Zstd/LZ4/Plain per prefix, up to **-90.3% RSS** on Linux) |
+| **Mass invalidation** | `SCAN` + `UNLINK` — **O(N)** | Generation-based `PREFIX.DEL` — **O(1)** (`~211 µs` for 100k keys) |
+| **Stampede protection** | Hand-rolled in the application | Native: `SW.SET` / `SW.GET` (atomic single lease, **-98.7%** database queries) |
+| **Tiered Storage (RAM → Disk)** | Commercial feature | Native: `--spill-dir` (RAM → CrabPack → NVMe with CRC-32C) |
+| **Lua 5.1 (`EVALSHA`)** | 1 VM on the single thread | Per-thread VM pool + `KeyLockStripes` (per-key atomicity, **1.91×** Redis) |
+| **TLS & Observability** | OpenSSL + external exporter | Native TLS/mTLS (`rustls`, zero OpenSSL) + Prometheus `/metrics` + `/healthz` |
 
 ---
 
-## Linha do Tempo de Evolução
+## Evolution Timeline
 
-| Versão | Marco Principal | Destaques & Evidências |
+| Version | Milestone | Highlights & Evidence |
 |---|---|---|
-| **v0.2.x** | Motor RESP2/RESP3 *thread-per-core* | `Entry` de 16 bytes em blocos `Chunked`, `mimalloc`, testes diferenciais contra Redis |
-| **v0.3.0** | **CrabPack v1** | Dicionários Zstd por prefixo de chave ([BENCHMARKS.md](docs/BENCHMARKS.md), [release](docs/releases/v0.3.0.md)) |
-| **v0.4.0** | **CrabPack Adaptativo** | Seleção adaptativa de tamanho/nível de dicionário, filtro de TTL e promoção quente ([release](docs/releases/v0.4.0.md)) |
-| **v0.5.0** | **CrabPack v2** | Auto-seleção Zstd/LZ4/Plain, retreinamento em *schema drift* e telemetria P95/P99 ([CRABPACK_V2.md](docs/CRABPACK_V2.md)) |
-| **v0.6.0** | **Persistência 100% Forkless** | Snapshot `.crab` (já comprimido) + WAL (`always`/`everysec`/`no`) + `BGREWRITEAOF` sem `fork()` |
-| **v0.7.0** | **Multi-Tipo, TLS & Prometheus** | `HASH` (com `HEXPIRE`), `ZSET`, `MULTI`/`EXEC`, TLS/mTLS `rustls`, `/metrics`, `--maxmemory-rss` |
-| **v0.8.0** | **Prefix-Aware, SWR & Tiered** | `PREFIX.DEL` O(1), quotas multi-tenant, `SW.SET`/`SW.GET` anti-stampede, `--spill-dir` ([release](docs/releases/v0.8.0.md)) |
-| **v0.8.1** | **Hardening Pós-AWS** | `--tcp-backlog 4096` (`TcpSocket`), `--aof-compact-on-save`, estudo completo `E1`–`E8` na AWS ([release](docs/releases/v0.8.1.md)) |
-| **v0.12.0** | **Paridade Completa (Fases 4–7)** | `LIST`/`SET`/`BLPOP`, `PUB/SUB`, `WATCH`, `Lua 5.1`, `STREAMS` + Consumer Groups, ACLs, Replicação *forkless* e Cluster Mode ([release](docs/releases/v0.12.0.md), [validação](docs/validation/2026-12-03-full-parity/REPORT.md)) |
-| **v0.13.0** | **Lua Multi-Core & Chaos Suite** | Pool de VMs Lua (`3,32×` mais rápido, `1,91×` Redis), proxy TCP de chaos + soak 5m, fix de quórum no Cluster e Guia Interativo ([release](docs/releases/v0.13.0.md)) |
-| **v0.14.0** | **UNLINK parcial, WAL & Cluster ASK** | `UNLINK` lazy-free só para objectos compostos `> 64` elementos; cauda de `BGSAVE`+WAL **atenuada, não eliminada**; `IMPORTING`+`ASKING` local com cluster down ([release](docs/releases/v0.14.0.md)) |
-| **v0.14.1** | **BGSAVE PIT forkless** | `BGSAVE` só responde “started” depois de `arm_snapshot`, para Hash/ZSet não desaparecerem do `.crab` sob mutação concorrente ([release](docs/releases/v0.14.1.md)) |
+| **v0.2.x** | *Thread-per-core* RESP2/RESP3 engine | 16-byte `Entry` in `Chunked` blocks, `mimalloc`, differential tests against Redis |
+| **v0.3.0** | **CrabPack v1** | Per-key-prefix Zstd dictionaries ([BENCHMARKS.md](docs/BENCHMARKS.md), [release](docs/releases/v0.3.0.md)) |
+| **v0.4.0** | **Adaptive CrabPack** | Adaptive dictionary size/level selection, TTL filter and hot-key promotion ([release](docs/releases/v0.4.0.md)) |
+| **v0.5.0** | **CrabPack v2** | Zstd/LZ4/Plain auto-selection, retraining on *schema drift* and P95/P99 telemetry ([CRABPACK_V2.md](docs/CRABPACK_V2.md)) |
+| **v0.6.0** | **100% Forkless Persistence** | `.crab` snapshot (already compressed) + WAL (`always`/`everysec`/`no`) + `BGREWRITEAOF` without `fork()` |
+| **v0.7.0** | **Multi-Type, TLS & Prometheus** | `HASH` (with `HEXPIRE`), `ZSET`, `MULTI`/`EXEC`, `rustls` TLS/mTLS, `/metrics`, `--maxmemory-rss` |
+| **v0.8.0** | **Prefix-Aware, SWR & Tiered** | O(1) `PREFIX.DEL`, multi-tenant quotas, anti-stampede `SW.SET`/`SW.GET`, `--spill-dir` ([release](docs/releases/v0.8.0.md)) |
+| **v0.8.1** | **Post-AWS Hardening** | `--tcp-backlog 4096` (`TcpSocket`), `--aof-compact-on-save`, full `E1`–`E8` study on AWS ([release](docs/releases/v0.8.1.md)) |
+| **v0.12.0** | **Full Parity (Phases 4–7)** | `LIST`/`SET`/`BLPOP`, `PUB/SUB`, `WATCH`, `Lua 5.1`, `STREAMS` + Consumer Groups, ACLs, *forkless* replication and Cluster Mode ([release](docs/releases/v0.12.0.md), [validation](docs/validation/2026-12-03-full-parity/REPORT.md)) |
+| **v0.13.0** | **Multi-Core Lua & Chaos Suite** | Lua VM pool (`3.32×` faster, `1.91×` Redis), TCP chaos proxy + 5-minute soak, Cluster quorum fix and Interactive Guide ([release](docs/releases/v0.13.0.md)) |
+| **v0.14.0** | **Partial UNLINK, WAL & Cluster ASK** | Lazy-free `UNLINK` only for composite objects `> 64` elements; `BGSAVE`+WAL tail **reduced, not eliminated**; local `IMPORTING`+`ASKING` while the cluster is down ([release](docs/releases/v0.14.0.md)) |
+| **v0.14.1** | **Forkless point-in-time BGSAVE** | `BGSAVE` only replies “started” after `arm_snapshot`, so Hashes/ZSets no longer vanish from the `.crab` under concurrent mutation ([release](docs/releases/v0.14.1.md)) |
 
 ---
 
-## Benchmarks & Evidências Auditáveis
+## Benchmarks & Auditable Evidence
 
-Todos os números abaixo têm metodologia, saídas brutas e hashes SHA-256 versionados neste repositório. Limitações e cenários onde o Redis foi mais rápido são reportados de forma transparente.
+Every number below has its methodology, raw outputs and SHA-256 hashes versioned in this repository. Limitations and scenarios where Redis was faster are reported openly.
 
-### 1. Experimento Real na AWS — Graviton3 ARM64 + PostgreSQL 16 (`E1`–`E8`)
+### 1. Real-World AWS Experiment — Graviton3 ARM64 + PostgreSQL 16 (`E1`–`E8`)
 
-Ambiente reproduzível em `us-east-1` ([benchmarks/aws_experiment/](benchmarks/aws_experiment/), [relatório completo](docs/experimento-aws.md)): LoadGen `c7g.2xlarge`, Caches `c7g.xlarge` (4 vCPU, 8 GiB), PostgreSQL 16 `m7g.xlarge`, dataset determinístico de **100.000 usuários (`300.000` chaves, `494,7 MiB` JSON bruto)**, 3 repetições em ordem alternada (mediana):
+Reproducible environment in `us-east-1` ([benchmarks/aws_experiment/](benchmarks/aws_experiment/), [full report](docs/experimento-aws.md)): `c7g.2xlarge` load generator, `c7g.xlarge` caches (4 vCPU, 8 GiB), PostgreSQL 16 on `m7g.xlarge`, deterministic dataset of **100,000 users (`300,000` keys, `494.7 MiB` of raw JSON)**, 3 repetitions in alternating order (median):
 
-<p align="center"><img src="docs/img-v013/aws-highlights.svg" alt="Destaques auditáveis do experimento real na AWS Graviton3 ARM64 (E1–E7): CrabCache vs Redis 8." width="880"></p>
+<p align="center"><img src="docs/img-v013/aws-highlights.svg" alt="Auditable highlights of the real-world AWS Graviton3 ARM64 experiment (E1–E7): CrabCache vs Redis 8." width="880"></p>
 
-| Experimento | Cenário | CrabCache | Redis 8 | Destaque |
+| Experiment | Scenario | CrabCache | Redis 8 | Highlight |
 |---|---|---:|---:|---|
-| **E1** | Cache Quente (500w seq, 4 vCPU) | **173.084** `[43.266–173.946]` req/s (`519k ops/s`, P99 `6,58 [6,54–13,83] ms`; `1000w` P99 até `235,6 ms`) | 59.668 `[59.347–60.723]` req/s (`179k ops/s`, P99 `15,12 ms`) | **2,90×** mediana (mín. abaixo do Redis sob shaping) |
-| **E1** | Cache Quente (`MGET`, 100w) | **295.134** `[47.152–295.163]` req/s | 151.380 `[149.040–152.215]` req/s | **1,95×** mediana (`100w`) |
-| **E1** | Cache Quente (`MGET`, 250 / 500 / 1000w) | `59,6k / 42,3k / 43,0k` req/s (mín. `42,2k`, máx. `296,1k`) | **147,6k / 141,3k / 122,1k** req/s | **Redis vence na mediana** (teto de *network shaping* `c7g.xlarge`, `N=3`) |
-| **E3** | Cold Start + PostgreSQL real (250w) | **239.506** `[52.868–284.862]` req/s (97,4% hit em `2,0 s`, P99 `6,27 ms`) | 131.501 req/s (94,8% hit em `3,0 s`, P99 `4,89 ms`) | **1,82×** mediana (`250w`) |
-| **E3** | Cold Start + PostgreSQL real (500w) | 48.323 `[47.815–48.373]` req/s (92,6% hit, P99 **`222,2 ms`**) | **127.109** req/s (95,5% hit, P99 **`9,7 ms`**) | **Redis vence na mediana** (*network shaping* `c7g.xlarge`, `N=3`) |
-| **E4** | Pico 8h + Anti-Stampede (`SW.GET`, 1000w, 5 chaves) | **40 queries** ao PostgreSQL (máx. 1 conn; `158,7k [84,0k–353,5k] req/s`, P99 `7,91 ms`) | 3.089 queries ao PostgreSQL (**`178,5k`** `[177,5k–180,3k] req/s`, P99 `4,78 ms`) | **-98,7%** queries PG (`SW.GET` nativo vs `GET`+TTL ingênuo sem Redis+Lua lease; em `req/s` 1000w Redis venceu: `178,5k` vs `158,7k`) |
-| **E5** | Memória real Linux (`VmRSS`, 300k JSONs) | **59,0 MiB** (`crabcache_pack auto`, `38,8×`, JSON homogêneo) | 607,7 MiB | **-90,3% RAM** (melhor caso sintético; planejamento conservador usa `2,5×`) |
-| **E6** | Persistência sob carga (`BGSAVE` + `AOF/WAL`) | **85,7 MiB** pico (`+19,2 MiB`, snap `25,8 MiB`, WAL `508,7 MiB`, recovery `2.084 ms`) | 1.248,5 MiB pico (`+600,7 MiB` CoW, snap `166,5 MiB`, AOF `194,0 MiB`, recovery `1.272 ms`) | **14,5×** menos pico RSS (rodou com **CrabPack ligado junto**; WAL maior/recovery mais lento motivaram `--aof-compact-on-save` na `v0.8.1`, sem reexecução AWS) |
-| **E7** | Invalidação em massa (`user_menu:*`, 100k chaves) | **0,211 ms** (`PREFIX.DEL` O(1) de geração) | 307,243 ms (`SCAN + UNLINK`) | **~1.456×** no comando (bump O(1) vs `SCAN + UNLINK` O(N); reclaim de RAM em background não medido no `E7`) |
-| **E8** | AWS Lambda ARM64 (50 e 100 conc.) | `0` erros, Client P99 **2.089 ms** (`conc=100`, Lambda P99 `1,40 ms`); `conc=50`: `0` cold starts, Client P99 `3.373 ms` | `0` erros, Client P99 3.815 ms (`conc=100`, Lambda P99 `1,40 ms`); `conc=50`: `10` cold starts, Client P99 `3.344 ms` | Empate no Lambda P99 interno (`~1,4 ms`); `10` vs `0` cold starts AWS na `conc=50` |
+| **E1** | Warm cache (500w seq, 4 vCPU) | **173,084** `[43,266–173,946]` req/s (`519k ops/s`, P99 `6.58 [6.54–13.83] ms`; `1000w` P99 up to `235.6 ms`) | 59,668 `[59,347–60,723]` req/s (`179k ops/s`, P99 `15.12 ms`) | **2.90×** median (min. below Redis under shaping) |
+| **E1** | Warm cache (`MGET`, 100w) | **295,134** `[47,152–295,163]` req/s | 151,380 `[149,040–152,215]` req/s | **1.95×** median (`100w`) |
+| **E1** | Warm cache (`MGET`, 250 / 500 / 1000w) | `59.6k / 42.3k / 43.0k` req/s (min. `42.2k`, max. `296.1k`) | **147.6k / 141.3k / 122.1k** req/s | **Redis wins on the median** (`c7g.xlarge` *network shaping* ceiling, `N=3`) |
+| **E3** | Cold start + real PostgreSQL (250w) | **239,506** `[52,868–284,862]` req/s (97.4% hits in `2.0 s`, P99 `6.27 ms`) | 131,501 req/s (94.8% hits in `3.0 s`, P99 `4.89 ms`) | **1.82×** median (`250w`) |
+| **E3** | Cold start + real PostgreSQL (500w) | 48,323 `[47,815–48,373]` req/s (92.6% hits, P99 **`222.2 ms`**) | **127,109** req/s (95.5% hits, P99 **`9.7 ms`**) | **Redis wins on the median** (`c7g.xlarge` *network shaping*, `N=3`) |
+| **E4** | 8 a.m. peak + anti-stampede (`SW.GET`, 1000w, 5 keys) | **40 queries** to PostgreSQL (max. 1 conn; `158.7k [84.0k–353.5k] req/s`, P99 `7.91 ms`) | 3,089 queries to PostgreSQL (**`178.5k`** `[177.5k–180.3k] req/s`, P99 `4.78 ms`) | **-98.7%** PG queries (native `SW.GET` vs naive `GET`+TTL without a Redis+Lua lease; on `req/s` at 1000w Redis won: `178.5k` vs `158.7k`) |
+| **E5** | Real Linux memory (`VmRSS`, 300k JSONs) | **59.0 MiB** (`crabcache_pack auto`, `38.8×`, homogeneous JSON) | 607.7 MiB | **-90.3% RAM** (synthetic best case; conservative planning uses `2.5×`) |
+| **E6** | Persistence under load (`BGSAVE` + `AOF/WAL`) | **85.7 MiB** peak (`+19.2 MiB`, snapshot `25.8 MiB`, WAL `508.7 MiB`, recovery `2,084 ms`) | 1,248.5 MiB peak (`+600.7 MiB` CoW, snapshot `166.5 MiB`, AOF `194.0 MiB`, recovery `1,272 ms`) | **14.5×** lower peak RSS (ran **with CrabPack enabled**; the larger WAL and slower recovery led to `--aof-compact-on-save` in `v0.8.1`, not yet re-run on AWS) |
+| **E7** | Mass invalidation (`user_menu:*`, 100k keys) | **0.211 ms** (O(1) generation `PREFIX.DEL`) | 307.243 ms (`SCAN + UNLINK`) | **~1,456×** on the command (O(1) bump vs O(N) `SCAN + UNLINK`; background RAM reclaim not measured in `E7`) |
+| **E8** | AWS Lambda ARM64 (50 and 100 concurrency) | `0` errors, Client P99 **2,089 ms** (`conc=100`, Lambda P99 `1.40 ms`); `conc=50`: `0` cold starts, Client P99 `3,373 ms` | `0` errors, Client P99 3,815 ms (`conc=100`, Lambda P99 `1.40 ms`); `conc=50`: `10` cold starts, Client P99 `3,344 ms` | Tie on internal Lambda P99 (`~1.4 ms`); `10` vs `0` AWS cold starts at `conc=50` |
 
-> **Notas transparentes sobre a AWS (`v0.8.0`, `N=3`):**
-> - **Network shaping e baseline do Redis:** instâncias `c7g.xlarge` possuem créditos de burst de rede; com `N=3` e amplitude de até `7×`, o CrabCache caiu no teto de *network shaping* (~`41k–52k req/s`) em `E1 MGET` `250/500/1000w` (`59,6k / 42,3k / 43,0k` vs Redis `147,6k / 141,3k / 122,1k`) e `E3 500w` (`48,3k`, P99 `222 ms` vs Redis `127,1k`, P99 `9,7 ms`), dando a mediana ao Redis. Além disso, o Redis rodou na configuração padrão **sem `--io-threads`** (saturando ~1 vCPU).
-> - **APIs e variáveis acopladas:** `E4` compara `SW.GET` nativo contra `GET`+TTL ingênuo em 5 chaves (sem implementar lease via Lua no Redis), onde o Redis ainda obteve mediana `req/s` maior em `1000w` (`178,5k` vs `158,7k`). `E6` rodou persistência com CrabPack ligado junto (WAL `508,7` vs `194,0 MiB`, recovery `2.084` vs `1.272 ms`). `E7` mede apenas o comando `PREFIX.DEL` O(1) de geração (o tempo até o reclaim efetivo de RAM em background não foi medido no `E7`). `E8` empatou em latência interna no Lambda (`~1,4 ms` P99) e teve `10` vs `0` cold starts AWS na rodada `conc=50`.
-> - **Correções pós-AWS ainda sem reexecução na EC2:** no `E2` (`500–1000w`), o backlog fixo de `128` da `v0.8.0` causou P99 de `1,08 s` — corrigido na `v0.8.1` com `--tcp-backlog 4096` junto com `--aof-compact-on-save`, ambos ainda sem nova bateria AWS publicada.
+> **Transparency notes on AWS (`v0.8.0`, `N=3`):**
+> - **Network shaping and the Redis baseline:** `c7g.xlarge` instances have network burst credits; with `N=3` and a spread of up to `7×`, CrabCache hit the *network shaping* ceiling (~`41k–52k req/s`) in `E1 MGET` `250/500/1000w` (`59.6k / 42.3k / 43.0k` vs Redis `147.6k / 141.3k / 122.1k`) and `E3 500w` (`48.3k`, P99 `222 ms` vs Redis `127.1k`, P99 `9.7 ms`), giving Redis the median. Also, Redis ran with its default configuration **without `--io-threads`** (saturating ~1 vCPU).
+> - **Coupled APIs and variables:** `E4` compares native `SW.GET` against a naive `GET`+TTL on 5 keys (without implementing a Lua lease on Redis), where Redis still got a higher median `req/s` at `1000w` (`178.5k` vs `158.7k`). `E6` ran persistence with CrabPack enabled (WAL `508.7` vs `194.0 MiB`, recovery `2,084` vs `1,272 ms`). `E7` only measures the O(1) generation `PREFIX.DEL` command (time until background RAM reclaim was not measured in `E7`). `E8` tied on internal Lambda latency (`~1.4 ms` P99) and had `10` vs `0` AWS cold starts in the `conc=50` round.
+> - **Post-AWS fixes not yet re-run on EC2:** in `E2` (`500–1000w`), the fixed backlog of `128` in `v0.8.0` caused a P99 of `1.08 s` — fixed in `v0.8.1` with `--tcp-backlog 4096` together with `--aof-compact-on-save`, both still without a new published AWS run.
 
 ---
 
-### 2. Head-to-Head Local vs Redis 8.10.2 (`v0.12.0` + `v0.13.0` Lua Pool)
+### 2. Local Head-to-Head vs Redis 8.10.2 (`v0.12.0` + `v0.13.0` Lua Pool)
 
-Apple Silicon (`Darwin arm64`), 50 conexões, 50k chaves, repetições alternadas (3 rodadas nos comandos nativos em [2026-12-03-full-parity/REPORT.md](docs/validation/2026-12-03-full-parity/REPORT.md); 5 rodadas em Lua em [2026-12-03-lua-pool/REPORT.md](docs/validation/2026-12-03-lua-pool/REPORT.md)):
+Apple Silicon (`Darwin arm64`), 50 connections, 50k keys, alternating repetitions (3 rounds for native commands in [2026-12-03-full-parity/REPORT.md](docs/validation/2026-12-03-full-parity/REPORT.md); 5 rounds for Lua in [2026-12-03-lua-pool/REPORT.md](docs/validation/2026-12-03-lua-pool/REPORT.md)):
 
-<p align="center"><img src="docs/img-v013/head-to-head-ops.svg" alt="Benchmark local head-to-head em 11 workloads (CrabCache v0.13.0 vs Redis 8.10.2)." width="880"></p>
+<p align="center"><img src="docs/img-v013/head-to-head-ops.svg" alt="Local head-to-head benchmark across 11 workloads (CrabCache v0.13.0 vs Redis 8.10.2)." width="880"></p>
 
-| Workload | CrabCache (Mediana RPS) | CrabCache `p50 / p99` | Redis 8.10.2 (Mediana RPS) | Redis `p50 / p99` | Ratio |
+| Workload | CrabCache (median RPS) | CrabCache `p50 / p99` | Redis 8.10.2 (median RPS) | Redis `p50 / p99` | Ratio |
 |---|---:|---:|---:|---:|---:|
-| `GET_P64` | **4.098.623** | `0,54 / 1,05 ms` | 2.127.796 | `1,34 / 1,85 ms` | **1,93×** |
-| `SET_P64` | **3.378.594** | `0,75 / 1,41 ms` | 1.695.024 | `1,74 / 2,17 ms` | **1,99×** |
-| `HSET_P16` | **1.376.147** | `0,36 / 0,84 ms` | 996.678 | `0,68 / 1,20 ms` | **1,38×** |
-| `SET_P16` | **1.265.823** | `0,41 / 0,82 ms` | 1.038.062 | `0,63 / 1,13 ms` | **1,22×** |
-| `LPUSH_P16` | **1.265.823** | `0,41 / 0,83 ms` | 1.098.901 | `0,60 / 1,14 ms` | **1,15×** |
-| `SADD_P16` | **1.239.669** | `0,42 / 0,85 ms` | 1.098.901 | `0,60 / 1,18 ms` | **1,13×** |
-| `LPOP_P16` | **1.229.508** | `0,42 / 0,83 ms` | 949.367 | `0,72 / 1,28 ms` | **1,30×** |
-| `GET_P16` | 1.185.771 | **`0,45 / 0,84 ms`** | **1.265.823** | `0,50 / 1,04 ms` | `0,94×` |
-| `LUA_EVALSHA_P64` *(v0.13.0)* | **865.801** | **`3,58 / 5,38 ms`** | 471.698 | `6,62 / 8,86 ms` | **1,84×** |
-| `LUA_EVALSHA_P16` *(v0.13.0)* | **696.864** | **`1,12 / 1,67 ms`** | 364.964 | `2,14 / 2,91 ms` | **1,91×** |
-| `LUA_EVALSHA_HOTKEY_P16` *(mesma chave)* | 389.105 | `1,99 / 3,18 ms` | **422.833** | `1,83 / 2,34 ms` | `0,92×` |
+| `GET_P64` | **4,098,623** | `0.54 / 1.05 ms` | 2,127,796 | `1.34 / 1.85 ms` | **1.93×** |
+| `SET_P64` | **3,378,594** | `0.75 / 1.41 ms` | 1,695,024 | `1.74 / 2.17 ms` | **1.99×** |
+| `HSET_P16` | **1,376,147** | `0.36 / 0.84 ms` | 996,678 | `0.68 / 1.20 ms` | **1.38×** |
+| `SET_P16` | **1,265,823** | `0.41 / 0.82 ms` | 1,038,062 | `0.63 / 1.13 ms` | **1.22×** |
+| `LPUSH_P16` | **1,265,823** | `0.41 / 0.83 ms` | 1,098,901 | `0.60 / 1.14 ms` | **1.15×** |
+| `SADD_P16` | **1,239,669** | `0.42 / 0.85 ms` | 1,098,901 | `0.60 / 1.18 ms` | **1.13×** |
+| `LPOP_P16` | **1,229,508** | `0.42 / 0.83 ms` | 949,367 | `0.72 / 1.28 ms` | **1.30×** |
+| `GET_P16` | 1,185,771 | **`0.45 / 0.84 ms`** | **1,265,823** | `0.50 / 1.04 ms` | `0.94×` |
+| `LUA_EVALSHA_P64` *(v0.13.0)* | **865,801** | **`3.58 / 5.38 ms`** | 471,698 | `6.62 / 8.86 ms` | **1.84×** |
+| `LUA_EVALSHA_P16` *(v0.13.0)* | **696,864** | **`1.12 / 1.67 ms`** | 364,964 | `2.14 / 2.91 ms` | **1.91×** |
+| `LUA_EVALSHA_HOTKEY_P16` *(same key)* | 389,105 | `1.99 / 3.18 ms` | **422,833** | `1.83 / 2.34 ms` | `0.92×` |
 
-> Cliente e servidor compartilham a mesma máquina nos testes locais; use o [Experimento AWS](docs/experimento-aws.md) para referência com cliente e servidor em máquinas separadas.
+> Client and server share the same machine in local tests; use the [AWS Experiment](docs/experimento-aws.md) as the reference with client and server on separate machines.
 
 ---
 
-### 3. Confiabilidade, Chaos Distribuído & Validação Formal
+### 3. Reliability, Distributed Chaos & Formal Validation
 
-Todas as evidências abaixo acompanham `sha256sums.txt` verificáveis via `shasum -a 256 -c`:
+All the evidence below ships with `sha256sums.txt` files you can verify with `shasum -a 256 -c`:
 
-| Validação | O que foi provado | Evidência |
+| Validation | What was proven | Evidence |
 |---|---|---|
-| **Suíte `--release` + Diferencial vs Redis** | **171 passed, 0 failed**, incluindo **100 seeds** diferenciais byte a byte contra Redis 8.10.2 (`0` divergências) | [2026-12-03-lua-pool](docs/validation/2026-12-03-lua-pool/REPORT.md) · [2026-12-03-full-parity](docs/validation/2026-12-03-full-parity/REPORT.md) |
-| **Rolling Chaos Cluster (6 nós `3P+3R`)** | `3` rodadas `SIGKILL` (`quick`, `51,4 s`, `63/63` `WAIT 1`) + `4` rodadas rotativas `SIGKILL` (`soak-5m`, `157,6 s` de cluster em `230,3 s` totais sob `--duration-secs 300`) com **~2,58M ops mistas** (6 tipos + `XACK` + `EVALSHA` + ACL): failovers em **`1,10–1,23 s`**, **`84/84`** chaves `WAIT 1` íntegras (`0` perdidas), `0` corrompidas, `cluster_state:ok` | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
-| **Partição de Rede via Proxy TCP** | Latência/jitter, `5` `TCP RST` e 2 partições (curta e longa): **`2.085/2.085`** chaves íntegras confirmando **`partial_resync` (`+CONTINUE`)** e **`full_resync` forkless com CrabPack (`+FULLRESYNC`)** | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
-| **Crash Loop de Persistência** | `3` `SIGKILL` (`quick`, `27,1 s`) + `4` `SIGKILL` (`soak-5m`, `64,8 s` em `157,6 s` de cluster) sob `BGSAVE` + `BGREWRITEAOF` + WAL `everysec` → **`0` corrupções** de `.crab`/WAL e `100%` dos checkpoints intactos (`18/18` + `24/24` chaves) | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
-| **Stress Lua Multi-Core** | `64.000/64.000` atomicidade RMW na mesma chave (`32` clientes), `533` `SCRIPT FLUSH` concorrentes (`0` panics), `3.200/3.200` bloqueios ACL cross-tenant (`NOPERM`), `used_memory=0` pós-flush | [2026-12-03-lua-pool](docs/validation/2026-12-03-lua-pool/REPORT.md) |
-| **Stress curto de 30s & Segurança** | `1.096.649` ops em `30 s` (stress curto — soak de longa duração `4h–12h` está no [Roadmap](#roadmap)), `0` mismatches, `used_memory=0` após `FLUSHALL` (RSS `14,83 MiB`); `cargo audit` **0 vulnerabilidades**; `unsafe` restrito a 3 arquivos (`entry.rs`, `memory_os.rs`, `main.rs`) | [2026-12-03-full-parity](docs/validation/2026-12-03-full-parity/REPORT.md) |
-| **Bateria Local de Dores de Produção (`T03`, `T09`, `T19`, `T20`, `T21`, `T23`)** | Darwin loopback (`b701f07`, Redis `malloc=libc`) — **baseline pré-fix WAL**. **Ganhos:** `T19` TLS `rustls` (`604k`/`465k` vs `472k`/`435k` Redis TLS), `T20` `0/30k` incompressíveis comprimidos, `T23` vantagem vs Redis `--io-threads 4` (`1,16–1,75×`; `GET_P16` vs Redis default: `0,941×`), `T03` Lua `50 ms` isolado (`0,28 ms` P99) **apenas com `--io-conns-per-thread 1`**. **Derrotas/limites:** `T03` no default (`32` conns/thread) bloqueia como o Redis (`53,2` vs `51,3 ms`); `T09` hotkey nativo (`897k` vs `1,02M` Redis tunado); `T21` neste tree `80/20` + `BGSAVE` vence em ops/s (`626k` vs `581k`), mas perde na cauda durante `BGSAVE` (`17,3 ms` P99 / `1.069 ms` máx vs `2,5` / `8,8 ms`), RSS (`625` vs `216 MiB`) e recovery (`1.153` vs `374 ms`). | [2026-12-03-prod-pains](docs/validation/2026-12-03-prod-pains/REPORT.md) · [Auditoria crítica](docs/analises/2026-12-03-auditoria-critica-benchmarks/RELATORIO.md) |
-| **T10 `UNLINK` lazy-free (300k campos)** | Darwin `--release`. `DEL` no mesmo shard que `hot:k`: cmd ~`23 ms`, GET P99 ~`23 ms`. `UNLINK`: cmd ~`0,06–0,07 ms`, GET P99 ~`0,06 ms` (ordem de grandeza; um run não é constante). **Parcial:** só Object com `element_count() > 64`; String / spill / `FLUSHDB`/`FLUSHALL` síncronos; teste **300k ≠ 1M**. | [2026-12-04-t10-unlink](docs/validation/2026-12-04-t10-unlink/REPORT.md) |
-| **T21 pós-fix WAL (`150k`×`512 B`)** | Loopback, binário SHA `bbcb4813…` (worktree `crabcache-bgsave-fix` sobre `559cd27`; WAL commitado em `c3bcd74`). P99 durante `BGSAVE` **`2,47 ms`** (era `17,3`); máx **`20,0 ms`** (era `1.069`) — **atenua, não elimina** o stall (Redis máx `6,85 ms`). RSS **`238` vs `215` MiB**. **Continua a perder:** recovery **`1.400` vs `296` ms**, snapshot `77,7` vs `3,90` MiB, duração `318` vs `195` ms. Ops/s `774k` vs `615k`. P99 sonda `2,47` vs Redis `3,58 ms` **neste** run (Redis em `2026-12-03` era `2,50 ms` — não misturar baselines). | [2026-12-04-t21-bgsave-fix](docs/validation/2026-12-04-t21-bgsave-fix/REPORT.md) |
-| **Onda 2 (`T01`, `T05`, `T13`, `T16`)** | Loopback, binário SHA `d6e0da33…` (worktree `crabcache-pains-wave2` sobre `559cd27`). **T01** `KEYS *` em **500k** (não 5M): default ainda bloqueia; spread baixa P50, mas KEYS P99 `12,6 ms` / máx `18,9 ms`. **T05** Zipf `maxmemory 64mb`: CC `1,21–1,33×` RPS, RSS `99–102` vs Redis `76`. **T13** contrapressão (`76.980/200k` GETs, RSS `+0,2 MiB`) vs Redis `client-output-buffer-limit 0 0 0` (`+211 MiB`). **T16** 2000 `BLPOP`: wake `28` vs `63 ms`, RSS `96` vs `44` MiB. | [2026-12-04-prod-pains-wave2](docs/validation/2026-12-04-prod-pains-wave2/REPORT.md) |
+| **`--release` suite + differential vs Redis** | **171 passed, 0 failed**, including **100** byte-for-byte differential **seeds** against Redis 8.10.2 (`0` divergences) | [2026-12-03-lua-pool](docs/validation/2026-12-03-lua-pool/REPORT.md) · [2026-12-03-full-parity](docs/validation/2026-12-03-full-parity/REPORT.md) |
+| **Rolling chaos cluster (6 nodes `3P+3R`)** | `3` `SIGKILL` rounds (`quick`, `51.4 s`, `63/63` `WAIT 1`) + `4` rotating `SIGKILL` rounds (`soak-5m`, `157.6 s` of cluster time in `230.3 s` total under `--duration-secs 300`) with **~2.58M mixed ops** (6 types + `XACK` + `EVALSHA` + ACL): failovers in **`1.10–1.23 s`**, **`84/84`** `WAIT 1` keys intact (`0` lost), `0` corrupted, `cluster_state:ok` | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
+| **Network partition via TCP proxy** | Latency/jitter, `5` `TCP RST`s and 2 partitions (short and long): **`2,085/2,085`** keys intact, confirming **`partial_resync` (`+CONTINUE`)** and **forkless `full_resync` with CrabPack (`+FULLRESYNC`)** | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
+| **Persistence crash loop** | `3` `SIGKILL`s (`quick`, `27.1 s`) + `4` `SIGKILL`s (`soak-5m`, `64.8 s` in `157.6 s` of cluster time) under `BGSAVE` + `BGREWRITEAOF` + `everysec` WAL → **`0` corruptions** of `.crab`/WAL and `100%` of checkpoints intact (`18/18` + `24/24` keys) | [2026-12-03-hardening](docs/validation/2026-12-03-hardening/REPORT.md) |
+| **Multi-core Lua stress** | `64,000/64,000` RMW atomicity on the same key (`32` clients), `533` concurrent `SCRIPT FLUSH`es (`0` panics), `3,200/3,200` cross-tenant ACL blocks (`NOPERM`), `used_memory=0` after flush | [2026-12-03-lua-pool](docs/validation/2026-12-03-lua-pool/REPORT.md) |
+| **Short 30 s stress & security** | `1,096,649` ops in `30 s` (short stress — a long-running `4h–12h` soak is on the [Roadmap](#roadmap)), `0` mismatches, `used_memory=0` after `FLUSHALL` (RSS `14.83 MiB`); `cargo audit` **0 vulnerabilities**; `unsafe` restricted to 3 files (`entry.rs`, `memory_os.rs`, `main.rs`) | [2026-12-03-full-parity](docs/validation/2026-12-03-full-parity/REPORT.md) |
+| **Local production-pain battery (`T03`, `T09`, `T19`, `T20`, `T21`, `T23`)** | Darwin loopback (`b701f07`, Redis `malloc=libc`) — **pre-WAL-fix baseline**. **Wins:** `T19` `rustls` TLS (`604k`/`465k` vs `472k`/`435k` Redis TLS), `T20` `0/30k` incompressible values compressed, `T23` lead vs Redis `--io-threads 4` (`1.16–1.75×`; `GET_P16` vs default Redis: `0.941×`), `T03` isolated `50 ms` Lua (`0.28 ms` P99) **only with `--io-conns-per-thread 1`**. **Losses/limits:** `T03` on the default (`32` conns/thread) blocks like Redis (`53.2` vs `51.3 ms`); `T09` native hot key (`897k` vs `1.02M` tuned Redis); `T21` in this tree, `80/20` + `BGSAVE` wins on ops/s (`626k` vs `581k`) but loses on the tail during `BGSAVE` (`17.3 ms` P99 / `1,069 ms` max vs `2.5` / `8.8 ms`), RSS (`625` vs `216 MiB`) and recovery (`1,153` vs `374 ms`). | [2026-12-03-prod-pains](docs/validation/2026-12-03-prod-pains/REPORT.md) · [Critical audit](docs/analises/2026-12-03-auditoria-critica-benchmarks/RELATORIO.md) |
+| **T10 lazy-free `UNLINK` (300k fields)** | Darwin `--release`. `DEL` on the same shard as `hot:k`: cmd ~`23 ms`, GET P99 ~`23 ms`. `UNLINK`: cmd ~`0.06–0.07 ms`, GET P99 ~`0.06 ms` (order of magnitude; a single run is not constant). **Partial:** only Objects with `element_count() > 64`; String / spill / `FLUSHDB`/`FLUSHALL` are synchronous; test is **300k ≠ 1M**. | [2026-12-04-t10-unlink](docs/validation/2026-12-04-t10-unlink/REPORT.md) |
+| **T21 after the WAL fix (`150k`×`512 B`)** | Loopback, binary SHA `bbcb4813…` (worktree `crabcache-bgsave-fix` on `559cd27`; WAL committed in `c3bcd74`). P99 during `BGSAVE` **`2.47 ms`** (was `17.3`); max **`20.0 ms`** (was `1,069`) — **reduces, does not eliminate** the stall (Redis max `6.85 ms`). RSS **`238` vs `215` MiB**. **Still loses:** recovery **`1,400` vs `296` ms**, snapshot `77.7` vs `3.90` MiB, duration `318` vs `195` ms. Ops/s `774k` vs `615k`. Probe P99 `2.47` vs Redis `3.58 ms` **in this** run (Redis on `2026-12-03` was `2.50 ms` — do not mix baselines). | [2026-12-04-t21-bgsave-fix](docs/validation/2026-12-04-t21-bgsave-fix/REPORT.md) |
+| **Wave 2 (`T01`, `T05`, `T13`, `T16`)** | Loopback, binary SHA `d6e0da33…` (worktree `crabcache-pains-wave2` on `559cd27`). **T01** `KEYS *` on **500k** (not 5M): the default still blocks; spreading lowers P50, but KEYS P99 `12.6 ms` / max `18.9 ms`. **T05** Zipf `maxmemory 64mb`: CC `1.21–1.33×` RPS, RSS `99–102` vs Redis `76`. **T13** backpressure (`76,980/200k` GETs, RSS `+0.2 MiB`) vs Redis `client-output-buffer-limit 0 0 0` (`+211 MiB`). **T16** 2000 `BLPOP`s: wake `28` vs `63 ms`, RSS `96` vs `44` MiB. | [2026-12-04-prod-pains-wave2](docs/validation/2026-12-04-prod-pains-wave2/REPORT.md) |
 
 ---
 
-## CrabPack: Compressão que Aprende com os Seus Dados
+## CrabPack: Compression That Learns From Your Data
 
-O **CrabPack v2** (`v0.13.0`) comprime automaticamente valores ociosos semelhantes — como sessões, perfis e respostas de API — agrupando chaves por prefixo e escolhendo de forma adaptativa entre **Zstd com dicionário compartilhado**, **LZ4** ou **Plain**, sempre com **verificação de economia líquida** (nunca infla bases pequenas) e retreinamento automático em *schema drift*:
+**CrabPack v2** (`v0.13.0`) automatically compresses similar idle values — such as sessions, profiles and API responses — by grouping keys by prefix and adaptively choosing between **Zstd with a shared dictionary**, **LZ4** or **Plain**, always with a **net-savings check** (it never inflates small datasets) and automatic retraining on *schema drift*:
 
-1. Agrupa as chaves pelo prefixo (`user:`, `session:`, `product:`…) e coleta amostras em background sem bloquear leituras.
-2. Treina um dicionário zstd por prefixo e só o mantém se o ganho líquido real pagar o cabeçalho `PACKED_BYTES` (8 B) e as estruturas preparadas do dicionário. No modo `auto` (padrão quando ativado), roteia dinamicamente entre **Zstd com dicionário**, **LZ4** ou **Plain**, com *cost-benefit skip* para valores sem ganho.
-3. Comprime valores ociosos (`--compression-min-idle`, 60 s por padrão). Chaves quentes continuam sem compressão e escritas sempre gravam sem compressão.
-4. Descomprime de forma transparente: o `GET` devolve exatamente os bytes originais, sem mudar o cliente. A opção vem desligada por padrão; veja [como ativar](#ativando-o-crabpack).
+1. Groups keys by prefix (`user:`, `session:`, `product:`…) and samples them in the background without blocking reads.
+2. Trains a zstd dictionary per prefix and keeps it only if the real net gain pays for the `PACKED_BYTES` header (8 B) and the dictionary's prepared structures. In `auto` mode (the default once enabled), it routes dynamically between **dictionary Zstd**, **LZ4** or **Plain**, with a *cost-benefit skip* for values that gain nothing.
+3. Compresses idle values (`--compression-min-idle`, 60 s by default). Hot keys stay uncompressed and writes are always stored uncompressed.
+4. Decompresses transparently: `GET` returns exactly the original bytes, with no client changes. It is off by default; see [how to enable it](#enabling-crabpack).
 
-<p align="center"><img src="docs/img-v013/crabpack-memory-v013.svg" alt="Consumo de memória (used_memory em MiB) do CrabPack v2 (v0.13.0) vs CrabCache Plain e Redis 8.10.2 nos 4 datasets de 100k chaves e na base pequena de 10k chaves." width="880"></p>
+<p align="center"><img src="docs/img-v013/crabpack-memory-v013.svg" alt="Memory usage (used_memory in MiB) of CrabPack v2 (v0.13.0) vs plain CrabCache and Redis 8.10.2 on the four 100k-key datasets and the small 10k-key dataset." width="880"></p>
 
-<a id="cpu-latência-e-memória-do-crabpack"></a>
-### CPU, latência e memória do CrabPack (v0.13.0)
+<a id="crabpack-cpu-latency-and-memory"></a>
+### CrabPack CPU, latency and memory (v0.13.0)
 
-Campanha auditável de **03/12/2026** na `v0.13.0` (`--threads 1`, loopback TCP, **100.000 chaves por conjunto**, 3 repetições alternadas de 4 s, 100% conferido **byte a byte** com `0` mismatches/misses contra `Redis 8.10.2` no Apple M1 Pro/macOS):
+Auditable campaign from **2026-12-03** on `v0.13.0` (`--threads 1`, TCP loopback, **100,000 keys per dataset**, 3 alternating 4 s repetitions, 100% verified **byte for byte** with `0` mismatches/misses against `Redis 8.10.2` on an Apple M1 Pro/macOS):
 
-<p align="center"><img src="docs/img-v013/crabpack-throughput-cpu-v013.svg" alt="Throughput (48×P16 GET/s) e custo de CPU por GET (µs) entre CrabCache Plain, CrabPack LZ4, CrabPack Auto e Redis 8.10.2 nos 4 datasets de 100k chaves." width="880"></p>
+<p align="center"><img src="docs/img-v013/crabpack-throughput-cpu-v013.svg" alt="Throughput (48×P16 GET/s) and CPU cost per GET (µs) for plain CrabCache, CrabPack LZ4, CrabPack Auto and Redis 8.10.2 on the four 100k-key datasets." width="880"></p>
 
-| Objeto JSON | Valor médio | GET 1-conn média (µs) `plain / auto / lz4 / Redis` | `48×P16` (GET/s) `plain / auto / lz4 / Redis` | CPU (µs/GET) `plain / auto / lz4 / Redis` | `used_memory` (MiB) `plain / auto / lz4 / Redis` |
+| JSON object | Mean value size | 1-conn GET mean (µs) `plain / auto / lz4 / Redis` | `48×P16` (GET/s) `plain / auto / lz4 / Redis` | CPU (µs/GET) `plain / auto / lz4 / Redis` | `used_memory` (MiB) `plain / auto / lz4 / Redis` |
 |---|---:|---:|---:|---:|---:|
-| **Sessão JSON** | 297,4 B | 30,60 / 32,55 / 30,59 / 31,18 | 943.932 / 613.063 / 929.762 / 872.937 | 1,056 / 1,595 / 1,074 / 1,146 | 33,41 / **14,26** (`3,52×`) / 33,78 / 37,55 |
-| **Produto JSON** | 281,0 B | 30,32 / 32,35 / 30,20 / 31,52 | 952.060 / 626.361 / 948.511 / 872.378 | 1,042 / 1,568 / 1,058 / 1,144 | 31,84 / **13,06** (`3,90×`) / 32,23 / 36,02 |
-| **API JSON** | 315,0 B | 30,56 / 32,23 / 30,92 / 31,30 | 945.799 / 620.722 / 906.694 / 877.545 | 1,058 / 1,578 / 1,107 / 1,139 | 34,70 / **14,40** (`3,50×`) / 31,10 (`1,30×`) / 38,31 |
-| **API JSON · 40 itens** | 3.955,1 B | 31,81 / 36,47 / 31,87 / 32,14 | 309.372 / 185.158 / **343.168** / 224.414 | 3,206 / 5,409 / **2,906** / 4,452 | 382,42 / **48,16** (`9,03×`) / 104,48 (`3,84×`) / 397,64 |
+| **Session JSON** | 297.4 B | 30.60 / 32.55 / 30.59 / 31.18 | 943,932 / 613,063 / 929,762 / 872,937 | 1.056 / 1.595 / 1.074 / 1.146 | 33.41 / **14.26** (`3.52×`) / 33.78 / 37.55 |
+| **Product JSON** | 281.0 B | 30.32 / 32.35 / 30.20 / 31.52 | 952,060 / 626,361 / 948,511 / 872,378 | 1.042 / 1.568 / 1.058 / 1.144 | 31.84 / **13.06** (`3.90×`) / 32.23 / 36.02 |
+| **API JSON** | 315.0 B | 30.56 / 32.23 / 30.92 / 31.30 | 945,799 / 620,722 / 906,694 / 877,545 | 1.058 / 1.578 / 1.107 / 1.139 | 34.70 / **14.40** (`3.50×`) / 31.10 (`1.30×`) / 38.31 |
+| **API JSON · 40 items** | 3,955.1 B | 31.81 / 36.47 / 31.87 / 32.14 | 309,372 / 185,158 / **343,168** / 224,414 | 3.206 / 5.409 / **2.906** / 4.452 | 382.42 / **48.16** (`9.03×`) / 104.48 (`3.84×`) / 397.64 |
 
-- **Economia real e escolha adaptativa (`auto` vs `lz4`):** nos objetos de ~300 B, `auto` (dicionário Zstd adaptativo) reduziu `used_memory` em **62,0–63,7% vs Redis**, enquanto em `API JSON · 40 itens` caiu **-87,9%** (`48,16` vs `397,64 MiB`). Já o modo `lz4` puro rejeitou automaticamente JSONs curtos sem ganho líquido suficiente (`0–92` chaves comprimidas em Produto/Sessão) e entregou **343.168 GET/s** (**+52,9% sobre Redis** e **+10,9% sobre `plain`**) com **-73,7% de `used_memory`** no `API JSON · 40 itens`.
-- **Base pequena (`10.000` chaves de `session`):** diferente da antiga v0.3.0, o controle de economia líquida do CrabPack v2 economizou **`+1.895.725 B`** líquidos em `auto` (`1,42 MiB` vs `3,33 MiB` `plain` = **-57,5%**, e **-69,7%** vs `4,67 MiB` Redis) e bloqueou compactação improdutiva em `lz4` (`10/10.000` chaves comprimidas, `26.546` *cost-benefit skips*).
-- **`used_memory` vs `RSS` (macOS vs Linux/AWS `E5`):** no macOS, o `mimalloc` usa `MADV_FREE` (o kernel retém páginas liberadas no RSS até pressão de memória). Em produção Linux (`MADV_DONTNEED`, experimento AWS [**E5**](docs/experimento-aws.md) com 300k JSONs), o `VmRSS` caiu de **`607,7 MiB`** (Redis) para **`59,0 MiB`** no CrabCache + CrabPack `auto` (**-90,3% de RAM real**).
-- **Evidências & Histórico:** relatório completo, `summary.json` e `sha256sums.txt` da v0.13.0 em [docs/validation/2026-12-03-crabpack-read-v013/REPORT.md](docs/validation/2026-12-03-crabpack-read-v013/REPORT.md) (script [scripts/bench-crabpack-v013.py](scripts/bench-crabpack-v013.py)); ensaio histórico da v0.3.0 preservado em [docs/CRABPACK_LATENCY.md](docs/CRABPACK_LATENCY.md).
+- **Real savings and adaptive choice (`auto` vs `lz4`):** on ~300 B objects, `auto` (adaptive Zstd dictionary) cut `used_memory` by **62.0–63.7% vs Redis**, and on `API JSON · 40 items` by **-87.9%** (`48.16` vs `397.64 MiB`). Pure `lz4` mode automatically rejected short JSONs without enough net gain (`0–92` compressed keys for Product/Session) and delivered **343,168 GET/s** (**+52.9% over Redis** and **+10.9% over `plain`**) with **-73.7% `used_memory`** on `API JSON · 40 items`.
+- **Small dataset (`10,000` `session` keys):** unlike the old v0.3.0, CrabPack v2's net-savings control saved **`+1,895,725 B`** net in `auto` (`1.42 MiB` vs `3.33 MiB` `plain` = **-57.5%**, and **-69.7%** vs `4.67 MiB` Redis) and blocked unproductive compaction in `lz4` (`10/10,000` keys compressed, `26,546` *cost-benefit skips*).
+- **`used_memory` vs `RSS` (macOS vs Linux/AWS `E5`):** on macOS, `mimalloc` uses `MADV_FREE` (the kernel keeps freed pages in RSS until there is memory pressure). On production Linux (`MADV_DONTNEED`, AWS experiment [**E5**](docs/experimento-aws.md) with 300k JSONs), `VmRSS` dropped from **`607.7 MiB`** (Redis) to **`59.0 MiB`** with CrabCache + CrabPack `auto` (**-90.3% real RAM**).
+- **Evidence & history:** the full v0.13.0 report, `summary.json` and `sha256sums.txt` are in [docs/validation/2026-12-03-crabpack-read-v013/REPORT.md](docs/validation/2026-12-03-crabpack-read-v013/REPORT.md) (script [scripts/bench-crabpack-v013.py](scripts/bench-crabpack-v013.py)); the historical v0.3.0 study is preserved in [docs/CRABPACK_LATENCY.md](docs/CRABPACK_LATENCY.md).
 
-> **Referência histórica (v0.3.0):** os gráficos de 1 thread de I/O e memória incremental da campanha de 09/10/2026 continuam preservados em [docs/BENCHMARKS.md](docs/BENCHMARKS.md) e [docs/benchmark-results/2026-10-09](docs/benchmark-results/2026-10-09). Detalhes do CrabPack v2 em [docs/CRABPACK_V2.md](docs/CRABPACK_V2.md) e [docs/CRABPACK_ADAPTIVE.md](docs/CRABPACK_ADAPTIVE.md).
+> **Historical reference (v0.3.0):** the single-I/O-thread and incremental-memory charts from the 2026-10-09 campaign are preserved in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and [docs/benchmark-results/2026-10-09](docs/benchmark-results/2026-10-09). CrabPack v2 details are in [docs/CRABPACK_V2.md](docs/CRABPACK_V2.md) and [docs/CRABPACK_ADAPTIVE.md](docs/CRABPACK_ADAPTIVE.md).
 
-### Ativando o CrabPack
+### Enabling CrabPack
 
 ```bash
-# Via binário local
+# Local binary
 target/release/crabcache --compression --compression-algorithm auto
 
-# Ou via Docker (v0.14.1)
+# Or with Docker (v0.14.1)
 docker run -d --name crabcache-pack -p 127.0.0.1:6379:6379 -p 127.0.0.1:9090:9090 \
-  -e CRABCACHE_REQUIREPASS=troque-esta-senha \
+  -e CRABCACHE_REQUIREPASS=change-this-password \
   -e CRABCACHE_COMPRESSION=true \
   -e CRABCACHE_COMPRESSION_ALGORITHM=auto \
   -e CRABCACHE_METRICS_PORT=9090 \
   rogerfelipensk/crabcache:v0.14.1
 ```
 
-Em runtime via protocolo Redis:
+At runtime through the Redis protocol:
 ```bash
 redis-cli CONFIG SET compression yes
 redis-cli CONFIG SET compression-algorithm auto
@@ -190,32 +192,32 @@ redis-cli INFO compression
 
 ---
 
-## Início Rápido
+## Quick Start
 
-**Docker** (imagem distroless multi-arquitetura `amd64` e `arm64`, não-root, ~36 MB):
+**Docker** (multi-arch `amd64` and `arm64` distroless image, non-root, ~36 MB):
 
 ```bash
 docker run -d --name crabcache -p 127.0.0.1:6379:6379 \
-  -e CRABCACHE_REQUIREPASS=troque-esta-senha \
+  -e CRABCACHE_REQUIREPASS=change-this-password \
   rogerfelipensk/crabcache:v0.14.1
 
-redis-cli -a troque-esta-senha --no-auth-warning ping
+redis-cli -a change-this-password --no-auth-warning ping
 ```
 
-**A partir do código** (Rust 1.99+):
+**From source** (Rust 1.99+):
 
 ```bash
 cargo build --release
 target/release/crabcache --maxmemory 2gb --maxmemory-rss 3gb --maxmemory-policy allkeys-lfu --metrics-port 9121
 ```
 
-**Usando com clientes Redis padrão:**
+**With standard Redis clients:**
 
 ```python
-import redis  # Python redis 8.x (negocia RESP3 automaticamente)
+import redis  # Python redis 8.x (negotiates RESP3 automatically)
 
 r = redis.Redis(host="localhost", port=6379, decode_responses=True)
-r.set("user:42", '{"nome":"Ana"}', ex=3600)
+r.set("user:42", '{"name":"Ana"}', ex=3600)
 print(r.get("user:42"))
 ```
 
@@ -223,20 +225,20 @@ print(r.get("user:42"))
 import { createClient } from "redis"; // Node.js redis 4.x
 
 const client = await createClient({ url: "redis://localhost:6379" }).connect();
-await client.set("user:42", '{"nome":"Ana"}', { EX: 3600 });
+await client.set("user:42", '{"name":"Ana"}', { EX: 3600 });
 console.log(await client.get("user:42"));
 ```
 
 ```rust
 // Rust redis 1.x
 let mut con = redis::Client::open("redis://127.0.0.1:6379/")?.get_connection()?;
-redis::cmd("SET").arg("user:42").arg(r#"{"nome":"Ana"}"#).arg("EX").arg(3600).query::<()>(&mut con)?;
+redis::cmd("SET").arg("user:42").arg(r#"{"name":"Ana"}"#).arg("EX").arg(3600).query::<()>(&mut con)?;
 let v: String = redis::cmd("GET").arg("user:42").query(&mut con)?;
 ```
 
 ---
 
-## Comandos Suportados
+## Supported Commands
 
 * **Strings:** `GET`, `SET` (`NX`/`XX`/`GET`/`EX`/`PX`/`EXAT`/`PXAT`/`KEEPTTL`), `SETNX`, `SETEX`, `PSETEX`, `GETSET`, `GETDEL`, `GETEX`, `MGET`, `MSET`, `MSETNX`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `APPEND`, `STRLEN`, `GETRANGE`/`SUBSTR`
 * **Hashes:** `HSET`, `HMSET`, `HGET`, `HMGET`, `HDEL`, `HEXISTS`, `HLEN`, `HGETALL` (RESP2/RESP3), `HKEYS`, `HVALS`, `HINCRBY`, `HSCAN`, `HEXPIRE` (`NX`/`XX`/`GT`/`LT`), `HPTTL`
@@ -245,103 +247,103 @@ let v: String = redis::cmd("GET").arg("user:42").query(&mut con)?;
 * **Sets:** `SADD`, `SREM`, `SISMEMBER`, `SMISMEMBER`, `SMEMBERS`, `SCARD`, `SPOP`, `SRANDMEMBER`, `SUNION`, `SINTER`, `SDIFF`, `SUNIONSTORE`, `SINTERSTORE`, `SDIFFSTORE`, `SMOVE`, `SSCAN`
 * **Streams:** `XADD` (`MAXLEN`/`MINID`), `XLEN`, `XRANGE`, `XREVRANGE`, `XDEL`, `XTRIM`, `XREAD` (`BLOCK`), `XGROUP`, `XREADGROUP`, `XACK`, `XPENDING`, `XCLAIM`, `XINFO`
 * **Pub/Sub:** `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, `PUBLISH`, `PUBSUB`
-* **Lua 5.1 Multi-Core:** `EVAL`, `EVALSHA`, `EVAL_RO`, `EVALSHA_RO`, `SCRIPT LOAD|EXISTS|FLUSH` (`cjson`, `bit`, timeout cooperativo)
-* **Transações:** `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` (incluindo `EXECABORT` e descarte em `RESET`/desconexão)
-* **ACLs:** `ACL SETUSER|DELUSER|LIST|GETUSER|WHOAMI|CAT`, `AUTH <user> <pass>` (isolamento `~prefix:*` aplicado inclusive dentro de `EVAL`/`redis.call`)
-* **Replicação Forkless:** `REPLICAOF`, `REPLICAOF NO ONE`, `WAIT`, `INFO replication`
+* **Multi-core Lua 5.1:** `EVAL`, `EVALSHA`, `EVAL_RO`, `EVALSHA_RO`, `SCRIPT LOAD|EXISTS|FLUSH` (`cjson`, `bit`, cooperative timeout)
+* **Transactions:** `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` (including `EXECABORT` and discard on `RESET`/disconnect)
+* **ACLs:** `ACL SETUSER|DELUSER|LIST|GETUSER|WHOAMI|CAT`, `AUTH <user> <pass>` (`~prefix:*` isolation enforced even inside `EVAL`/`redis.call`)
+* **Forkless replication:** `REPLICAOF`, `REPLICAOF NO ONE`, `WAIT`, `INFO replication`
 * **Cluster Mode:** `CLUSTER NODES|SLOTS|SHARDS|INFO|MYID|MEET|ADDSLOTS|ADDSLOTSRANGE|DELSLOTS|REPLICATE|SETSLOT|FAILOVER|KEYSLOT|COUNTKEYSINSLOT|GETKEYSINSLOT`, `ASKING`, `MIGRATE`
-* **Chaves:** `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `EXPIRE`/`PEXPIRE`/`EXPIREAT`/`PEXPIREAT` (`NX`/`XX`/`GT`/`LT`), `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `TYPE`, `KEYS`, `SCAN` (`TYPE`), `RANDOMKEY`, `RENAME`, `RENAMENX`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`
+* **Keys:** `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `EXPIRE`/`PEXPIRE`/`EXPIREAT`/`PEXPIREAT` (`NX`/`XX`/`GT`/`LT`), `TTL`, `PTTL`, `EXPIRETIME`, `PEXPIRETIME`, `PERSIST`, `TYPE`, `KEYS`, `SCAN` (`TYPE`), `RANDOMKEY`, `RENAME`, `RENAMENX`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`
 * **Prefix-Aware Engine:** `PREFIX.DEL`, `PREFIX.BUMP`, `PREFIX.CONFIG SET/GET/DEL`, `PREFIX.INFO`, `INFO prefixes`
 * **Stale-While-Revalidate (SWR):** `SW.SET` (`SOFT`/`HARD`/`LEASE`), `SW.GET` (`fresh`/`refresh`/`stale`/`miss`)
-* **Tiered Storage:** `--spill-dir`, `INFO tiered` e métricas `crabcache_tiered_*` em `/metrics`
-* **Persistência:** `SAVE`, `BGSAVE`, `LASTSAVE`, `BGREWRITEAOF`, `SHUTDOWN [SAVE|NOSAVE]`
-* **Conexão e servidor:** `PING`, `ECHO`, `SELECT 0`, `QUIT`, `RESET`, `AUTH`, `HELLO 2|3`, `CLIENT`, `COMMAND`, `CONFIG GET/SET/RESETSTAT`, `INFO`, `TIME`, `MEMORY USAGE`
+* **Tiered Storage:** `--spill-dir`, `INFO tiered` and `crabcache_tiered_*` metrics on `/metrics`
+* **Persistence:** `SAVE`, `BGSAVE`, `LASTSAVE`, `BGREWRITEAOF`, `SHUTDOWN [SAVE|NOSAVE]`
+* **Connection and server:** `PING`, `ECHO`, `SELECT 0`, `QUIT`, `RESET`, `AUTH`, `HELLO 2|3`, `CLIENT`, `COMMAND`, `CONFIG GET/SET/RESETSTAT`, `INFO`, `TIME`, `MEMORY USAGE`
 
-**O que ainda NÃO existe (limites transparentes):**
-- Módulos/tipos especializados: `Bitmaps`, `HyperLogLog`, `Geospatial`, `RedisJSON`, `RediSearch`, `TimeSeries`, `Bloom/Cuckoo` e `FCALL` (Redis Functions).
-- Múltiplas DBs (`SELECT 1..15` — apenas `SELECT 0`), `CLIENT TRACKING`, `SORT`, `DUMP`/`RESTORE` no formato RDB do Redis e Sentinel dedicado.
+**What does NOT exist yet (known limits):**
+- Modules/specialized types: `Bitmaps`, `HyperLogLog`, `Geospatial`, `RedisJSON`, `RediSearch`, `TimeSeries`, `Bloom/Cuckoo` and `FCALL` (Redis Functions).
+- Multiple DBs (`SELECT 1..15` — only `SELECT 0`), `CLIENT TRACKING`, `SORT`, `DUMP`/`RESTORE` in Redis's RDB format, and a dedicated Sentinel.
 
 ---
 
-## Configuração
+## Configuration
 
-Toda opção pode vir da linha de comando ou de variável de ambiente (`crabcache --help`):
+Every option can come from the command line or from an environment variable (`crabcache --help`):
 
-| Flag | Variável | Padrão | Descrição |
+| Flag | Variable | Default | Description |
 |---|---|---|---|
-| `--bind` | `CRABCACHE_BIND` | `127.0.0.1` | Use `0.0.0.0` só com `--requirepass`/ACL ou firewall |
-| `--port` | `CRABCACHE_PORT` | `6379` | Porta TCP RESP (`0` com `--tls-port > 0` roda só TLS) |
-| `--tcp-backlog` | `CRABCACHE_TCP_BACKLOG` | `4096` | Backlog de `listen()` para TCP, TLS e métricas (mín. `128`) |
-| `--tls-port` | `CRABCACHE_TLS_PORT` | `0` | Porta TLS nativa (`rustls`, zero OpenSSL) |
-| `--tls-cert-file` / `--tls-key-file` / `--tls-ca-cert-file` | `CRABCACHE_TLS_*` | — | Certificado PEM, chave privada e CA opcional (mTLS) |
-| `--metrics-port` / `--metrics-bind` | `CRABCACHE_METRICS_*` | `0` / `127.0.0.1` | Endpoint HTTP para `/metrics` (Prometheus) e `/healthz` |
-| `--threads` / `--io-conns-per-thread` | `CRABCACHE_THREADS` / `...` | nº CPUs / `32` | Threads de I/O com ativação adaptativa |
-| `--shards` | `CRABCACHE_SHARDS` | `64 × threads` | Shards independentes na memória |
-| `--maxmemory` / `--maxmemory-rss` | `CRABCACHE_MAXMEMORY*` | `0` (sem limite) | Limite contabilizado e guarda real de RSS do SO |
+| `--bind` | `CRABCACHE_BIND` | `127.0.0.1` | Use `0.0.0.0` only with `--requirepass`/ACL or a firewall |
+| `--port` | `CRABCACHE_PORT` | `6379` | RESP TCP port (`0` with `--tls-port > 0` runs TLS only) |
+| `--tcp-backlog` | `CRABCACHE_TCP_BACKLOG` | `4096` | `listen()` backlog for TCP, TLS and metrics (min. `128`) |
+| `--tls-port` | `CRABCACHE_TLS_PORT` | `0` | Native TLS port (`rustls`, zero OpenSSL) |
+| `--tls-cert-file` / `--tls-key-file` / `--tls-ca-cert-file` | `CRABCACHE_TLS_*` | — | PEM certificate, private key and optional CA (mTLS) |
+| `--metrics-port` / `--metrics-bind` | `CRABCACHE_METRICS_*` | `0` / `127.0.0.1` | HTTP endpoint for `/metrics` (Prometheus) and `/healthz` |
+| `--threads` / `--io-conns-per-thread` | `CRABCACHE_THREADS` / `...` | # of CPUs / `32` | I/O threads with adaptive activation |
+| `--shards` | `CRABCACHE_SHARDS` | `64 × threads` | Independent in-memory shards |
+| `--maxmemory` / `--maxmemory-rss` | `CRABCACHE_MAXMEMORY*` | `0` (no limit) | Accounted memory limit and real OS RSS guard |
 | `--maxmemory-policy` / `--maxmemory-samples` | `CRABCACHE_MAXMEMORY_*` | `noeviction` / `5` | `allkeys-lru`, `allkeys-lfu`, `allkeys-random` |
-| `--requirepass` / `--maxclients` | `CRABCACHE_*` | — / `10000` | Senha do usuário `default` e limite de conexões |
-| `--compression` / `--compression-algorithm` | `CRABCACHE_COMPRESSION*` | desligado / `auto` | CrabPack v2 (`auto`, `zstd` ou `lz4`) |
-| `--compression-min-idle` / `--compression-min-size` | `CRABCACHE_COMPRESSION_*` | `60` / `64` | Critérios de elegibilidade para compressão |
-| `--compression-latency-target-us` | `CRABCACHE_COMPRESSION_LATENCY_TARGET_US` | `500` | Latência-alvo (µs) para recuo adaptativo |
-| `--dir` / `--dbfilename` / `--save` | `CRABCACHE_*` | `.` / `dump.crab` / vazio | Diretório, nome do snapshot e regras de auto-save |
-| `--appendonly` / `--appendfsync` / `--aof-compact-on-save` | `CRABCACHE_*` | `false` / `everysec` / `true` | WAL *forkless* e compactação automática pós-snapshot |
-| `--spill-dir` / `--spill-max-bytes` / `--spill-min-size` | `CRABCACHE_SPILL_*` | vazio / `0` / `256` | Tiered Storage RAM → CrabPack → NVMe/Disco |
-| `--lua-time-limit` | `CRABCACHE_LUA_TIME_LIMIT` | `5000` | Timeout cooperativo (ms) para scripts Lua |
-| `--replicaof` / `--replica-read-only` / `--repl-backlog-size` | `CRABCACHE_*` | — / `true` / `1mb` | Replicação Primary → Replica 100% *forkless* |
-| `--cluster-enabled` / `--cluster-node-timeout` | `CRABCACHE_CLUSTER_*` | `false` / `15000` | Cluster Mode (16.384 slots, gossip e failover) |
+| `--requirepass` / `--maxclients` | `CRABCACHE_*` | — / `10000` | Password for the `default` user and connection limit |
+| `--compression` / `--compression-algorithm` | `CRABCACHE_COMPRESSION*` | off / `auto` | CrabPack v2 (`auto`, `zstd` or `lz4`) |
+| `--compression-min-idle` / `--compression-min-size` | `CRABCACHE_COMPRESSION_*` | `60` / `64` | Eligibility criteria for compression |
+| `--compression-latency-target-us` | `CRABCACHE_COMPRESSION_LATENCY_TARGET_US` | `500` | Target latency (µs) for adaptive back-off |
+| `--dir` / `--dbfilename` / `--save` | `CRABCACHE_*` | `.` / `dump.crab` / empty | Directory, snapshot file name and auto-save rules |
+| `--appendonly` / `--appendfsync` / `--aof-compact-on-save` | `CRABCACHE_*` | `false` / `everysec` / `true` | *Forkless* WAL and automatic post-snapshot compaction |
+| `--spill-dir` / `--spill-max-bytes` / `--spill-min-size` | `CRABCACHE_SPILL_*` | empty / `0` / `256` | Tiered Storage RAM → CrabPack → NVMe/disk |
+| `--lua-time-limit` | `CRABCACHE_LUA_TIME_LIMIT` | `5000` | Cooperative timeout (ms) for Lua scripts |
+| `--replicaof` / `--replica-read-only` / `--repl-backlog-size` | `CRABCACHE_*` | — / `true` / `1mb` | 100% *forkless* Primary → Replica replication |
+| `--cluster-enabled` / `--cluster-node-timeout` | `CRABCACHE_CLUSTER_*` | `false` / `15000` | Cluster Mode (16,384 slots, gossip and failover) |
 
 ---
 
-## Como Funciona
+## How It Works
 
-* **Thread-per-core:** cada thread de I/O tem seu próprio runtime e seu próprio `epoll`/`kqueue`. Uma conexão vive na mesma thread sem migrar, e lotes em pipeline saem em um único `write()`.
-* **Shards + `Entry` de 16 bytes:** cada chave ocupa exatamente 16 bytes em blocos fixos (`Chunked`, sem realocações de `Vec`) + uma única alocação contígua com chave, valor e TTL opcional.
-* **100% *forkless*:** snapshots `.crab`, `BGREWRITEAOF` e full-sync de replicação usam epoch + pré-imagem por shard, evitando picos de *Copy-on-Write* do `fork()`.
-* **Parser incremental** com os mesmos limites de protocolo do Redis (`--proto-max-bulk-len`, `--client-query-buffer-limit`).
+* **Thread-per-core:** each I/O thread has its own runtime and its own `epoll`/`kqueue`. A connection lives on the same thread without migrating, and pipelined batches go out in a single `write()`.
+* **Shards + 16-byte `Entry`:** each key takes exactly 16 bytes in fixed blocks (`Chunked`, no `Vec` reallocations) + a single contiguous allocation holding the key, value and optional TTL.
+* **100% *forkless*:** `.crab` snapshots, `BGREWRITEAOF` and replication full-sync use an epoch + per-shard pre-image, avoiding `fork()` *Copy-on-Write* spikes.
+* **Incremental parser** with the same protocol limits as Redis (`--proto-max-bulk-len`, `--client-query-buffer-limit`).
 
-Detalhes completos em [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) e no [Guia Interativo](https://rogerfelipensk.github.io/crabcache/).
+Full details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the [Interactive Guide](https://rogerfelipensk.github.io/crabcache/) (both in Portuguese for now).
 
 ---
 
-## Testes, Chaos & Reprodutibilidade
+## Tests, Chaos & Reproducibility
 
 ```bash
-# Suíte completa (unitários, integração, persistência, Lua, replicação, cluster e diferencial vs Redis)
+# Full suite (unit, integration, persistence, Lua, replication, cluster and differential vs Redis)
 cargo nextest run --release
 
-# Teste condensado de hardening/chaos em Rust
+# Condensed hardening/chaos test in Rust
 cargo test --release --test hardening_chaos -- --ignored --nocapture
 
-# Suíte distribuída multi-nó (Cluster 6 nós + Proxy TCP de partição + Crash Loop)
+# Distributed multi-node suite (6-node cluster + partitioning TCP proxy + crash loop)
 python3 scripts/chaos/run_hardening.py --profile quick --out-dir /tmp/crabcache-hardening-run
 
-# Benchmark head-to-head Lua vs Redis local
+# Local Lua head-to-head benchmark vs Redis
 python3 scripts/bench-lua.py --repeats 5
 
-# Verificar consistência dos relatórios e gráficos publicados (executado no CI)
+# Verify the consistency of published reports and charts (run in CI)
 python3 scripts/report-read-analysis.py --check
 python3 scripts/gen-charts-v013.py --check
 ```
 
-O CI executa `fmt`, `clippy -D warnings`, build na MSRV (Rust 1.99), testes completos em Linux e macOS (com `CRABCACHE_REQUIRE_REDIS=1` e `100` seeds diferenciais), `cargo audit`, validação de documentos/gráficos e smoke test da imagem Docker. Instruções de soak de longa duração (1h–12h em Linux/AWS) estão em [docs/HARDENING.md](docs/HARDENING.md).
+CI runs `fmt`, `clippy -D warnings`, an MSRV build (Rust 1.99), the full test suite on Linux and macOS (with `CRABCACHE_REQUIRE_REDIS=1` and `100` differential seeds), `cargo audit`, document/chart validation and a Docker image smoke test. Instructions for long-running soaks (1h–12h on Linux/AWS) are in [docs/HARDENING.md](docs/HARDENING.md).
 
 ---
 
-## Migrando da 0.1
+## Migrating from 0.1
 
 | 0.1 | 0.2+ |
 |---|---|
-| Protocolo de texto próprio (`PUT k v`) e cliente `crabcache-client-js` | Protocolo do Redis: use qualquer cliente Redis (`SET k v`) |
-| Porta `8000` / Métricas `9090` | Porta `6379` / `--metrics-port` opcional (`/metrics` + `/healthz`) |
-| `CRABCACHE_BIND_ADDR` / `CRABCACHE_SERVER_TYPE` | `CRABCACHE_BIND` (escuta em `127.0.0.1` por padrão) |
+| Custom text protocol (`PUT k v`) and the `crabcache-client-js` client | Redis protocol: use any Redis client (`SET k v`) |
+| Port `8000` / metrics on `9090` | Port `6379` / optional `--metrics-port` (`/metrics` + `/healthz`) |
+| `CRABCACHE_BIND_ADDR` / `CRABCACHE_SERVER_TYPE` | `CRABCACHE_BIND` (listens on `127.0.0.1` by default) |
 
 ## Roadmap
 
-1. **Guia Interativo completo (Módulos 2–5):** expandir o simulador no GitHub Pages com CrabPack v2, Persistência *Forkless*/SWR, Lua/Streams/ACL e Cluster Mode visual (16.384 slots + failover).
-2. **Soak distribuído multi-hora em Linux/AWS:** rodar `scripts/chaos/run_hardening.py --profile soak` (1h–12h) em EC2 com `tc netem` real e publicar o relatório.
-3. **Consultas estruturadas em JSON:** consultas parciais (`JSON.GET user:1 $.email`) integradas ao CrabPack sem descomprimir o objeto inteiro.
-4. **Slabs por shard e strings curtas inline:** reduzir ainda mais o overhead de alocação para valores pequenos.
+1. **Complete Interactive Guide (Modules 2–5):** extend the GitHub Pages simulator with CrabPack v2, *forkless* persistence/SWR, Lua/Streams/ACL and a visual Cluster Mode (16,384 slots + failover).
+2. **Multi-hour distributed soak on Linux/AWS:** run `scripts/chaos/run_hardening.py --profile soak` (1h–12h) on EC2 with real `tc netem` and publish the report.
+3. **Structured JSON queries:** partial queries (`JSON.GET user:1 $.email`) integrated with CrabPack without decompressing the whole object.
+4. **Per-shard slabs and inline short strings:** further reduce allocation overhead for small values.
 
-## Licença
+## License
 
-MIT. Veja [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

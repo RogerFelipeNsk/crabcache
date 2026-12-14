@@ -90,4 +90,4 @@ os checks de consistência não substituem essa medição.
 
 Veja [o relatório](../../analises/leituras-crabpack-2026-10-11/RELATORIO.md),
 [os dados agregados](../../analises/leituras-crabpack-2026-10-11/dados-conferidos.csv)
-e [o resumo no README](../../../README.md#cpu-latência-e-memória-do-crabpack).
+e [o resumo no README](../../../README.pt-BR.md#cpu-latência-e-memória-do-crabpack).
