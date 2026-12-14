@@ -1279,10 +1279,17 @@ fn tcp_backlog_config_and_simultaneous_connection_burst() {
     assert_eq!(cfg, ["tcp-backlog", "2048"]);
     drop(con);
 
-    const BURST: usize = 200;
+    // The kernel caps listen(2) at somaxconn: 128 on macOS (where a full accept
+    // queue answers with RST instead of dropping the SYN), 4096 on Ubuntu runners.
+    // A burst above the effective backlog tests the OS, not CrabCache, and fails
+    // intermittently whenever the acceptor is slow because the machine is busy.
+    let burst = 200.min(effective_somaxconn().min(2048));
+    if burst < 200 {
+        eprintln!("tcp burst capped at {burst} connections by the kernel's somaxconn");
+    }
     let addr = srv.addr;
-    let barrier = Arc::new(Barrier::new(BURST));
-    let handles: Vec<_> = (0..BURST)
+    let barrier = Arc::new(Barrier::new(burst));
+    let handles: Vec<_> = (0..burst)
         .map(|i| {
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {
@@ -1301,6 +1308,20 @@ fn tcp_backlog_config_and_simultaneous_connection_burst() {
     for h in handles {
         h.join().unwrap();
     }
+}
+
+/// The listen backlog the kernel actually allows, or 128 (the POSIX-era default) if unknown.
+fn effective_somaxconn() -> usize {
+    let raw = if cfg!(target_os = "linux") {
+        std::fs::read_to_string("/proc/sys/net/core/somaxconn").ok()
+    } else {
+        std::process::Command::new("sysctl")
+            .args(["-n", "kern.ipc.somaxconn"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+    };
+    raw.and_then(|s| s.trim().parse().ok()).unwrap_or(128)
 }
 
 #[test]
