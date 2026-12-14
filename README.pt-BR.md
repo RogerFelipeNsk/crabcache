@@ -344,6 +344,10 @@ O CI executa `fmt`, `clippy -D warnings`, build na MSRV (Rust 1.99), testes comp
 3. **Consultas estruturadas em JSON:** consultas parciais (`JSON.GET user:1 $.email`) integradas ao CrabPack sem descomprimir o objeto inteiro.
 4. **Slabs por shard e strings curtas inline:** reduzir ainda mais o overhead de alocação para valores pequenos.
 
+## Contribuindo
+
+Contribuições são bem-vindas. Veja o [CONTRIBUTING.md](CONTRIBUTING.md) e reporte problemas de segurança de forma privada, como descrito no [SECURITY.md](SECURITY.md).
+
 ## Licença
 
 MIT. Veja [LICENSE](LICENSE).
