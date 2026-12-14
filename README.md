@@ -344,6 +344,10 @@ CI runs `fmt`, `clippy -D warnings`, an MSRV build (Rust 1.99), the full test su
 3. **Structured JSON queries:** partial queries (`JSON.GET user:1 $.email`) integrated with CrabPack without decompressing the whole object.
 4. **Per-shard slabs and inline short strings:** further reduce allocation overhead for small values.
 
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md), and report security issues privately as described in [SECURITY.md](SECURITY.md).
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
