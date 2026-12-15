@@ -424,3 +424,146 @@ fn multi_tenant_acl_with_prefix_quota_isolation() {
         assert_eq!(bulk_text(&cb.cmd(&[b"GET", key.as_bytes()])), "keep_me");
     }
 }
+
+#[test]
+fn keys_scan_randomkey_filter_by_acl_key_pattern() {
+    let srv = TestServer::start(&[]);
+    let mut admin = srv.raw();
+
+    assert_eq!(admin.cmd(&[b"SET", b"pub:1", b"v1"]), b"+OK\r\n");
+    assert_eq!(admin.cmd(&[b"SET", b"pub:2", b"v2"]), b"+OK\r\n");
+    assert_eq!(admin.cmd(&[b"SET", b"secret:1", b"s1"]), b"+OK\r\n");
+    assert_eq!(admin.cmd(&[b"SET", b"secret:2", b"s2"]), b"+OK\r\n");
+
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL",
+            b"SETUSER",
+            b"pub_reader",
+            b"on",
+            b">pubpass",
+            b"~pub:*",
+            b"+keys",
+            b"+scan",
+            b"+randomkey",
+            b"+get",
+        ]),
+        b"+OK\r\n"
+    );
+
+    let mut cu = srv.raw();
+    assert_eq!(cu.cmd(&[b"AUTH", b"pub_reader", b"pubpass"]), b"+OK\r\n");
+
+    // KEYS * must only return pub:* keys.
+    let mut keys_got: Vec<String> = array_items(&cu.cmd(&[b"KEYS", b"*"]))
+        .into_iter()
+        .map(|it| bulk_text(&it).to_string())
+        .collect();
+    keys_got.sort();
+    assert_eq!(keys_got, vec!["pub:1", "pub:2"]);
+
+    // SCAN 0 COUNT 100 must only return pub:* keys.
+    let scan_resp =
+        String::from_utf8_lossy(&cu.cmd(&[b"SCAN", b"0", b"COUNT", b"100"])).into_owned();
+    assert!(
+        scan_resp.contains("pub:1") && scan_resp.contains("pub:2"),
+        "{scan_resp}"
+    );
+    assert!(!scan_resp.contains("secret:"), "{scan_resp}");
+
+    // RANDOMKEY must never return secret:* keys.
+    for _ in 0..20 {
+        let rk = cu.cmd(&[b"RANDOMKEY"]);
+        let rk_text = bulk_text(&rk);
+        assert!(rk_text.starts_with("pub:"), "leaked key {rk_text:?}");
+    }
+
+    // User with no matching keys gets Null on RANDOMKEY.
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL",
+            b"SETUSER",
+            b"empty_reader",
+            b"on",
+            b">emptypass",
+            b"~none:*",
+            b"+randomkey",
+        ]),
+        b"+OK\r\n"
+    );
+    let mut ce = srv.raw();
+    assert_eq!(
+        ce.cmd(&[b"AUTH", b"empty_reader", b"emptypass"]),
+        b"+OK\r\n"
+    );
+    assert_eq!(ce.cmd(&[b"RANDOMKEY"]), b"$-1\r\n");
+}
+
+#[test]
+fn auth_failure_throttling_and_disconnect_after_ten_attempts() {
+    let srv = TestServer::start(&["--requirepass", "topsecret"]);
+    let mut c = srv.raw();
+
+    // Verify progressive delay + WRONGPASS on repeated failures, and disconnect on 10th attempt.
+    let start = std::time::Instant::now();
+    for attempt in 1..=10 {
+        let reply = c.cmd(&[b"AUTH", b"wrong"]);
+        let text = String::from_utf8_lossy(&reply);
+        assert!(
+            text.starts_with("-WRONGPASS"),
+            "attempt {attempt}: expected -WRONGPASS, got {text:?}"
+        );
+    }
+    // Failures 1..=9 incur progressive delays before the next request: 50+100+150+200+250*5 = 1750ms.
+    assert!(
+        start.elapsed() >= std::time::Duration::from_millis(800),
+        "expected progressive auth delay, elapsed {:?}",
+        start.elapsed()
+    );
+    assert!(
+        c.is_closed(),
+        "server must close connection after 10 consecutive AUTH failures"
+    );
+
+    // Valid auth resets failure counter on a fresh connection.
+    let mut c2 = srv.raw();
+    for _ in 0..3 {
+        let reply = c2.cmd(&[b"AUTH", b"wrong"]);
+        assert!(reply.starts_with(b"-WRONGPASS"));
+    }
+    assert_eq!(c2.cmd(&[b"AUTH", b"topsecret"]), b"+OK\r\n");
+    assert_eq!(c2.cmd(&[b"PING"]), b"+PONG\r\n");
+}
+
+#[test]
+fn acl_deluser_disconnects_live_pubsub_subscriber() {
+    let srv = TestServer::start(&["--requirepass", "root"]);
+    let mut admin = srv.raw();
+    assert_eq!(admin.cmd(&[b"AUTH", b"root"]), b"+OK\r\n");
+
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL",
+            b"SETUSER",
+            b"sub_u",
+            b"on",
+            b">subpass",
+            b"&events:*",
+            b"+subscribe",
+            b"+psubscribe",
+        ]),
+        b"+OK\r\n"
+    );
+
+    let mut sub = srv.raw();
+    assert_eq!(sub.cmd(&[b"AUTH", b"sub_u", b"subpass"]), b"+OK\r\n");
+    let sub_ack = sub.cmd(&[b"SUBSCRIBE", b"events:news"]);
+    assert!(sub_ack.starts_with(b"*3\r\n"), "{sub_ack:?}");
+
+    assert_eq!(admin.cmd(&[b"ACL", b"DELUSER", b"sub_u"]), b":1\r\n");
+    assert!(
+        sub.is_closed(),
+        "live pub/sub subscriber must be disconnected after ACL DELUSER"
+    );
+    assert_eq!(admin.cmd(&[b"PUBLISH", b"events:news", b"msg"]), b":0\r\n");
+}

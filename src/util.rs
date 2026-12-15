@@ -62,9 +62,17 @@ pub fn eq_ic(a: &[u8], b: &str) -> bool {
     a.eq_ignore_ascii_case(b.as_bytes())
 }
 
+/// Maximum accepted glob pattern length (in bytes) for pattern-matching commands.
+pub const MAX_GLOB_PATTERN_LEN: usize = 4096;
+/// Upper bound on matcher steps to prevent quadratic backtracking from stalling shard/pubsub locks.
+const MAX_GLOB_STEPS: usize = 131_072;
+
 /// Glob-style matching with Redis `stringmatchlen` semantics: `*`, `?`, `[abc]`, `[^a-z]`, `\x`.
-/// Uses star backtracking, so it runs in O(pattern * string) at worst.
+/// Collapses consecutive `*` wildcards and bounds total matcher steps.
 pub fn glob_match(pat: &[u8], s: &[u8], nocase: bool) -> bool {
+    if pat.len() > MAX_GLOB_PATTERN_LEN {
+        return false;
+    }
     let eq = |a: u8, b: u8| {
         if nocase {
             a.eq_ignore_ascii_case(&b)
@@ -74,7 +82,12 @@ pub fn glob_match(pat: &[u8], s: &[u8], nocase: bool) -> bool {
     };
     let (mut p, mut i) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
+    let mut steps = 0usize;
     while i < s.len() {
+        steps += 1;
+        if steps > MAX_GLOB_STEPS {
+            return false;
+        }
         if p < pat.len() {
             match pat[p] {
                 b'*' => {
@@ -93,7 +106,10 @@ pub fn glob_match(pat: &[u8], s: &[u8], nocase: bool) -> bool {
                     continue;
                 }
                 b'[' => {
-                    let (matched, next) = match_class(pat, p + 1, s[i], nocase);
+                    let (matched, next) = match_class(pat, p + 1, s[i], nocase, &mut steps);
+                    if steps > MAX_GLOB_STEPS {
+                        return false;
+                    }
                     if matched {
                         p = next;
                         i += 1;
@@ -132,7 +148,7 @@ pub fn glob_match(pat: &[u8], s: &[u8], nocase: bool) -> bool {
 }
 
 /// Matches `c` against the class starting at `p` (just after `[`). Returns (matched, index after `]`).
-fn match_class(pat: &[u8], mut p: usize, c: u8, nocase: bool) -> (bool, usize) {
+fn match_class(pat: &[u8], mut p: usize, c: u8, nocase: bool, steps: &mut usize) -> (bool, usize) {
     let norm = |x: u8| if nocase { x.to_ascii_lowercase() } else { x };
     let c = norm(c);
     let negate = p < pat.len() && pat[p] == b'^';
@@ -141,6 +157,10 @@ fn match_class(pat: &[u8], mut p: usize, c: u8, nocase: bool) -> (bool, usize) {
     }
     let mut matched = false;
     while p < pat.len() && pat[p] != b']' {
+        *steps += 1;
+        if *steps > MAX_GLOB_STEPS {
+            return (false, pat.len());
+        }
         if pat[p] == b'\\' && p + 1 < pat.len() {
             matched |= norm(pat[p + 1]) == c;
             p += 2;
@@ -238,5 +258,25 @@ mod tests {
             );
         }
         assert!(glob_match(b"MAXMEM*", b"maxmemory", true));
+    }
+
+    #[test]
+    fn glob_match_collapses_stars_and_bounds_pathological_patterns() {
+        let many_stars = vec![b'*'; MAX_GLOB_PATTERN_LEN];
+        assert!(glob_match(&many_stars, b"", false));
+        assert!(glob_match(&many_stars, b"anything", false));
+
+        assert!(glob_match(b"****a****b****", b"xxa123byy", false));
+        assert!(!glob_match(b"****a****b****", b"xxa123cyy", false));
+
+        let star_a_b = format!("{}b", "*a".repeat(2000));
+        let all_a = "a".repeat(4000);
+        assert!(!glob_match(star_a_b.as_bytes(), all_a.as_bytes(), false));
+
+        let quadratic = format!("*{}b", "a".repeat(4000));
+        assert!(!glob_match(quadratic.as_bytes(), all_a.as_bytes(), false));
+
+        let oversized = vec![b'*'; MAX_GLOB_PATTERN_LEN + 1];
+        assert!(!glob_match(&oversized, b"a", false));
     }
 }

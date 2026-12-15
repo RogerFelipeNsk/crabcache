@@ -241,30 +241,30 @@ impl PrefixRegistry {
         self.map.read().get(prefix).cloned()
     }
 
-    pub fn get_or_create_explicit(&self, prefix: &[u8]) -> Arc<PrefixState> {
+    pub fn get_or_create_explicit(&self, prefix: &[u8]) -> Result<Arc<PrefixState>, &'static str> {
         if prefix == OTHER_BUCKET {
-            return Arc::clone(&self.other);
+            return Err("ERR reserved prefix '__other__'");
         }
         if let Some(state) = self.map.read().get(prefix) {
-            return Arc::clone(state);
+            return Ok(Arc::clone(state));
         }
         let mut map = self.map.write();
         if let Some(state) = map.get(prefix) {
-            return Arc::clone(state);
+            return Ok(Arc::clone(state));
         }
         if map.len() >= EXPLICIT_CAP {
-            return Arc::clone(&self.other);
+            return Err("ERR explicit prefix limit reached");
         }
         let state = Arc::new(PrefixState::new(prefix));
         map.insert(prefix.into(), Arc::clone(&state));
-        state
+        Ok(state)
     }
 
-    pub fn bump_generation(&self, prefix: &[u8]) -> u64 {
-        let state = self.get_or_create_explicit(prefix);
+    pub fn bump_generation(&self, prefix: &[u8]) -> Result<u64, &'static str> {
+        let state = self.get_or_create_explicit(prefix)?;
         let gen_id = state.bump_generation(&self.any_invalidated);
         self.epoch.fetch_add(1, AcqRel);
-        gen_id
+        Ok(gen_id)
     }
 
     pub fn set_quota(
@@ -272,8 +272,8 @@ impl PrefixRegistry {
         prefix: &[u8],
         maxmemory: u64,
         policy: Option<Policy>,
-    ) -> Arc<PrefixState> {
-        let state = self.get_or_create_explicit(prefix);
+    ) -> Result<Arc<PrefixState>, &'static str> {
+        let state = self.get_or_create_explicit(prefix)?;
         state.maxmemory.store(maxmemory, Relaxed);
         if let Some(p) = policy {
             state.policy.store(p as u8, Relaxed);
@@ -284,7 +284,7 @@ impl PrefixRegistry {
             self.recompute_any_quota();
         }
         self.epoch.fetch_add(1, AcqRel);
-        state
+        Ok(state)
     }
 
     pub fn clear_quota(&self, prefix: &[u8]) {
@@ -338,8 +338,7 @@ impl PrefixRegistry {
             if name.as_slice() == OTHER_BUCKET {
                 self.other
                     .restore_generation(*gen_id, &self.any_invalidated);
-            } else {
-                let state = self.get_or_create_explicit(name);
+            } else if let Ok(state) = self.get_or_create_explicit(name) {
                 state.restore_generation(*gen_id, &self.any_invalidated);
             }
         }
@@ -354,5 +353,28 @@ impl PrefixRegistry {
             list.push(other);
         }
         list
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_prefix_table_rejects_other_bucket_and_overflow() {
+        let reg = PrefixRegistry::new();
+        assert!(reg.get_or_create_explicit(OTHER_BUCKET).is_err());
+        assert!(reg.bump_generation(OTHER_BUCKET).is_err());
+        assert!(reg.set_quota(OTHER_BUCKET, 1024, None).is_err());
+
+        for i in 0..EXPLICIT_CAP {
+            let p = format!("p{i}:");
+            assert!(reg.get_or_create_explicit(p.as_bytes()).is_ok());
+        }
+        // Beyond EXPLICIT_CAP, must error rather than aliasing into `__other__`.
+        assert!(reg.get_or_create_explicit(b"overflow:").is_err());
+        assert!(reg.bump_generation(b"overflow:").is_err());
+        assert!(reg.set_quota(b"overflow:", 1024, None).is_err());
+        assert_eq!(reg.other.generation.load(Acquire), 0);
     }
 }

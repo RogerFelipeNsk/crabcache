@@ -1,6 +1,12 @@
 /target
 /target*
 __pycache__/
+strix_runs/
+*.crab
+*.wal
+*.wal.pre*
+*.tmp.*
+spill-*.dat
 
 # Local environment and private keys
 .env

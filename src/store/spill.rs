@@ -18,6 +18,7 @@ const CRC_LEN: usize = 4;
 const SEGMENT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const FRAGMENT_MIN_BYTES: u64 = 32 * 1024;
 pub const SPILL_INDEX_OVERHEAD: usize = 64;
+static SPILL_NAME_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 pub struct SpillStats {
@@ -100,7 +101,7 @@ impl Drop for SpillStore {
 impl SpillStore {
     pub fn open(dir: impl AsRef<Path>, max_bytes: u64, min_size: usize) -> io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
-        fs::create_dir_all(&dir)?;
+        crate::persistence::ensure_secure_dir(&dir).map_err(io::Error::other)?;
         cleanup_stale_files(&dir);
         Ok(Self {
             dir,
@@ -201,12 +202,20 @@ impl SpillStore {
 
             let seg_id = inner.next_seg_id;
             inner.next_seg_id += 1;
-            let path = self.dir.join(format!("spill-{seg_id:06}.dat"));
-            let wfile = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&path)?;
+            let seq = SPILL_NAME_SEQ.fetch_add(1, Relaxed);
+            let path = self.dir.join(format!(
+                "spill-{seg_id:06}-{}-{seq}.dat",
+                std::process::id()
+            ));
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let wfile = opts.open(&path)?;
+            crate::persistence::reject_symlink(&path).map_err(io::Error::other)?;
             let rfile = Arc::new(File::open(&path)?);
             self.read_files.write().insert(seg_id, rfile);
             inner.segments.insert(
@@ -227,6 +236,7 @@ impl SpillStore {
         let offset = inner.active_offset;
         let file = inner.active_file.as_mut().expect("active file open");
         file.write_all(&buf)?;
+        self.stats.disk_bytes.fetch_add(frame_len as u64, Relaxed);
         inner.active_offset += frame_len as u64;
         if let Some(seg) = inner.segments.get_mut(&seg_id) {
             seg.live_count += 1;
@@ -238,7 +248,6 @@ impl SpillStore {
         self.stats
             .spilled_bytes
             .fetch_add(stored.len() as u64, Relaxed);
-        self.stats.disk_bytes.fetch_add(frame_len as u64, Relaxed);
         self.stats.spill_writes.fetch_add(1, Relaxed);
 
         Ok(Some(SpillWritten {
@@ -510,6 +519,48 @@ mod tests {
         assert!(w1.is_some());
         let w2 = store.write_record(b"big:2", &[b'y'; 400], 0, None).unwrap();
         assert!(w2.is_none(), "exceeds spill_max_bytes=700");
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_writes_never_exceed_max_bytes_and_use_0600_perms() {
+        let dir = tmp_dir("concurrent-quota");
+        let max_bytes = 2500u64;
+        let store = Arc::new(SpillStore::open(&dir, max_bytes, 128).unwrap());
+        let mut handles = Vec::new();
+        for t in 0..8usize {
+            let s = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..20usize {
+                    let key = format!("k:{t}:{i}");
+                    let val = vec![b'z'; 300];
+                    let _ = s.write_record(key.as_bytes(), &val, 0, None).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let snap = store.snapshot();
+        assert!(
+            snap.disk_bytes <= max_bytes,
+            "disk_bytes {} exceeded max_bytes {max_bytes}",
+            snap.disk_bytes
+        );
+        assert!(snap.disk_bytes > 0);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for entry in fs::read_dir(&dir).unwrap().flatten() {
+                if entry.file_name().to_string_lossy().ends_with(".dat") {
+                    let mode = fs::metadata(entry.path()).unwrap().permissions().mode() & 0o777;
+                    assert_eq!(mode, 0o600);
+                }
+            }
+        }
+
         drop(store);
         let _ = fs::remove_dir_all(&dir);
     }

@@ -5,7 +5,7 @@ use super::Ctx;
 use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
 use crate::store::{ObjAccess, OutOfMemory, ShardGuard};
-use crate::util::{eq_ic, parse_i64};
+use crate::util::{MAX_GLOB_PATTERN_LEN, eq_ic, parse_i64};
 use std::collections::HashSet;
 
 fn wrong(c: &mut Ctx) {
@@ -385,6 +385,9 @@ pub fn sscan(c: &mut Ctx, args: &Args) {
         let opt = args.get(i);
         let val = args.get(i + 1);
         if eq_ic(opt, "MATCH") {
+            if val.len() > MAX_GLOB_PATTERN_LEN {
+                return reply::error(c.out, "ERR pattern exceeds maximum length");
+            }
             pattern = Some(val).filter(|p| *p != b"*");
         } else if eq_ic(opt, "COUNT") {
             match parse_i64(val) {

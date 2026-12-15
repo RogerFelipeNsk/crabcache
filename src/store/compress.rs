@@ -33,6 +33,10 @@ use zstd::zstd_safe::{CCtx, CDict, CParameter, DCtx, DDict, DParameter, FrameFor
 
 /// Maximum adaptive dictionary size; fixed mode uses this size and level 3.
 pub const DICT_SIZE: usize = 16 * 1024;
+/// Maximum uncompressed value length accepted when decompressing a `Packed` entry (512 MiB).
+pub const MAX_PACKED_ORIGINAL_LEN: usize = 512 * 1024 * 1024;
+/// Maximum dictionary ID accepted when restoring a snapshot.
+pub const MAX_RESTORE_DICT_ID: u32 = 65_536;
 /// Samples gathered per prefix before training.
 pub const SAMPLES_PER_PREFIX: usize = 1000;
 /// Training also starts once this many sample bytes are collected.
@@ -462,6 +466,28 @@ impl Drop for Training<'_> {
     }
 }
 
+/// Validates serialized snapshot dictionary IDs and Zstd payloads without mutating codec state.
+pub(crate) fn validate_stored_dicts(images: &[StoredDict]) -> Result<(), String> {
+    let Some(max_id) = images.iter().map(|d| d.id).max() else {
+        return Ok(());
+    };
+    if max_id == LZ4_DICT_ID {
+        return Err("snapshot dictionary id is reserved".into());
+    }
+    if max_id > MAX_RESTORE_DICT_ID {
+        return Err(format!("snapshot dictionary id {max_id} exceeds maximum"));
+    }
+    for image in images {
+        if image.raw.is_empty() {
+            continue;
+        }
+        CDict::try_create(&image.raw, image.level)
+            .ok_or_else(|| "invalid snapshot dictionary".to_string())?;
+        DDict::try_create(&image.raw).ok_or_else(|| "invalid snapshot dictionary".to_string())?;
+    }
+    Ok(())
+}
+
 impl Codec {
     pub fn new(enabled: bool, min_idle_secs: u64, min_size: usize) -> Self {
         Self {
@@ -726,30 +752,32 @@ impl Codec {
 
     /// Installs snapshot dictionaries at their original ids, without retraining.
     pub fn restore_dicts(&self, images: Vec<StoredDict>) -> Result<(), String> {
-        let mut slots = self.registry.slots.write();
-        let mut by_prefix = self.registry.by_prefix.write();
         let Some(max_id) = images.iter().map(|d| d.id).max() else {
             return Ok(());
         };
         if max_id == LZ4_DICT_ID {
             return Err("snapshot dictionary id is reserved".into());
         }
-        let need = max_id as usize + 1;
-        if slots.len() < need {
-            slots.resize_with(need, || None);
+        if max_id > MAX_RESTORE_DICT_ID {
+            return Err(format!("snapshot dictionary id {max_id} exceeds maximum"));
         }
+
+        let mut prepared_dicts: Vec<(bool, Arc<Dict>)> = Vec::with_capacity(images.len());
         for image in images {
             if image.raw.is_empty() {
                 continue;
             }
-            let cdict = CDict::create(&image.raw, image.level);
-            let ddict = DDict::create(&image.raw);
+            let cdict = CDict::try_create(&image.raw, image.level)
+                .ok_or_else(|| "invalid snapshot dictionary".to_string())?;
+            let ddict = DDict::try_create(&image.raw)
+                .ok_or_else(|| "invalid snapshot dictionary".to_string())?;
             let prepared =
                 cdict.sizeof() + ddict.sizeof() + image.prefix.len() + std::mem::size_of::<Dict>();
+            let retired = image.retired;
             let dict = Arc::new(Dict {
                 id: image.id,
                 version: image.version,
-                prefix: image.prefix.clone().into_boxed_slice(),
+                prefix: image.prefix.into_boxed_slice(),
                 trained_ratio: image.trained_ratio,
                 prepared_bytes: prepared,
                 raw_bytes: image.raw.len(),
@@ -758,7 +786,7 @@ impl Codec {
                 active_keys: AtomicUsize::new(0),
                 live_original_bytes: AtomicU64::new(0),
                 live_stored_bytes: AtomicU64::new(0),
-                retired: AtomicBool::new(image.retired),
+                retired: AtomicBool::new(retired),
                 drifted: AtomicBool::new(false),
                 recent_evals: AtomicU64::new(0),
                 recent_original_bytes: AtomicU64::new(0),
@@ -767,9 +795,19 @@ impl Codec {
                 cdict,
                 ddict,
             });
-            slots[image.id as usize] = Some(Arc::clone(&dict));
-            if !image.retired {
-                by_prefix.insert(image.prefix.into_boxed_slice(), dict);
+            prepared_dicts.push((retired, dict));
+        }
+
+        let mut slots = self.registry.slots.write();
+        let mut by_prefix = self.registry.by_prefix.write();
+        let need = max_id as usize + 1;
+        if slots.len() < need {
+            slots.resize_with(need, || None);
+        }
+        for (retired, dict) in prepared_dicts {
+            slots[dict.id as usize] = Some(Arc::clone(&dict));
+            if !retired {
+                by_prefix.insert(dict.prefix.clone(), dict);
             }
         }
         Ok(())
@@ -794,12 +832,16 @@ impl Codec {
         stored: &[u8],
         f: impl FnOnce(&[u8]) -> R,
     ) -> Result<R, Corrupt> {
+        let len = p.original_len as usize;
+        if len > MAX_PACKED_ORIGINAL_LEN {
+            return Err(Corrupt);
+        }
         let start_inst = Instant::now();
         let res = if p.is_lz4() {
             SCRATCH.with(|scratch| {
                 let mut buf = scratch.borrow_mut();
                 buf.clear();
-                let len = p.original_len as usize;
+                buf.try_reserve(len).map_err(|_| Corrupt)?;
                 buf.resize(len, 0);
                 let n = lz4_flex::block::decompress_into(stored, &mut buf[..len])
                     .map_err(|_| Corrupt)?;
@@ -813,11 +855,11 @@ impl Codec {
             SCRATCH.with(|scratch| {
                 let mut buf = scratch.borrow_mut();
                 buf.clear();
-                buf.reserve(p.original_len as usize);
+                buf.try_reserve(len).map_err(|_| Corrupt)?;
                 let mut d = decompressor();
                 d.ref_ddict(&dict.ddict).map_err(|_| Corrupt)?;
                 let n = d.decompress(&mut &mut *buf, stored).map_err(|_| Corrupt)?;
-                if n != p.original_len as usize {
+                if n != len {
                     return Err(Corrupt);
                 }
                 Ok(f(&buf))
@@ -840,10 +882,14 @@ impl Codec {
         stored: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), Corrupt> {
+        let orig_len = p.original_len as usize;
+        if orig_len > MAX_PACKED_ORIGINAL_LEN {
+            return Err(Corrupt);
+        }
         let start_inst = Instant::now();
         let start = out.len();
-        let orig_len = p.original_len as usize;
         if p.is_lz4() {
+            out.try_reserve(orig_len).map_err(|_| Corrupt)?;
             out.resize(start + orig_len, 0);
             match lz4_flex::block::decompress_into(stored, &mut out[start..start + orig_len]) {
                 Ok(n) if n == orig_len => {
@@ -860,7 +906,7 @@ impl Codec {
             }
         }
         let dict = self.dict(p.dict).ok_or(Corrupt)?;
-        out.reserve(orig_len);
+        out.try_reserve(orig_len).map_err(|_| Corrupt)?;
         let result = {
             let mut d = decompressor();
             d.ref_ddict(&dict.ddict).and_then(|_| {
@@ -1264,8 +1310,12 @@ impl Codec {
                 continue;
             };
             for &level in levels {
-                let cdict = CDict::create(&raw, level);
-                let ddict = DDict::create(&raw);
+                let Some(cdict) = CDict::try_create(&raw, level) else {
+                    continue;
+                };
+                let Some(ddict) = DDict::try_create(&raw) else {
+                    continue;
+                };
                 let prepared =
                     cdict.sizeof() + ddict.sizeof() + prefix.len() + std::mem::size_of::<Dict>();
                 let (stored, physical) = {
@@ -1850,5 +1900,71 @@ mod adaptive_tests {
         assert!(codec.is_dict_retired(id));
         codec.registry().dec_ref(id, 2, 600, 200);
         assert!(codec.dict(id).is_none());
+    }
+
+    #[test]
+    fn restore_dicts_rejects_oversized_max_id_and_corrupt_dict_atomically() {
+        let codec = Codec::new(true, 0, 64);
+
+        // Oversized dict id (> MAX_RESTORE_DICT_ID) and reserved LZ4_DICT_ID must be rejected.
+        for bad_id in [MAX_RESTORE_DICT_ID + 1, LZ4_DICT_ID] {
+            let err = codec
+                .restore_dicts(vec![StoredDict {
+                    id: bad_id,
+                    version: 1,
+                    level: 3,
+                    retired: false,
+                    trained_ratio: 2.0,
+                    prefix: b"p:".to_vec(),
+                    raw: b"abcd".to_vec(),
+                }])
+                .unwrap_err();
+            assert!(!err.is_empty());
+        }
+        assert!(codec.dict_for_key(b"p:1").is_none());
+
+        // Malformed zstd magic dictionary (0xEC30A437 little-endian, truncated) must fail
+        // cleanly without partially registering earlier dicts in the same batch.
+        let mut corrupt_magic = vec![0x37, 0xA4, 0x30, 0xEC, 0x01, 0x02];
+        corrupt_magic.resize(12, 0);
+        let err = codec
+            .restore_dicts(vec![
+                StoredDict {
+                    id: 0,
+                    version: 1,
+                    level: 3,
+                    retired: false,
+                    trained_ratio: 2.0,
+                    prefix: b"good:".to_vec(),
+                    raw: b"raw dictionary sample bytes".to_vec(),
+                },
+                StoredDict {
+                    id: 1,
+                    version: 1,
+                    level: 3,
+                    retired: false,
+                    trained_ratio: 2.0,
+                    prefix: b"bad:".to_vec(),
+                    raw: corrupt_magic,
+                },
+            ])
+            .unwrap_err();
+        assert_eq!(err, "invalid snapshot dictionary");
+        assert!(codec.dict_for_key(b"good:1").is_none());
+        assert!(codec.dict(0).is_none());
+        assert!(codec.dict(1).is_none());
+    }
+
+    #[test]
+    fn packed_decompress_rejects_oversized_original_len() {
+        let codec = Codec::new(true, 0, 64);
+        let p = Packed {
+            dict: LZ4_DICT_ID,
+            original_len: (MAX_PACKED_ORIGINAL_LEN + 1) as u32,
+        };
+        assert!(codec.with_packed_value(p, b"xx", |_| ()).is_err());
+        let mut out = Vec::new();
+        assert!(codec.append_packed(p, b"xx", &mut out).is_err());
+        assert!(out.is_empty());
     }
 }

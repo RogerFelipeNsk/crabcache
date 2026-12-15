@@ -4,7 +4,7 @@ use super::Ctx;
 use crate::persistence::WalOp;
 use crate::protocol::{Args, reply};
 use crate::store::{Clock, ObjKind, Shard};
-use crate::util::{eq_ic, glob_match, parse_i64};
+use crate::util::{MAX_GLOB_PATTERN_LEN, eq_ic, glob_match, parse_i64};
 
 const LAZY_FREE_THRESHOLD: usize = 64;
 
@@ -319,7 +319,11 @@ pub fn type_(c: &mut Ctx, args: &Args) {
 
 pub fn keys(c: &mut Ctx, args: &Args) {
     let pattern = args.get(1);
+    if pattern.len() > MAX_GLOB_PATTERN_LEN {
+        return reply::error(c.out, "ERR pattern exceeds maximum length");
+    }
     let match_all = pattern == b"*";
+    let all_keys = c.shared.acl.user_has_all_keys(&c.session.username);
     let mut body = Vec::new();
     let mut n = 0;
     for s in 0..c.db.shard_count() {
@@ -329,7 +333,10 @@ pub fn keys(c: &mut Ctx, args: &Args) {
                 continue;
             }
             let e = g.entry(idx);
-            if !e.is_expired(c.clock.ms) && (match_all || glob_match(pattern, e.key(), false)) {
+            if !e.is_expired(c.clock.ms)
+                && (match_all || glob_match(pattern, e.key(), false))
+                && (all_keys || c.shared.acl.allows_key(&c.session.username, e.key()))
+            {
                 reply::bulk(&mut body, e.key());
                 n += 1;
             }
@@ -341,14 +348,20 @@ pub fn keys(c: &mut Ctx, args: &Args) {
             }
             let expire = g.object_expire_at(idx);
             let key = g.object_key(idx);
-            if (expire == 0 || expire > now) && (match_all || glob_match(pattern, key, false)) {
+            if (expire == 0 || expire > now)
+                && (match_all || glob_match(pattern, key, false))
+                && (all_keys || c.shared.acl.allows_key(&c.session.username, key))
+            {
                 reply::bulk(&mut body, key);
                 n += 1;
             }
         }
         if g.has_spilled() {
             for key in g.spilled_keys_snapshot() {
-                if g.lookup_spilled(&key, now) && (match_all || glob_match(pattern, &key, false)) {
+                if g.lookup_spilled(&key, now)
+                    && (match_all || glob_match(pattern, &key, false))
+                    && (all_keys || c.shared.acl.allows_key(&c.session.username, &key))
+                {
                     reply::bulk(&mut body, &key);
                     n += 1;
                 }
@@ -382,6 +395,9 @@ pub fn scan(c: &mut Ctx, args: &Args) {
         }
         let v = args.get(j + 1);
         if eq_ic(a, "MATCH") {
+            if v.len() > MAX_GLOB_PATTERN_LEN {
+                return reply::error(c.out, "ERR pattern exceeds maximum length");
+            }
             pattern = Some(v).filter(|p| *p != b"*");
         } else if eq_ic(a, "COUNT") {
             match parse_i64(v) {
@@ -404,6 +420,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
         j += 2;
     }
 
+    let all_keys = c.shared.acl.user_has_all_keys(&c.session.username);
     let shards = c.db.shard_count();
     let mut s = (cursor >> 32) as usize;
     let mut phase = ((cursor >> 30) & 3) as usize;
@@ -429,6 +446,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
                 if want(&type_filter, b"string")
                     && !e.is_expired(c.clock.ms)
                     && pattern.is_none_or(|p| glob_match(p, e.key(), false))
+                    && (all_keys || c.shared.acl.allows_key(&c.session.username, e.key()))
                 {
                     reply::bulk(&mut body, e.key());
                     found += 1;
@@ -468,6 +486,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
                 if want(&type_filter, name)
                     && (expire == 0 || expire > now)
                     && pattern.is_none_or(|p| glob_match(p, key, false))
+                    && (all_keys || c.shared.acl.allows_key(&c.session.username, key))
                 {
                     reply::bulk(&mut body, key);
                     found += 1;
@@ -492,6 +511,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
                 if want(&type_filter, b"string")
                     && g.lookup_spilled(key, c.clock.ms)
                     && pattern.is_none_or(|p| glob_match(p, key, false))
+                    && (all_keys || c.shared.acl.allows_key(&c.session.username, key))
                 {
                     reply::bulk(&mut body, key);
                     found += 1;
@@ -516,6 +536,7 @@ pub fn scan(c: &mut Ctx, args: &Args) {
 }
 
 pub fn randomkey(c: &mut Ctx, _args: &Args) {
+    let all_keys = c.shared.acl.user_has_all_keys(&c.session.username);
     let shards = c.db.shard_count();
     let start = c.session.next_rand() as usize;
     for k in 0..shards {
@@ -524,6 +545,10 @@ pub fn randomkey(c: &mut Ctx, _args: &Args) {
             if let Some(i) = g.random_index()
                 && !g.entry(i).is_expired(c.clock.ms)
                 && !g.is_entry_invalidated(i)
+                && (all_keys
+                    || c.shared
+                        .acl
+                        .allows_key(&c.session.username, g.entry(i).key()))
             {
                 return reply::bulk(c.out, g.entry(i).key());
             }
@@ -531,16 +556,49 @@ pub fn randomkey(c: &mut Ctx, _args: &Args) {
                 let expire = g.object_expire_at(i);
                 if (expire == 0 || expire > c.clock.ms) && !g.is_object_invalidated(i) {
                     let key = g.object_key(i).to_vec();
-                    return reply::bulk(c.out, &key);
+                    if all_keys || c.shared.acl.allows_key(&c.session.username, &key) {
+                        return reply::bulk(c.out, &key);
+                    }
                 }
             }
             if let Some(key) = g.random_spilled_key()
                 && g.lookup_spilled(&key, c.clock.ms)
+                && (all_keys || c.shared.acl.allows_key(&c.session.username, &key))
             {
                 return reply::bulk(c.out, &key);
             }
             if g.random_index().is_none() && g.random_object_index().is_none() && !g.has_spilled() {
                 break;
+            }
+        }
+        if !all_keys {
+            for idx in 0..g.entries().len() {
+                if !g.is_entry_invalidated(idx)
+                    && !g.entry(idx).is_expired(c.clock.ms)
+                    && c.shared
+                        .acl
+                        .allows_key(&c.session.username, g.entry(idx).key())
+                {
+                    return reply::bulk(c.out, g.entry(idx).key());
+                }
+            }
+            for idx in 0..g.object_len() {
+                let expire = g.object_expire_at(idx);
+                if !g.is_object_invalidated(idx) && (expire == 0 || expire > c.clock.ms) {
+                    let key = g.object_key(idx).to_vec();
+                    if c.shared.acl.allows_key(&c.session.username, &key) {
+                        return reply::bulk(c.out, &key);
+                    }
+                }
+            }
+            if g.has_spilled() {
+                for key in g.spilled_keys_snapshot() {
+                    if g.lookup_spilled(&key, c.clock.ms)
+                        && c.shared.acl.allows_key(&c.session.username, &key)
+                    {
+                        return reply::bulk(c.out, &key);
+                    }
+                }
             }
         }
     }

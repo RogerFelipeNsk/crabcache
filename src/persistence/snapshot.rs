@@ -7,8 +7,9 @@
 //! `fsync`ed, then renamed into place, and the parent directory is `fsync`ed.
 
 use super::crc::Crc32c;
-use crate::store::compress::StoredDict;
-use crate::store::entry::Packed;
+use super::{bounded_vec, create_exclusive_temp, reject_symlink, unique_tmp_path};
+use crate::store::compress::{MAX_PACKED_ORIGINAL_LEN, StoredDict};
+use crate::store::entry::{MAX_KEY_LEN, Packed};
 use crate::store::{Db, Entry, ObjAccess, SnapEntry, SnapKind, StreamGroupSnap, StreamSnap};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
@@ -124,11 +125,28 @@ fn export_all_shards(db: &Db, at_ms: u64) {
 }
 
 pub fn load_snapshot(db: &Db, path: &Path) -> Result<u64, String> {
+    reject_symlink(path)?;
     let mut file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|e| format!("read {}: {e}", path.display()))?;
     load_snapshot_bytes(db, &bytes).map_err(|e| format!("{} ({})", e, path.display()))
+}
+
+/// Full pre-flush structural validation (CRC32C, magic, version, dictionaries, prefixes, and every
+/// record/footer) without mutating `db`.
+pub(crate) fn validate_snapshot_full(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 8 + 2 + 2 + 8 + 8 + 4 + 8 + 4 {
+        return Err("snapshot is truncated".into());
+    }
+    let (body, crc_bytes) = bytes.split_at(bytes.len() - 4);
+    let expected = u32::from_le_bytes(crc_bytes.try_into().unwrap());
+    let mut crc = Crc32c::new();
+    crc.update(body);
+    if crc.finish() != expected {
+        return Err("snapshot checksum mismatch".into());
+    }
+    parse_into(None, body).map(|_| ())
 }
 
 pub fn load_snapshot_bytes(db: &Db, bytes: &[u8]) -> Result<u64, String> {
@@ -142,10 +160,10 @@ pub fn load_snapshot_bytes(db: &Db, bytes: &[u8]) -> Result<u64, String> {
     if crc.finish() != expected {
         return Err("snapshot checksum mismatch".into());
     }
-    parse_into(db, body)
+    parse_into(Some(db), body)
 }
 
-fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
+fn parse_into(db: Option<&Db>, mut buf: &[u8]) -> Result<u64, String> {
     if buf.len() < 8 || &buf[..8] != MAGIC {
         return Err("snapshot magic is not CRABSNAP".into());
     }
@@ -158,7 +176,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
     let _unix_ms = take_u64(&mut buf)?;
     let epoch = take_u64(&mut buf)?;
     let dicts = take_u32(&mut buf)? as usize;
-    let mut images = Vec::with_capacity(dicts);
+    let mut images = bounded_vec(dicts, buf.len(), 29, "snapshot dicts")?;
     for _ in 0..dicts {
         let id = take_u32(&mut buf)?;
         let version = take_u32(&mut buf)?;
@@ -177,18 +195,24 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
             raw,
         });
     }
-    db.codec.restore_dicts(images)?;
+    if let Some(db) = db {
+        db.codec.restore_dicts(images)?;
+    } else {
+        crate::store::compress::validate_stored_dicts(&images)?;
+    }
     if version >= VERSION {
         let count = take_u32(&mut buf)? as usize;
-        let mut gens = Vec::with_capacity(count);
+        let mut gens = bounded_vec(count, buf.len(), 12, "snapshot generations")?;
         for _ in 0..count {
             let name = take_bytes(&mut buf)?;
             let gen_id = take_u64(&mut buf)?;
             gens.push((name, gen_id));
         }
-        db.prefixes.restore_generations(&gens);
+        if let Some(db) = db {
+            db.prefixes.restore_generations(&gens);
+        }
     }
-    let now = db.clock().ms;
+    let now = db.map_or(0, |d| d.clock().ms);
     let mut keys = 0u64;
     let mut seen_entries = 0u64;
     loop {
@@ -197,11 +221,14 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
             break;
         }
         if tag == 6 {
-            let key = take_bytes(&mut buf)?;
+            let key = take_key(&mut buf)?;
             let expire_at = take_u64(&mut buf)?;
             let meta = take_u32(&mut buf)?;
             let snap = read_stream_snap(&mut buf)?;
             seen_entries += 1;
+            let Some(db) = db else {
+                continue;
+            };
             if expire_at != 0 && expire_at <= now {
                 continue;
             }
@@ -223,12 +250,23 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
             continue;
         }
         if matches!(tag, 2..=5) {
-            let key = take_bytes(&mut buf)?;
+            let key = take_key(&mut buf)?;
             let expire_at = take_u64(&mut buf)?;
             let meta = take_u32(&mut buf)?;
             let n = take_u32(&mut buf)? as usize;
+            let min_elem = match tag {
+                2 => 16,
+                3 => 12,
+                _ => 4,
+            };
+            if n > buf.len() / min_elem {
+                return Err(format!(
+                    "snapshot collection count {n} exceeds remaining payload ({} bytes)",
+                    buf.len()
+                ));
+            }
             seen_entries += 1;
-            if expire_at != 0 && expire_at <= now {
+            if db.is_none() || (expire_at != 0 && expire_at <= now) {
                 for _ in 0..n {
                     if tag == 2 {
                         let _ = take_bytes(&mut buf)?;
@@ -243,6 +281,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
                 }
                 continue;
             }
+            let db = db.unwrap();
             let hash = db.hash(&key);
             let clock = db.clock();
             let mut guard = db.lock(db.shard_index(hash));
@@ -255,7 +294,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
             };
             match tag {
                 2 => {
-                    let mut fields = Vec::with_capacity(n);
+                    let mut fields = bounded_vec(n, buf.len(), 16, "snapshot hash fields")?;
                     for _ in 0..n {
                         let name = take_bytes(&mut buf)?;
                         let value = take_bytes(&mut buf)?;
@@ -272,7 +311,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
                     });
                 }
                 3 => {
-                    let mut members = Vec::with_capacity(n);
+                    let mut members = bounded_vec(n, buf.len(), 12, "snapshot zset members")?;
                     for _ in 0..n {
                         let member = take_bytes(&mut buf)?;
                         let bits = take_u64(&mut buf)?;
@@ -286,7 +325,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
                     });
                 }
                 4 => {
-                    let mut elements = Vec::with_capacity(n);
+                    let mut elements = bounded_vec(n, buf.len(), 4, "snapshot list elements")?;
                     for _ in 0..n {
                         elements.push(take_bytes(&mut buf)?);
                     }
@@ -296,7 +335,7 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
                     });
                 }
                 _ => {
-                    let mut members = Vec::with_capacity(n);
+                    let mut members = bounded_vec(n, buf.len(), 4, "snapshot set members")?;
                     for _ in 0..n {
                         members.push(take_bytes(&mut buf)?);
                     }
@@ -312,22 +351,32 @@ fn parse_into(db: &Db, mut buf: &[u8]) -> Result<u64, String> {
         if tag != 1 {
             return Err(format!("snapshot unknown entry tag {tag}"));
         }
-        let key = take_bytes(&mut buf)?;
+        let key = take_key(&mut buf)?;
         let expire_at = take_u64(&mut buf)?;
         let meta = take_u32(&mut buf)?;
         let packed_flag = take_u8(&mut buf)?;
         let packed = if packed_flag == 1 {
-            Some(Packed {
-                dict: take_u32(&mut buf)?,
-                original_len: take_u32(&mut buf)?,
-            })
+            let dict = take_u32(&mut buf)?;
+            let original_len = take_u32(&mut buf)?;
+            if original_len as usize > MAX_PACKED_ORIGINAL_LEN {
+                return Err(format!(
+                    "snapshot packed original_len {original_len} exceeds maximum"
+                ));
+            }
+            Some(Packed { dict, original_len })
         } else if packed_flag == 0 {
             None
         } else {
             return Err(format!("snapshot bad packed flag {packed_flag}"));
         };
         let stored = take_bytes(&mut buf)?;
+        if stored.len() > u32::MAX as usize {
+            return Err("snapshot stored value exceeds maximum".into());
+        }
         seen_entries += 1;
+        let Some(db) = db else {
+            continue;
+        };
         if expire_at != 0 && expire_at <= now {
             continue;
         }
@@ -364,26 +413,33 @@ fn write_file(
     prefixes: Vec<(Vec<u8>, u64)>,
     rx: mpsc::Receiver<SnapEntry>,
 ) -> Result<SaveReport, String> {
-    let file = File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    let mut file = BufWriter::with_capacity(256 * 1024, file);
-    let keys = write_stream(&mut file, epoch, unix_ms, at_ms, dicts, prefixes, rx)?;
-    file.flush().map_err(|e| e.to_string())?;
-    let file = file.into_inner().map_err(|e| e.error().to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    drop(file);
-    std::fs::rename(&tmp, &final_path).map_err(|e| format!("rename snapshot: {e}"))?;
-    if let Some(dir) = final_path.parent()
-        && let Ok(dir_file) = File::open(dir)
-    {
-        let _ = dir_file.sync_all();
+    let file = create_exclusive_temp(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    let res = (|| {
+        let mut file = BufWriter::with_capacity(256 * 1024, file);
+        let keys = write_stream(&mut file, epoch, unix_ms, at_ms, dicts, prefixes, rx)?;
+        file.flush().map_err(|e| e.to_string())?;
+        let file = file.into_inner().map_err(|e| e.error().to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&tmp, &final_path).map_err(|e| format!("rename snapshot: {e}"))?;
+        if let Some(dir) = final_path.parent()
+            && !dir.as_os_str().is_empty()
+            && let Ok(dir_file) = File::open(dir)
+        {
+            let _ = dir_file.sync_all();
+        }
+        let bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
+        Ok(SaveReport {
+            keys,
+            bytes,
+            epoch,
+            duration: Duration::ZERO,
+        })
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    let bytes = std::fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0);
-    Ok(SaveReport {
-        keys,
-        bytes,
-        epoch,
-        duration: Duration::ZERO,
-    })
+    res
 }
 
 fn write_stream<W: Write>(
@@ -534,11 +590,7 @@ fn put_bytes(file: &mut impl Write, crc: &mut Crc32c, bytes: &[u8]) -> Result<()
 }
 
 fn tmp_path(final_path: &Path) -> PathBuf {
-    let name = final_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("dump.crab");
-    final_path.with_file_name(format!("{name}.tmp.{}", std::process::id()))
+    unique_tmp_path(final_path, "snap")
 }
 
 fn take_u8(buf: &mut &[u8]) -> Result<u8, String> {
@@ -580,6 +632,19 @@ fn take_u64(buf: &mut &[u8]) -> Result<u64, String> {
 
 fn take_bytes(buf: &mut &[u8]) -> Result<Vec<u8>, String> {
     let n = take_u32(buf)? as usize;
+    if buf.len() < n {
+        return Err("snapshot truncated".into());
+    }
+    let out = buf[..n].to_vec();
+    *buf = &buf[n..];
+    Ok(out)
+}
+
+fn take_key(buf: &mut &[u8]) -> Result<Vec<u8>, String> {
+    let n = take_u32(buf)? as usize;
+    if n > MAX_KEY_LEN {
+        return Err(format!("snapshot key length {n} exceeds maximum"));
+    }
     if buf.len() < n {
         return Err("snapshot truncated".into());
     }
@@ -654,29 +719,29 @@ fn read_stream_snap(buf: &mut &[u8]) -> Result<StreamSnap, String> {
     let recorded_first_entry_id = (take_u64(buf)?, take_u64(buf)?);
     let entries_added = take_u64(buf)?;
     let num_entries = take_u32(buf)? as usize;
-    let mut entries = Vec::with_capacity(num_entries);
+    let mut entries = bounded_vec(num_entries, buf.len(), 20, "snapshot stream entries")?;
     for _ in 0..num_entries {
         let id = (take_u64(buf)?, take_u64(buf)?);
         let nf = take_u32(buf)? as usize;
-        let mut fields = Vec::with_capacity(nf);
+        let mut fields = bounded_vec(nf, buf.len(), 8, "snapshot stream fields")?;
         for _ in 0..nf {
             fields.push((take_bytes(buf)?, take_bytes(buf)?));
         }
         entries.push((id, fields));
     }
     let num_groups = take_u32(buf)? as usize;
-    let mut groups = Vec::with_capacity(num_groups);
+    let mut groups = bounded_vec(num_groups, buf.len(), 36, "snapshot stream groups")?;
     for _ in 0..num_groups {
         let name = take_bytes(buf)?;
         let last_delivered_id = (take_u64(buf)?, take_u64(buf)?);
         let entries_read = take_u64(buf)?;
         let nc = take_u32(buf)? as usize;
-        let mut consumers = Vec::with_capacity(nc);
+        let mut consumers = bounded_vec(nc, buf.len(), 20, "snapshot stream consumers")?;
         for _ in 0..nc {
             consumers.push((take_bytes(buf)?, take_u64(buf)?, take_u64(buf)?));
         }
         let np = take_u32(buf)? as usize;
-        let mut pel = Vec::with_capacity(np);
+        let mut pel = bounded_vec(np, buf.len(), 36, "snapshot stream pel")?;
         for _ in 0..np {
             let id = (take_u64(buf)?, take_u64(buf)?);
             let cname = take_bytes(buf)?;
@@ -700,4 +765,101 @@ fn read_stream_snap(buf: &mut &[u8]) -> Result<StreamSnap, String> {
         entries,
         groups,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Policy;
+
+    fn frame_with_crc(mut body: Vec<u8>) -> Vec<u8> {
+        let mut crc = Crc32c::new();
+        crc.update(&body);
+        body.extend_from_slice(&crc.finish().to_le_bytes());
+        body
+    }
+
+    fn header(dicts: u32, gens: u32) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(MAGIC);
+        body.extend_from_slice(&VERSION.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&0u64.to_le_bytes());
+        body.extend_from_slice(&1u64.to_le_bytes());
+        body.extend_from_slice(&dicts.to_le_bytes());
+        if dicts == 0 {
+            body.extend_from_slice(&gens.to_le_bytes());
+        }
+        body
+    }
+
+    #[test]
+    fn snapshot_rejects_crafted_vec_counts() {
+        let db = Db::new(4, 0, Policy::NoEviction, 5);
+
+        let raw = frame_with_crc(header(0x7fff_ffff, 0));
+        assert!(load_snapshot_bytes(&db, &raw).is_err());
+
+        let raw = frame_with_crc(header(0, 0x7fff_ffff));
+        assert!(load_snapshot_bytes(&db, &raw).is_err());
+
+        let mut body = header(0, 0);
+        body.push(2);
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.push(b'k');
+        body.extend_from_slice(&0u64.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(&0x7fff_ffffu32.to_le_bytes());
+        let raw = frame_with_crc(body);
+        assert!(load_snapshot_bytes(&db, &raw).is_err());
+    }
+
+    #[test]
+    fn snapshot_rejects_oversized_packed_original_len_and_oversized_key() {
+        let db = Db::new(4, 0, Policy::NoEviction, 5);
+
+        let mut body = header(0, 0);
+        body.push(1);
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.push(b'k');
+        body.extend_from_slice(&0u64.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.push(1);
+        body.extend_from_slice(&crate::store::entry::LZ4_DICT_ID.to_le_bytes());
+        body.extend_from_slice(&((MAX_PACKED_ORIGINAL_LEN as u32) + 1).to_le_bytes());
+        body.extend_from_slice(&2u32.to_le_bytes());
+        body.extend_from_slice(b"xx");
+        let err = load_snapshot_bytes(&db, &frame_with_crc(body)).unwrap_err();
+        assert!(err.contains("original_len"), "err={err}");
+
+        let mut body = header(0, 0);
+        body.push(1);
+        body.extend_from_slice(&((MAX_KEY_LEN as u32) + 1).to_le_bytes());
+        body.extend_from_slice(&[0u8; 24]);
+        let err = load_snapshot_bytes(&db, &frame_with_crc(body)).unwrap_err();
+        assert!(err.contains("key length"), "err={err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_creates_0600_files_and_rejects_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("crabcache-snap-sec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::super::ensure_secure_dir(&dir).unwrap();
+        let db = Db::new(4, 0, Policy::NoEviction, 5);
+        let snap_path = dir.join("dump.crab");
+        write_snapshot(&db, &snap_path, 1).unwrap();
+
+        let mode = std::fs::metadata(&snap_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let link_path = dir.join("link.crab");
+        std::os::unix::fs::symlink(&snap_path, &link_path).unwrap();
+        let err = load_snapshot(&db, &link_path).unwrap_err();
+        assert!(err.contains("symlink"), "err={err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

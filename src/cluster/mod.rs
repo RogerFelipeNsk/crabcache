@@ -11,13 +11,16 @@ use slot::{BITMAP_WORDS, SLOTS, bitmap_to_ranges, ranges_to_bitmap};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{
-    AtomicBool, AtomicU16, AtomicU64,
+    AtomicBool, AtomicU16, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 
 pub const NO_OWNER: u16 = u16::MAX;
+pub const MAX_CLUSTER_NODES: usize = 1024;
+const MAX_GOSSIP_OTHERS: usize = 64;
+const MAX_EPOCH_JUMP: u64 = 1_000_000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NodeRole {
@@ -65,6 +68,7 @@ pub struct ClusterNode {
     pub is_self: bool,
     pub role: NodeRole,
     pub master_id: Option<String>,
+    pub verified_replica: bool,
     pub slots: [u64; BITMAP_WORDS],
     pub config_epoch: u64,
     pub pfail: bool,
@@ -238,11 +242,14 @@ impl ClusterInner {
         }
     }
 
-    fn add_or_get_node(&mut self, entry: &GossipEntry, now_ms: u64) -> u16 {
+    fn add_or_get_node(&mut self, entry: &GossipEntry, now_ms: u64) -> Option<u16> {
         if let Some(&idx) = self.id_to_idx.get(&entry.id) {
-            return idx;
+            return Some(idx);
         }
-        let idx = self.nodes.len() as u16;
+        if self.nodes.len() >= MAX_CLUSTER_NODES {
+            return None;
+        }
+        let idx = u16::try_from(self.nodes.len()).ok()?;
         self.nodes.push(ClusterNode {
             id: entry.id.clone(),
             ip: entry.ip.clone(),
@@ -251,6 +258,7 @@ impl ClusterInner {
             is_self: false,
             role: entry.role,
             master_id: entry.master_id.clone(),
+            verified_replica: false,
             slots: [0u64; BITMAP_WORDS],
             config_epoch: entry.config_epoch,
             pfail: entry.pfail,
@@ -263,7 +271,7 @@ impl ClusterInner {
             repl_offset: entry.repl_offset,
         });
         self.id_to_idx.insert(entry.id.clone(), idx);
-        idx
+        Some(idx)
     }
 
     fn to_gossip_entry(&self, idx: usize) -> GossipEntry {
@@ -319,12 +327,14 @@ pub struct ClusterState {
     enabled: bool,
     node_id: String,
     announce_ip: String,
+    bus_secret: Option<Vec<u8>>,
     client_port: AtomicU16,
     bus_port: AtomicU16,
     node_timeout_ms: AtomicU64,
     require_full_coverage: AtomicBool,
     current_epoch: AtomicU64,
     config_epoch: AtomicU64,
+    gossip_cursor: AtomicUsize,
     pub stats_messages_sent: AtomicU64,
     pub stats_messages_received: AtomicU64,
     pub bus_notify: Notify,
@@ -336,6 +346,28 @@ pub fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Validates that a cluster peer IP is a usable unicast address and not a dangerous special range.
+pub(crate) fn is_valid_cluster_ip(ip: std::net::IpAddr, allow_loopback: bool) -> bool {
+    if ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    if ip.is_loopback() && !allow_loopback {
+        return false;
+    }
+    match ip {
+        std::net::IpAddr::V4(v4) => !v4.is_broadcast() && !v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            if (v6.segments()[0] & 0xffc0) == 0xfe80 {
+                return false;
+            }
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_valid_cluster_ip(std::net::IpAddr::V4(mapped), allow_loopback);
+            }
+            true
+        }
+    }
 }
 
 impl ClusterState {
@@ -354,17 +386,19 @@ impl ClusterState {
                     config.bind.clone()
                 }
             });
+        let cfg_port = config.effective_port();
         let bus_port = config
             .cluster_bus_port
-            .unwrap_or_else(|| config.port.saturating_add(10_000));
+            .unwrap_or_else(|| cfg_port.saturating_add(10_000));
         let self_node = ClusterNode {
             id: node_id.clone(),
             ip: announce_ip.clone(),
-            port: config.port,
+            port: cfg_port,
             bus_port,
             is_self: true,
             role: NodeRole::Primary,
             master_id: None,
+            verified_replica: false,
             slots: [0u64; BITMAP_WORDS],
             config_epoch: 0,
             pfail: false,
@@ -376,21 +410,32 @@ impl ClusterState {
             last_pong_rcvd_ms: 0,
             repl_offset: 0,
         };
+        let bus_secret = config
+            .cluster_secret
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_bytes().to_vec());
         Self {
             enabled: config.cluster_enabled,
             node_id,
             announce_ip,
-            client_port: AtomicU16::new(config.port),
+            bus_secret,
+            client_port: AtomicU16::new(cfg_port),
             bus_port: AtomicU16::new(bus_port),
             node_timeout_ms: AtomicU64::new(config.cluster_node_timeout),
             require_full_coverage: AtomicBool::new(true),
             current_epoch: AtomicU64::new(0),
             config_epoch: AtomicU64::new(0),
+            gossip_cursor: AtomicUsize::new(0),
             stats_messages_sent: AtomicU64::new(0),
             stats_messages_received: AtomicU64::new(0),
             bus_notify: Notify::new(),
             inner: RwLock::new(ClusterInner::new(self_node)),
         }
+    }
+
+    pub fn bus_secret(&self) -> Option<&[u8]> {
+        self.bus_secret.as_deref()
     }
 
     #[inline]
@@ -511,7 +556,7 @@ impl ClusterState {
     #[cfg(test)]
     fn insert_peer(&self, id: &str, ip: &str, port: u16) {
         let mut inner = self.inner.write();
-        inner.add_or_get_node(
+        let _ = inner.add_or_get_node(
             &GossipEntry {
                 id: id.to_string(),
                 ip: ip.to_string(),
@@ -608,6 +653,22 @@ impl ClusterState {
         Ok(())
     }
 
+    pub(crate) fn allow_loopback_peers(&self) -> bool {
+        self.announce_ip
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    }
+
+    /// Marks a known replica node matching `(ip, port)` as verified by an active replication link.
+    pub fn mark_verified_replica_by_addr(&self, ip: &str, port: u16) {
+        let mut inner = self.inner.write();
+        for node in inner.nodes.iter_mut().skip(1) {
+            if node.port == port && node.ip == ip {
+                node.verified_replica = true;
+            }
+        }
+    }
+
     pub fn meet(&self, ip: String, port: u16, bus_port: u16) {
         let mut inner = self.inner.write();
         if let Some(existing) = inner
@@ -691,7 +752,7 @@ impl ClusterState {
         inner.migrating.remove(&slot);
         inner.importing.remove(&slot);
         if owner_idx == 0 {
-            let new_epoch = self.current_epoch.fetch_add(1, AcqRel) + 1;
+            let new_epoch = self.next_epoch();
             self.config_epoch.store(new_epoch, Release);
             inner.nodes[0].config_epoch = new_epoch;
         }
@@ -795,7 +856,7 @@ impl ClusterState {
             .id_to_idx
             .get(&master_id)
             .map_or(0, |&idx| inner.nodes[idx as usize].config_epoch);
-        let req_epoch = self.current_epoch.fetch_add(1, AcqRel) + 1;
+        let req_epoch = self.next_epoch();
         inner.failover_auth_epoch = req_epoch;
         inner.failover_auth_sent_ms = now_ms;
         inner.failover_auth_votes.clear();
@@ -813,7 +874,7 @@ impl ClusterState {
             return;
         };
         shared.repl.replicaof_no_one();
-        let new_epoch = self.current_epoch.fetch_add(1, AcqRel) + 1;
+        let new_epoch = self.next_epoch();
         self.config_epoch.store(new_epoch, Release);
         inner.nodes[0].role = NodeRole::Primary;
         inner.nodes[0].config_epoch = new_epoch;
@@ -836,7 +897,7 @@ impl ClusterState {
 
     pub fn bump_epoch(&self) -> (bool, u64) {
         let mut inner = self.inner.write();
-        let next = self.current_epoch.fetch_add(1, AcqRel) + 1;
+        let next = self.next_epoch();
         if inner.nodes[0].role == NodeRole::Primary {
             self.config_epoch.store(next, Release);
             inner.nodes[0].config_epoch = next;
@@ -1016,7 +1077,7 @@ impl ClusterState {
         shards.into_values().collect()
     }
 
-    /// Builds a gossip snapshot of `self` and all known nodes.
+    /// Builds a gossip snapshot of `self` and up to `MAX_GOSSIP_OTHERS` known peers.
     pub fn gossip_snapshot(&self, shared: &Shared) -> (u64, GossipEntry, Vec<GossipEntry>) {
         let repl_offset = shared.repl.offset();
         let mut inner = self.inner.write();
@@ -1025,9 +1086,16 @@ impl ClusterState {
         inner.nodes[0].bus_port = self.bus_port();
         let cur_epoch = self.current_epoch();
         let self_entry = inner.to_gossip_entry(0);
-        let others = (1..inner.nodes.len())
-            .map(|i| inner.to_gossip_entry(i))
-            .collect();
+        let total_others = inner.nodes.len().saturating_sub(1);
+        let take_n = total_others.min(MAX_GOSSIP_OTHERS);
+        let mut others = Vec::with_capacity(take_n);
+        if total_others > 0 {
+            let start = self.gossip_cursor.fetch_add(take_n, Relaxed) % total_others;
+            for offset in 0..take_n {
+                let idx = 1 + ((start + offset) % total_others);
+                others.push(inner.to_gossip_entry(idx));
+            }
+        }
         (cur_epoch, self_entry, others)
     }
 
@@ -1040,6 +1108,14 @@ impl ClusterState {
         others: &[GossipEntry],
         is_direct_ping_or_pong_or_update: bool,
     ) {
+        let allow_loopback = self.allow_loopback_peers();
+        if !sender
+            .ip
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| is_valid_cluster_ip(ip, allow_loopback))
+        {
+            return;
+        }
         let now_ms = now_unix_ms();
         self.bump_current_epoch_if_higher(sender_epoch);
 
@@ -1056,7 +1132,9 @@ impl ClusterState {
                 .pending_meets
                 .retain(|m| !(m.ip == sender.ip && m.bus_port == sender.bus_port));
 
-            let s_idx = inner.add_or_get_node(sender, now_ms);
+            let Some(s_idx) = inner.add_or_get_node(sender, now_ms) else {
+                return;
+            };
             {
                 let node = &mut inner.nodes[s_idx as usize];
                 node.ip = sender.ip.clone();
@@ -1083,10 +1161,18 @@ impl ClusterState {
             );
 
             for g in others {
-                if g.id == self.node_id || g.id == sender.id {
+                if g.id == self.node_id
+                    || g.id == sender.id
+                    || !g
+                        .ip
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| is_valid_cluster_ip(ip, allow_loopback))
+                {
                     continue;
                 }
-                let idx = inner.add_or_get_node(g, now_ms);
+                let Some(idx) = inner.add_or_get_node(g, now_ms) else {
+                    continue;
+                };
                 if g.pfail || g.fail {
                     inner.nodes[idx as usize]
                         .fail_reports
@@ -1137,11 +1223,19 @@ impl ClusterState {
         let old_epoch = inner.nodes[idx as usize].config_epoch;
         let old_role = inner.nodes[idx as usize].role;
         let old_master_id = inner.nodes[idx as usize].master_id.clone();
+        let old_verified_replica = inner.nodes[idx as usize].verified_replica;
         let incoming_higher = entry.config_epoch > old_epoch;
 
         inner.nodes[idx as usize].role = entry.role;
         inner.nodes[idx as usize].master_id = entry.master_id.clone();
-        if incoming_higher {
+        // Never grant `verified_replica` via gossip; only clear it if the peer is no longer our replica.
+        if entry.role != NodeRole::Replica
+            || entry.master_id.as_deref() != Some(self.node_id.as_str())
+        {
+            inner.nodes[idx as usize].verified_replica = false;
+        }
+        let epoch_limit = self.current_epoch().saturating_add(MAX_EPOCH_JUMP);
+        if incoming_higher && entry.config_epoch <= epoch_limit {
             inner.nodes[idx as usize].config_epoch = entry.config_epoch;
         }
 
@@ -1183,7 +1277,7 @@ impl ClusterState {
                 }
                 if cur_owner == NO_OWNER {
                     inner.assign_slot(slot, idx);
-                } else {
+                } else if entry.config_epoch <= epoch_limit {
                     let cur_epoch = inner.nodes[cur_owner as usize].config_epoch;
                     if entry.config_epoch > cur_epoch {
                         if cur_owner == 0 {
@@ -1195,13 +1289,16 @@ impl ClusterState {
             }
         }
 
-        // If we were Primary and lost all our slots to our former replica via failover, become its replica.
+        // If we were Primary and lost all our slots to our verified former replica via failover,
+        // become its replica.
+        let self_cfg_epoch = inner.nodes[0].config_epoch;
         if self_lost_slots
             && inner.nodes[0].role == NodeRole::Primary
             && inner.nodes[0].slot_count() == 0
-            && (old_role == NodeRole::Replica
-                && old_master_id.as_deref() == Some(self.node_id.as_str())
-                || entry.config_epoch > inner.nodes[0].config_epoch)
+            && old_role == NodeRole::Replica
+            && old_master_id.as_deref() == Some(self.node_id.as_str())
+            && old_verified_replica
+            && entry.config_epoch <= self_cfg_epoch.saturating_add(MAX_EPOCH_JUMP)
         {
             inner.nodes[0].role = NodeRole::Replica;
             inner.nodes[0].master_id = Some(entry.id.clone());
@@ -1210,11 +1307,16 @@ impl ClusterState {
         }
     }
 
-    pub fn apply_fail_notice(&self, failed_id: &str, reporter_id: &str, reporter_epoch: u64) {
-        self.bump_current_epoch_if_higher(reporter_epoch);
+    pub fn apply_fail_notice(&self, failed_id: &str, reporter_id: &str, _reporter_epoch: u64) {
+        if failed_id == self.node_id || reporter_id == failed_id {
+            return;
+        }
         let now_ms = now_unix_ms();
         let mut inner = self.inner.write();
-        if failed_id == self.node_id {
+        let Some(&r_idx) = inner.id_to_idx.get(reporter_id) else {
+            return;
+        };
+        if inner.nodes[r_idx as usize].role != NodeRole::Primary {
             return;
         }
         let Some(&idx) = inner.id_to_idx.get(failed_id) else {
@@ -1223,11 +1325,15 @@ impl ClusterState {
         inner.nodes[idx as usize]
             .fail_reports
             .insert(reporter_id.to_string(), now_ms);
-        inner.nodes[idx as usize].pfail = true;
-        inner.nodes[idx as usize].fail = true;
-        inner.recompute_health(self.require_full_coverage());
-        drop(inner);
-        self.bus_notify.notify_one();
+        let quorum = inner.primary_count() / 2 + 1;
+        let reports = count_fresh_fail_reports(&inner, idx, now_ms, self.node_timeout_ms());
+        if reports >= quorum {
+            inner.nodes[idx as usize].pfail = true;
+            inner.nodes[idx as usize].fail = true;
+            inner.recompute_health(self.require_full_coverage());
+            drop(inner);
+            self.bus_notify.notify_one();
+        }
     }
 
     pub fn handle_auth_request(
@@ -1235,15 +1341,34 @@ impl ClusterState {
         sender_id: &str,
         req: &AuthRequest,
     ) -> Option<(String, u64, String)> {
+        if req.epoch == 0 || req.epoch == u64::MAX {
+            return None;
+        }
+        let cur_epoch = self.current_epoch.load(Acquire);
+        if req.epoch.saturating_sub(cur_epoch) > MAX_EPOCH_JUMP {
+            return None;
+        }
         let now_ms = now_unix_ms();
         let mut inner = self.inner.write();
         if inner.nodes[0].role != NodeRole::Primary {
             return None;
         }
-        let &s_idx = inner.id_to_idx.get(sender_id)?;
-        if inner.nodes[s_idx as usize].role != NodeRole::Replica
-            || inner.nodes[s_idx as usize].master_id.as_deref() != Some(req.master_id.as_str())
+        if inner
+            .nodes
+            .iter()
+            .any(|n| n.role == NodeRole::Primary && n.slot_count() > 0)
+            && inner.nodes[0].slot_count() == 0
         {
+            return None;
+        }
+        let &s_idx = inner.id_to_idx.get(sender_id)?;
+        let sender = &inner.nodes[s_idx as usize];
+        if sender.role != NodeRole::Replica
+            || sender.master_id.as_deref() != Some(req.master_id.as_str())
+        {
+            return None;
+        }
+        if req.manual && req.master_id == self.node_id && !sender.verified_replica {
             return None;
         }
         if !req.manual {
@@ -1277,17 +1402,17 @@ impl ClusterState {
         epoch: u64,
         candidate_id: &str,
     ) -> bool {
-        if candidate_id != self.node_id {
+        if voter_id.is_empty() || candidate_id != self.node_id {
             return false;
         }
         let mut inner = self.inner.write();
         if inner.nodes[0].role != NodeRole::Replica || epoch != inner.failover_auth_epoch {
             return false;
         }
-        let is_primary_voter = inner
-            .id_to_idx
-            .get(voter_id)
-            .is_some_and(|&idx| inner.nodes[idx as usize].role == NodeRole::Primary);
+        let is_primary_voter = inner.id_to_idx.get(voter_id).is_some_and(|&idx| {
+            let voter = &inner.nodes[idx as usize];
+            voter.role == NodeRole::Primary && voter.slot_count() > 0
+        });
         if !is_primary_voter {
             return false;
         }
@@ -1423,6 +1548,18 @@ impl ClusterState {
                 .map(|n| (n.ip.clone(), n.bus_port))
                 .collect();
         }
+        actions.active_peers = inner.nodes[1..]
+            .iter()
+            .filter(|n| n.bus_port > 0)
+            .map(|n| (n.ip.clone(), n.bus_port))
+            .chain(
+                inner
+                    .pending_meets
+                    .iter()
+                    .filter(|m| m.bus_port > 0)
+                    .map(|m| (m.ip.clone(), m.bus_port)),
+            )
+            .collect();
         actions
     }
 
@@ -1435,9 +1572,29 @@ impl ClusterState {
         }
     }
 
+    fn next_epoch(&self) -> u64 {
+        let mut cur = self.current_epoch.load(Acquire);
+        loop {
+            let next = cur.saturating_add(1).min(u64::MAX - 1);
+            match self
+                .current_epoch
+                .compare_exchange_weak(cur, next, AcqRel, Acquire)
+            {
+                Ok(_) => return next,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
     fn bump_current_epoch_if_higher(&self, epoch: u64) {
+        if epoch == u64::MAX {
+            return;
+        }
         let mut cur = self.current_epoch.load(Acquire);
         while epoch > cur {
+            if epoch > cur.saturating_add(MAX_EPOCH_JUMP) {
+                return;
+            }
             match self
                 .current_epoch
                 .compare_exchange_weak(cur, epoch, AcqRel, Acquire)
@@ -1476,6 +1633,7 @@ pub struct CronActions {
     pub meets: Vec<(String, u16)>,
     pub pings: Vec<(String, u16)>,
     pub all_peers: Vec<(String, u16)>,
+    pub active_peers: HashSet<(String, u16)>,
     pub broadcast_update: bool,
     pub fail_broadcasts: Vec<String>,
     pub auth_req: Option<AuthRequest>,
@@ -1492,12 +1650,15 @@ mod route_slot_tests {
     use super::*;
     use crate::config::Config;
     use clap::Parser;
+    use std::sync::Arc;
 
     fn enabled() -> ClusterState {
         ClusterState::from_config(&Config::parse_from([
             "crabcache",
             "--cluster-enabled",
             "true",
+            "--cluster-secret",
+            "test-cluster-secret",
             "--port",
             "0",
         ]))
@@ -1535,5 +1696,318 @@ mod route_slot_tests {
                 owner_port: 7002,
             }
         );
+    }
+
+    fn shared_for_cluster_tests() -> Arc<Shared> {
+        let cfg = Config::parse_from([
+            "crabcache",
+            "--cluster-enabled",
+            "true",
+            "--cluster-secret",
+            "test-cluster-secret",
+            "--port",
+            "0",
+        ]);
+        Arc::new(Shared::try_new(cfg).unwrap())
+    }
+
+    fn dummy_gossip(
+        id: &str,
+        ip: &str,
+        role: NodeRole,
+        epoch: u64,
+        slots: Vec<(u16, u16)>,
+    ) -> GossipEntry {
+        GossipEntry {
+            id: id.to_string(),
+            ip: ip.to_string(),
+            port: 7000,
+            bus_port: 17000,
+            role,
+            master_id: None,
+            config_epoch: epoch,
+            pfail: false,
+            fail: false,
+            repl_offset: 0,
+            slot_ranges: slots,
+        }
+    }
+
+    #[test]
+    fn primary_does_not_autodemote_to_unknown_higher_epoch_primary() {
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+        cs.add_slot_ranges(&[(0, (SLOTS as u16) - 1)]).unwrap();
+        let rogue = dummy_gossip(
+            "rogue-node",
+            "127.0.0.2",
+            NodeRole::Primary,
+            999,
+            vec![(0, (SLOTS as u16) - 1)],
+        );
+        cs.apply_gossip(&shared, 999, &rogue, &[], true);
+        let inner = cs.inner.read();
+        assert_eq!(inner.nodes[0].role, NodeRole::Primary);
+        assert!(inner.nodes[0].master_id.is_none());
+    }
+
+    #[test]
+    fn fail_notice_requires_valid_primary_reporter_and_quorum() {
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+        cs.add_slot_ranges(&[(0, 5000)]).unwrap();
+
+        let p2 = dummy_gossip("p2", "127.0.0.2", NodeRole::Primary, 1, vec![(5001, 10000)]);
+        let p3 = dummy_gossip(
+            "p3",
+            "127.0.0.3",
+            NodeRole::Primary,
+            1,
+            vec![(10001, 16383)],
+        );
+        let mut r_node = dummy_gossip("rep1", "127.0.0.4", NodeRole::Replica, 1, vec![]);
+        r_node.master_id = Some("p2".into());
+        cs.apply_gossip(&shared, 1, &p2, &[p3, r_node], true);
+
+        // Unknown reporter and Replica reporter cannot mark p2 failed or poison epoch.
+        cs.apply_fail_notice("p2", "unknown-id", 50_000);
+        cs.apply_fail_notice("p2", "rep1", 50_000);
+        assert_eq!(cs.current_epoch(), 1);
+        assert!(
+            !cs.inner.read().nodes[*cs.inner.read().id_to_idx.get("p2").unwrap() as usize].fail
+        );
+
+        // Single primary reporter (1 < quorum=2) does not mark p2 failed.
+        cs.apply_fail_notice("p2", "p3", 50_000);
+        assert_eq!(cs.current_epoch(), 1);
+        {
+            let inner = cs.inner.read();
+            let idx = *inner.id_to_idx.get("p2").unwrap() as usize;
+            assert!(!inner.nodes[idx].fail);
+            assert!(inner.cluster_ok);
+        }
+    }
+
+    #[test]
+    fn failover_votes_reject_slotless_voters_and_absurd_epochs() {
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+        let p_slots = dummy_gossip("p1", "127.0.0.2", NodeRole::Primary, 1, vec![(0, 16383)]);
+        let p_slotless = dummy_gossip("p-empty", "127.0.0.3", NodeRole::Primary, 1, vec![]);
+        let mut rep = dummy_gossip("rep", "127.0.0.4", NodeRole::Replica, 1, vec![]);
+        rep.master_id = Some("p1".into());
+        cs.apply_gossip(&shared, 1, &p_slots, &[p_slotless, rep], true);
+
+        // Become replica of p1 and prepare an election at epoch 1.
+        cs.replicate(&shared, "p1").unwrap();
+        {
+            let mut inner = cs.inner.write();
+            inner.failover_auth_epoch = 1;
+        }
+        // Vote from slotless primary must be rejected.
+        assert!(!cs.handle_auth_ack(&shared, "p-empty", 1, cs.my_id()));
+        assert_eq!(cs.inner.read().nodes[0].role, NodeRole::Replica);
+
+        // On a slot-owning primary, reject u64::MAX / absurd jump FailoverAuthReq.
+        let shared_p = shared_for_cluster_tests();
+        let cs_p = &shared_p.cluster;
+        cs_p.add_slot_ranges(&[(0, 16383)]).unwrap();
+        let mut rep2 = dummy_gossip("rep2", "127.0.0.5", NodeRole::Replica, 1, vec![]);
+        rep2.master_id = Some(cs_p.my_id().to_string());
+        cs_p.apply_gossip(&shared_p, 1, &rep2, &[], true);
+        assert!(
+            cs_p.handle_auth_request(
+                "rep2",
+                &AuthRequest {
+                    epoch: u64::MAX,
+                    master_id: cs_p.my_id().to_string(),
+                    master_config_epoch: 1,
+                    repl_offset: 0,
+                    manual: true,
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            cs_p.handle_auth_request(
+                "rep2",
+                &AuthRequest {
+                    epoch: MAX_EPOCH_JUMP + 10,
+                    master_id: cs_p.my_id().to_string(),
+                    master_config_epoch: 1,
+                    repl_offset: 0,
+                    manual: true,
+                },
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn node_table_cap_gossip_limit_and_ip_validation() {
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+
+        // DNS hostname in sender.ip must be rejected by apply_gossip.
+        let dns_peer = dummy_gossip("dns-peer", "evil.example.com", NodeRole::Primary, 1, vec![]);
+        cs.apply_gossip(&shared, 1, &dns_peer, &[], true);
+        assert_eq!(cs.inner.read().nodes.len(), 1);
+
+        // Populate up to MAX_CLUSTER_NODES (self + 1023 peers), then verify cap holds without wrap.
+        for i in 1..=(MAX_CLUSTER_NODES + 10) {
+            let g = dummy_gossip(&format!("n-{i}"), "127.0.0.2", NodeRole::Primary, 1, vec![]);
+            cs.apply_gossip(&shared, 1, &g, &[], true);
+        }
+        assert_eq!(cs.inner.read().nodes.len(), MAX_CLUSTER_NODES);
+
+        // gossip_snapshot must cap `others` at MAX_GOSSIP_OTHERS (64).
+        let (_, _, others) = cs.gossip_snapshot(&shared);
+        assert_eq!(others.len(), MAX_GOSSIP_OTHERS);
+    }
+
+    #[test]
+    fn two_step_transitive_replica_gossip_cannot_demote_primary() {
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+        cs.add_slot_ranges(&[(0, (SLOTS as u16) - 1)]).unwrap();
+
+        // Step 1: Rogue sender gossips an accomplice node `hijack` in `others` as our Replica.
+        // Because `hijack` only arrived transitively (`is_direct_sender == false`), `verified_replica` must remain false.
+        let sender = dummy_gossip("sender", "127.0.0.2", NodeRole::Primary, 1, vec![]);
+        let mut fake_rep = dummy_gossip("hijack", "127.0.0.3", NodeRole::Replica, 1, vec![]);
+        fake_rep.master_id = Some(cs.my_id().to_string());
+        cs.apply_gossip(&shared, 1, &sender, &[fake_rep], true);
+
+        // Step 2: `hijack` claims Primary at higher epoch and steals all slots.
+        // Primary must NOT auto-demote to `hijack` because `verified_replica` was never directly verified.
+        let promote_hijack = dummy_gossip(
+            "hijack",
+            "127.0.0.3",
+            NodeRole::Primary,
+            10,
+            vec![(0, (SLOTS as u16) - 1)],
+        );
+        cs.apply_gossip(&shared, 10, &promote_hijack, &[], true);
+        let inner = cs.inner.read();
+        assert_eq!(inner.nodes[0].role, NodeRole::Primary);
+        assert!(inner.nodes[0].master_id.is_none());
+    }
+
+    #[test]
+    fn cluster_ip_validation_blocks_metadata_unspecified_link_local_and_respects_loopback() {
+        use std::net::IpAddr;
+
+        for bad in [
+            "169.254.169.254",
+            "169.254.0.1",
+            "0.0.0.0",
+            "::",
+            "255.255.255.255",
+            "224.0.0.1",
+            "ff02::1",
+            "fe80::1",
+            "::ffff:169.254.169.254",
+            "::ffff:0.0.0.0",
+        ] {
+            let ip: IpAddr = bad.parse().unwrap();
+            assert!(!is_valid_cluster_ip(ip, true), "should reject {bad}");
+            assert!(!is_valid_cluster_ip(ip, false), "should reject {bad}");
+        }
+
+        let lo4: IpAddr = "127.0.0.1".parse().unwrap();
+        let lo6: IpAddr = "::1".parse().unwrap();
+        let lo_mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        assert!(is_valid_cluster_ip(lo4, true));
+        assert!(is_valid_cluster_ip(lo6, true));
+        assert!(is_valid_cluster_ip(lo_mapped, true));
+        assert!(!is_valid_cluster_ip(lo4, false));
+        assert!(!is_valid_cluster_ip(lo6, false));
+        assert!(!is_valid_cluster_ip(lo_mapped, false));
+
+        let priv4: IpAddr = "10.0.1.5".parse().unwrap();
+        assert!(is_valid_cluster_ip(priv4, false));
+
+        // Non-loopback node must reject loopback gossip entries via apply_gossip.
+        let mut cfg = Config::for_tests();
+        cfg.cluster_enabled = true;
+        cfg.cluster_secret = Some("test-cluster-secret".into());
+        cfg.cluster_announce_ip = Some("10.0.1.5".into());
+        let shared = Arc::new(Shared::new(cfg));
+        let lo_peer = dummy_gossip("lo-peer", "127.0.0.1", NodeRole::Primary, 1, vec![]);
+        shared.cluster.apply_gossip(&shared, 1, &lo_peer, &[], true);
+        let meta_peer = dummy_gossip("meta-peer", "169.254.169.254", NodeRole::Primary, 1, vec![]);
+        shared
+            .cluster
+            .apply_gossip(&shared, 1, &meta_peer, &[], true);
+        assert_eq!(shared.cluster.inner.read().nodes.len(), 1);
+    }
+
+    #[test]
+    fn direct_two_step_gossip_without_replsync_cannot_demote_and_epoch_jump_is_bounded() {
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+        cs.add_slot_ranges(&[(0, (SLOTS as u16) - 1)]).unwrap();
+        let base_epoch = cs.current_epoch();
+
+        // Absurd epoch jump (> MAX_EPOCH_JUMP) must be ignored by bump_current_epoch_if_higher and gossip.
+        cs.bump_current_epoch_if_higher(base_epoch.saturating_add(MAX_EPOCH_JUMP + 5));
+        assert_eq!(cs.current_epoch(), base_epoch);
+
+        // Even a direct Ping claiming `role = Replica, master_id = self` does NOT grant `verified_replica`.
+        let mut direct_rep = dummy_gossip("direct-rep", "127.0.0.4", NodeRole::Replica, 1, vec![]);
+        direct_rep.master_id = Some(cs.my_id().to_string());
+        cs.apply_gossip(&shared, 1, &direct_rep, &[], true);
+        {
+            let inner = cs.inner.read();
+            let idx = *inner.id_to_idx.get("direct-rep").unwrap() as usize;
+            assert!(!inner.nodes[idx].verified_replica);
+        }
+
+        // Manual failover request from unverified replica is rejected.
+        assert!(
+            cs.handle_auth_request(
+                "direct-rep",
+                &AuthRequest {
+                    epoch: base_epoch + 1,
+                    master_id: cs.my_id().to_string(),
+                    master_config_epoch: 0,
+                    repl_offset: 0,
+                    manual: true,
+                },
+            )
+            .is_none()
+        );
+
+        // Real replication sync verification enables manual failover vote.
+        let mut real_rep = dummy_gossip("real-rep", "127.0.0.5", NodeRole::Replica, 1, vec![]);
+        real_rep.port = 7005;
+        real_rep.master_id = Some(cs.my_id().to_string());
+        cs.apply_gossip(&shared, 1, &real_rep, &[], true);
+        cs.mark_verified_replica_by_addr("127.0.0.5", 7005);
+        assert!(
+            cs.handle_auth_request(
+                "real-rep",
+                &AuthRequest {
+                    epoch: base_epoch + 2,
+                    master_id: cs.my_id().to_string(),
+                    master_config_epoch: 0,
+                    repl_offset: 0,
+                    manual: true,
+                },
+            )
+            .is_some()
+        );
+
+        // Direct step 2 promotion of unverified `direct-rep` at higher epoch still cannot auto-demote primary.
+        let promote_direct = dummy_gossip(
+            "direct-rep",
+            "127.0.0.4",
+            NodeRole::Primary,
+            5,
+            vec![(0, (SLOTS as u16) - 1)],
+        );
+        cs.apply_gossip(&shared, 5, &promote_direct, &[], true);
+        assert_eq!(cs.inner.read().nodes[0].role, NodeRole::Primary);
+        assert!(cs.inner.read().nodes[0].master_id.is_none());
     }
 }

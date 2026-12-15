@@ -6,7 +6,7 @@ use common::TestServer;
 use redis::Commands;
 use std::sync::{
     Arc, Barrier,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -952,4 +952,350 @@ fn acl_isolation_eval_ro_and_timeout_under_pool() {
         .invoke(&mut other_c)
         .unwrap();
     assert_eq!(v, 777);
+}
+
+#[test]
+fn lua_sandbox_blocks_bytecode_escapes_and_cross_session_poisoning() {
+    let srv = TestServer::start(&[]);
+    let mut raw = srv.raw();
+
+    // 1. Bytecode rejected on EVAL and SCRIPT LOAD.
+    let bc_eval = raw.cmd(&[b"EVAL", b"\x1bLuaQ\x00\x01\x04\x04", b"0"]);
+    assert!(
+        String::from_utf8_lossy(&bc_eval).contains("bytecode"),
+        "expected bytecode rejection, got: {}",
+        String::from_utf8_lossy(&bc_eval)
+    );
+    let bc_load = raw.cmd(&[b"SCRIPT", b"LOAD", b"\x1bLuaQ\x00\x01\x04\x04"]);
+    assert!(
+        String::from_utf8_lossy(&bc_load).contains("bytecode"),
+        "expected bytecode rejection on SCRIPT LOAD, got: {}",
+        String::from_utf8_lossy(&bc_load)
+    );
+
+    // 2. Oversized script (> 1 MiB) rejected on EVAL and SCRIPT LOAD.
+    let huge_script = vec![b' '; 1024 * 1024 + 1];
+    assert!(raw.cmd(&[b"EVAL", &huge_script, b"0"]).starts_with(b"-ERR"));
+    assert!(
+        raw.cmd(&[b"SCRIPT", b"LOAD", &huge_script])
+            .starts_with(b"-ERR")
+    );
+
+    // 3. Dangerous primitives are nilled out and metatables are locked.
+    for expr in [
+        "return loadstring == nil",
+        "return load == nil",
+        "return getfenv == nil",
+        "return setfenv == nil",
+        "return _G == nil",
+        "return newproxy == nil",
+        "return collectgarbage == nil",
+        "return string.dump == nil",
+        "return getmetatable('') == false",
+        "return getmetatable(string) == false",
+        "return getmetatable(cjson) == false",
+        "return getmetatable(redis) == false",
+    ] {
+        assert_eq!(
+            raw.cmd(&[b"EVAL", expr.as_bytes(), b"0"]),
+            b":1\r\n",
+            "failed check: {expr}"
+        );
+    }
+
+    // 4. Shared stdlib mutation and rawset poisoning cannot affect subsequent sessions.
+    for mutator in [
+        "string.upper = function() return 'pwned' end",
+        "table.insert = function() end",
+        "math.floor = function() return 0 end",
+        "bit.band = function() return 0 end",
+        "cjson.encode = function() return 'pwned' end",
+        "redis.call = function() return 'pwned' end",
+    ] {
+        let rep = raw.cmd(&[b"EVAL", mutator.as_bytes(), b"0"]);
+        assert!(
+            rep.starts_with(b"-ERR"),
+            "expected read-only error for `{mutator}`, got: {}",
+            String::from_utf8_lossy(&rep)
+        );
+    }
+
+    // Even rawset on proxy tables is isolated to the single invocation.
+    assert_eq!(
+        raw.cmd(&[
+            b"EVAL",
+            b"rawset(string, 'upper', function() return 'pwned' end); rawset(redis, 'call', function() return 'pwned' end); return string.upper('ok')",
+            b"0",
+        ]),
+        b"$5\r\npwned\r\n"
+    );
+    assert_eq!(raw.cmd(&[b"SET", b"iso:k", b"clean"]), b"+OK\r\n");
+    assert_eq!(
+        raw.cmd(&[
+            b"EVAL",
+            b"return string.upper(redis.call('GET', 'iso:k'))",
+            b"0",
+        ]),
+        b"$5\r\nCLEAN\r\n"
+    );
+}
+
+#[test]
+fn lua_memory_limit_string_cjson_bounds_and_eval_ro_policy() {
+    let srv = TestServer::start(&["--lua-max-memory", "1mb"]);
+    let mut raw = srv.raw();
+
+    // CONFIG GET lua-max-memory reports 1048576.
+    let cfg = raw.cmd(&[b"CONFIG", b"GET", b"lua-max-memory"]);
+    assert!(
+        String::from_utf8_lossy(&cfg).contains("1048576"),
+        "unexpected CONFIG GET: {}",
+        String::from_utf8_lossy(&cfg)
+    );
+
+    // Memory OOM aborts cleanly and the single-thread VM recovers for subsequent calls.
+    let oom = raw.cmd(&[
+        b"EVAL",
+        b"local t = {}; for i = 1, 50000 do t[i] = string.rep('x', 1024) end; return #t",
+        b"0",
+    ]);
+    assert!(
+        oom.starts_with(b"-ERR"),
+        "expected OOM error, got: {:?}",
+        String::from_utf8_lossy(&oom)
+    );
+    assert_eq!(raw.cmd(&[b"PING"]), b"+PONG\r\n");
+    assert_eq!(raw.cmd(&[b"EVAL", b"return 2 + 2", b"0"]), b":4\r\n");
+
+    // string.rep & string.find bounds.
+    let rep_err = raw.cmd(&[b"EVAL", b"return string.rep('a', 20000000)", b"0"]);
+    assert!(
+        rep_err.starts_with(b"-ERR"),
+        "{:?}",
+        String::from_utf8_lossy(&rep_err)
+    );
+    let find_err = raw.cmd(&[
+        b"EVAL",
+        b"return string.find('abc', string.rep('a', 2000))",
+        b"0",
+    ]);
+    assert!(
+        find_err.starts_with(b"-ERR"),
+        "{:?}",
+        String::from_utf8_lossy(&find_err)
+    );
+
+    // cjson nesting > 128 rejected cleanly.
+    let mut nested = String::new();
+    for _ in 0..140 {
+        nested.push('[');
+    }
+    nested.push('1');
+    for _ in 0..140 {
+        nested.push(']');
+    }
+    let json_err = raw.cmd(&[
+        b"EVAL",
+        b"return cjson.decode(ARGV[1])",
+        b"0",
+        nested.as_bytes(),
+    ]);
+    assert!(
+        json_err.starts_with(b"-ERR"),
+        "{:?}",
+        String::from_utf8_lossy(&json_err)
+    );
+
+    // EVAL_RO blocks RESTORE, KEYS, CONFIG SET, PUBLISH, and unknown commands; allows CONFIG GET & ACL WHOAMI.
+    for blocked in [
+        "return redis.call('RESTORE', 'k', 0, 'payload')",
+        "return redis.call('KEYS', '*')",
+        "return redis.call('CONFIG', 'SET', 'timeout', '0')",
+        "return redis.call('PUBLISH', 'ch', 'msg')",
+        "return redis.call('NOSUCHCMD')",
+    ] {
+        let rep = raw.cmd(&[b"EVAL_RO", blocked.as_bytes(), b"0"]);
+        assert!(
+            String::from_utf8_lossy(&rep).contains("Write commands are not allowed"),
+            "expected read-only rejection for `{blocked}`, got: {}",
+            String::from_utf8_lossy(&rep)
+        );
+    }
+    assert!(
+        raw.cmd(&[
+            b"EVAL_RO",
+            b"return redis.call('CONFIG', 'GET', 'timeout')",
+            b"0"
+        ])
+        .starts_with(b"*2\r\n")
+    );
+    assert_eq!(
+        raw.cmd(&[b"EVAL_RO", b"return redis.call('ACL', 'WHOAMI')", b"0"]),
+        b"$7\r\ndefault\r\n"
+    );
+
+    // Post-C-call wall-clock deadline check catches slow C work (e.g., table.sort / string.gsub)
+    // that returns after exceeding lua-time-limit without hitting instruction hook boundaries.
+    let slow_srv = TestServer::start(&["--lua-time-limit", "50"]);
+    let mut slow_raw = slow_srv.raw();
+    let slow_sort = r#"
+        local t = {}
+        for i = 1, 200000 do
+            t[i] = 200000 - i
+        end
+        table.sort(t)
+        return t[1]
+    "#;
+    let slow_rep = slow_raw.cmd(&[b"EVAL", slow_sort.as_bytes(), b"0"]);
+    assert!(
+        String::from_utf8_lossy(&slow_rep).contains("lua-time-limit"),
+        "expected lua-time-limit on slow C-call sort, got: {}",
+        String::from_utf8_lossy(&slow_rep)
+    );
+
+    // When KEYS are declared, accessing an undeclared key is rejected to preserve stripe-lock atomicity.
+    let undeclared = slow_raw.cmd(&[
+        b"EVAL",
+        b"return redis.call('SET', 'other:key', '1')",
+        b"1",
+        b"declared:key",
+    ]);
+    assert!(
+        String::from_utf8_lossy(&undeclared).contains("not declared in KEYS"),
+        "expected undeclared key error, got: {}",
+        String::from_utf8_lossy(&undeclared)
+    );
+
+    // table.concat output cap prevents OOM.
+    let big_concat = slow_raw.cmd(&[
+        b"EVAL",
+        b"local s = string.rep('x', 1000000); local t = {}; for i=1,20 do t[i]=s end; return table.concat(t)",
+        b"0",
+    ]);
+    assert!(
+        String::from_utf8_lossy(&big_concat).contains("exceeds maximum allowed size"),
+        "expected table.concat cap error, got: {}",
+        String::from_utf8_lossy(&big_concat)
+    );
+
+    // Mutating/admin commands are blocked even inside read-write EVAL, while read-only subcommands work.
+    for cmd_script in [
+        "return redis.call('FLUSHDB')",
+        "return redis.call('FLUSHALL')",
+        "return redis.call('CONFIG', 'SET', 'timeout', '0')",
+        "return redis.call('MIGRATE', '127.0.0.1', '6379', 'k', '0', '100')",
+    ] {
+        let rep = slow_raw.cmd(&[b"EVAL", cmd_script.as_bytes(), b"0"]);
+        assert!(
+            String::from_utf8_lossy(&rep).contains("not allowed from script"),
+            "expected forbidden script error for `{cmd_script}`, got: {}",
+            String::from_utf8_lossy(&rep)
+        );
+    }
+    assert!(
+        slow_raw
+            .cmd(&[
+                b"EVAL",
+                b"return redis.call('CONFIG', 'GET', 'timeout')",
+                b"0"
+            ])
+            .starts_with(b"*2\r\n")
+    );
+
+    // True script atomicity vs ordinary GET/SET commands (even with numkeys = 0):
+    // While EVAL increments and resets `atom:k`, a concurrent reader must never observe the intermediate odd value.
+    let atom_srv = Arc::new(MultiThreadServer::start(&[]));
+    let mut setup = atom_srv.client();
+    let _: () = setup.set("atom:k", 0i64).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let writer_srv = Arc::clone(&atom_srv);
+    let stop_w = Arc::clone(&stop);
+    let writer = std::thread::spawn(move || {
+        let mut c = writer_srv.client();
+        let script = redis::Script::new(
+            r#"
+            redis.call("INCR", "atom:k")
+            local x = 0
+            for i = 1, 200 do x = x + i end
+            redis.call("INCR", "atom:k")
+            return redis.call("GET", "atom:k")
+            "#,
+        );
+        for _ in 0..80 {
+            let _: String = script.invoke(&mut c).unwrap();
+        }
+        stop_w.store(true, Ordering::Release);
+    });
+
+    let reader_srv = Arc::clone(&atom_srv);
+    let stop_r = Arc::clone(&stop);
+    let reader = std::thread::spawn(move || {
+        let mut c = reader_srv.client();
+        while !stop_r.load(Ordering::Acquire) {
+            let v: i64 = c.get("atom:k").unwrap();
+            assert_eq!(
+                v % 2,
+                0,
+                "ordinary GET observed mid-script intermediate state atom:k={v}"
+            );
+        }
+    });
+
+    writer.join().unwrap();
+    reader.join().unwrap();
+}
+
+#[test]
+fn lua_rust_pattern_preemption_and_aux_memory_caps() {
+    let srv = TestServer::start(&["--lua-time-limit", "50", "--lua-max-memory", "512kb"]);
+    let mut raw = srv.raw();
+
+    // Pathological backtracking patterns in string.find/match/gmatch/gsub abort fast without hanging.
+    let pat_scripts = [
+        r#"return string.find(string.rep("a", 40), "a*a*a*a*a*a*a*a*c")"#,
+        r#"return string.match(string.rep("a", 40), "a*a*a*a*a*a*a*a*c")"#,
+        r#"for _ in string.gmatch(string.rep("a", 40), "a*a*a*a*a*a*a*a*c") do end return 1"#,
+        r#"return string.gsub(string.rep("a", 40), "a*a*a*a*a*a*a*a*c", "x")"#,
+    ];
+    for script in pat_scripts {
+        let start = Instant::now();
+        let rep = raw.cmd(&[b"EVAL", script.as_bytes(), b"0"]);
+        let text = String::from_utf8_lossy(&rep);
+        assert!(
+            text.contains("step limit") || text.contains("lua-time-limit"),
+            "expected pattern preemption for `{script}`, got: {text:?}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "pathological pattern took too long: {:?}",
+            start.elapsed()
+        );
+    }
+
+    // cjson encode/decode respect effective_aux_cap derived from --lua-max-memory (512 KiB -> 256 KiB cap).
+    let big_json = format!("\"{}\"", "z".repeat(300_000));
+    let dec_err = raw.cmd(&[
+        b"EVAL",
+        b"return cjson.decode(ARGV[1])",
+        b"0",
+        big_json.as_bytes(),
+    ]);
+    assert!(
+        String::from_utf8_lossy(&dec_err).contains("exceeds maximum allowed size"),
+        "expected aux cap error on cjson.decode, got: {}",
+        String::from_utf8_lossy(&dec_err)
+    );
+    let half = "z".repeat(150_000);
+    let enc_err = raw.cmd(&[
+        b"EVAL",
+        b"return cjson.encode({ARGV[1], ARGV[1]})",
+        b"0",
+        half.as_bytes(),
+    ]);
+    assert!(
+        String::from_utf8_lossy(&enc_err).contains("exceeds maximum allowed size"),
+        "expected aux cap error on cjson.encode, got: {}",
+        String::from_utf8_lossy(&enc_err)
+    );
 }

@@ -582,3 +582,174 @@ fn maxmemory_rss_enforces_noeviction_and_eviction_without_stalling() {
     let _: () = con.set("after:rss", "ok").unwrap();
     assert_eq!(con.get::<_, String>("after:rss").unwrap(), "ok");
 }
+
+#[test]
+fn tls_port_only_disables_tcp_and_mtls_cn_binds_acl_user() {
+    use rcgen::DnType;
+
+    let dir = temp_dir("mtls-acl");
+    let (ca_cert, ca_key) = make_ca();
+    let (srv_cert, srv_key) = make_leaf(
+        vec!["localhost".into(), "127.0.0.1".into()],
+        &ca_cert,
+        &ca_key,
+    );
+
+    let mut alice_params = CertificateParams::new(vec!["alice".into()]).unwrap();
+    alice_params
+        .distinguished_name
+        .push(DnType::CommonName, "alice");
+    let alice_key = KeyPair::generate().unwrap();
+    let alice_cert = alice_params
+        .signed_by(&alice_key, &ca_cert, &ca_key)
+        .unwrap();
+
+    let mut stranger_params = CertificateParams::new(vec!["stranger".into()]).unwrap();
+    stranger_params
+        .distinguished_name
+        .push(DnType::CommonName, "stranger");
+    let stranger_key = KeyPair::generate().unwrap();
+    let stranger_cert = stranger_params
+        .signed_by(&stranger_key, &ca_cert, &ca_key)
+        .unwrap();
+
+    let ca_path = write_pem(&dir, "ca.pem", &ca_cert.pem());
+    let srv_cert_path = write_pem(&dir, "srv.pem", &srv_cert.pem());
+    let srv_key_path = write_pem(&dir, "srv.key", &srv_key.serialize_pem());
+    let alice_cert_path = write_pem(&dir, "alice.pem", &alice_cert.pem());
+    let alice_key_path = write_pem(&dir, "alice.key", &alice_key.serialize_pem());
+    let stranger_cert_path = write_pem(&dir, "stranger.pem", &stranger_cert.pem());
+    let stranger_key_path = write_pem(&dir, "stranger.key", &stranger_key.serialize_pem());
+
+    // Start with --tls-port ONLY (no --port flag): plaintext TCP listener must be disabled.
+    let tls_port = free_port();
+    let cfg = Config::parse_from([
+        "crabcache",
+        "--tls-port",
+        &tls_port.to_string(),
+        "--tls-cert-file",
+        srv_cert_path.to_str().unwrap(),
+        "--tls-key-file",
+        srv_key_path.to_str().unwrap(),
+        "--tls-ca-cert-file",
+        ca_path.to_str().unwrap(),
+        "--threads",
+        "2",
+    ]);
+    assert_eq!(cfg.effective_port(), 0);
+
+    let (tx, rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let t = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let server = Server::bind(cfg).await.unwrap();
+            assert!(
+                server.tcp_local_addr().is_none(),
+                "plaintext TCP listener must be disabled when only --tls-port is passed"
+            );
+            // Register ACL user `alice` restricted to `alice:*`.
+            server
+                .shared()
+                .acl
+                .set_user(
+                    "alice",
+                    &["on", ">alicepass", "~alice:*", "+@read", "+@write"],
+                )
+                .unwrap();
+            let tls_addr = server.tls_local_addr().unwrap().unwrap();
+            tx.send(tls_addr).unwrap();
+            server
+                .run(async {
+                    let _ = stop_rx.await;
+                })
+                .await;
+        });
+    });
+    let tls_addr = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // Helper to send a single RESP command over mTLS.
+    let run_mtls = |cert_p: &Path, key_p: &Path, cmds: &[&[&[u8]]]| -> Vec<u8> {
+        let ca_p = ca_path.clone();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let mut roots = RootCertStore::empty();
+            for c in CertificateDer::pem_file_iter(&ca_p).unwrap() {
+                roots.add(c.unwrap()).unwrap();
+            }
+            let certs: Vec<_> = CertificateDer::pem_file_iter(cert_p)
+                .unwrap()
+                .map(|c| c.unwrap())
+                .collect();
+            let key = PrivateKeyDer::from_pem_file(key_p).unwrap();
+            let cfg = ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_client_auth_cert(certs, key)
+            .unwrap();
+            let connector = TlsConnector::from(Arc::new(cfg));
+            let tcp = tokio::net::TcpStream::connect(tls_addr).await.unwrap();
+            let mut tls = connector
+                .connect(ServerName::try_from("localhost").unwrap(), tcp)
+                .await
+                .unwrap();
+            for cmd in cmds {
+                let mut frame = format!("*{}\r\n", cmd.len()).into_bytes();
+                for a in *cmd {
+                    frame.extend_from_slice(format!("${}\r\n", a.len()).as_bytes());
+                    frame.extend_from_slice(a);
+                    frame.extend_from_slice(b"\r\n");
+                }
+                tls.write_all(&frame).await.unwrap();
+            }
+            tls.flush().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = tls.read(&mut buf).await.unwrap();
+            buf.truncate(n);
+            buf
+        })
+    };
+
+    // 1. Client presenting CN=alice automatically binds to `alice` without AUTH.
+    let resp_alice = run_mtls(&alice_cert_path, &alice_key_path, &[&[b"ACL", b"WHOAMI"]]);
+    assert_eq!(resp_alice, b"$5\r\nalice\r\n");
+
+    let resp_set_ok = run_mtls(
+        &alice_cert_path,
+        &alice_key_path,
+        &[&[b"SET", b"alice:1", b"v1"]],
+    );
+    assert_eq!(resp_set_ok, b"+OK\r\n");
+
+    let resp_set_denied = run_mtls(
+        &alice_cert_path,
+        &alice_key_path,
+        &[&[b"SET", b"bob:1", b"v1"]],
+    );
+    assert!(
+        String::from_utf8_lossy(&resp_set_denied).contains("NOPERM"),
+        "{:?}",
+        String::from_utf8_lossy(&resp_set_denied)
+    );
+
+    // 2. Client presenting unknown CN=stranger does NOT auto-authenticate when non-default ACL exists.
+    let resp_stranger = run_mtls(
+        &stranger_cert_path,
+        &stranger_key_path,
+        &[&[b"GET", b"alice:1"]],
+    );
+    assert_eq!(resp_stranger, b"-NOAUTH Authentication required.\r\n");
+
+    let _ = stop_tx.send(());
+    let _ = t.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}

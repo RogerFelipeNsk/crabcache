@@ -6,6 +6,25 @@ use crate::store::compress::CompressionAlgo;
 use crate::util::parse_memory;
 use clap::{Parser, ValueEnum};
 
+/// Controls whether protected runtime configs (`dir`, `dbfilename`) can be mutated via `CONFIG SET`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "lower")]
+pub enum ProtectedConfigs {
+    No,
+    Yes,
+    Local,
+}
+
+impl ProtectedConfigs {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::No => "no",
+            Self::Yes => "yes",
+            Self::Local => "local",
+        }
+    }
+}
+
 /// How often the WAL is `fsync`ed. `everysec` is the default and does not wait for the client reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "lower")]
@@ -54,8 +73,12 @@ pub struct Config {
     #[arg(long, env = "CRABCACHE_BIND", default_value = "127.0.0.1")]
     pub bind: String,
 
-    #[arg(long, env = "CRABCACHE_PORT", default_value_t = 6379)]
-    pub port: u16,
+    /// Refuse unauthenticated connections on non-loopback binds unless disabled.
+    #[arg(long, env = "CRABCACHE_PROTECTED_MODE", default_value_t = true, action = clap::ArgAction::Set)]
+    pub protected_mode: bool,
+
+    #[arg(long, env = "CRABCACHE_PORT")]
+    pub port: Option<u16>,
 
     /// TLS port (`0` disables TLS).
     #[arg(long, env = "CRABCACHE_TLS_PORT", default_value_t = 0)]
@@ -111,6 +134,10 @@ pub struct Config {
 
     #[arg(long, env = "CRABCACHE_MAXCLIENTS", default_value_t = 10_000)]
     pub maxclients: usize,
+
+    /// Close an idle client connection after N seconds (`0` disables idle timeout).
+    #[arg(long, env = "CRABCACHE_TIMEOUT", default_value_t = 300)]
+    pub timeout: u64,
 
     /// TCP listen backlog for incoming connection bursts (minimum 128).
     #[arg(
@@ -171,13 +198,17 @@ pub struct Config {
     #[arg(long, env = "CRABCACHE_COMPRESSION_LATENCY_TARGET_US", default_value_t = 500, value_parser = clap::value_parser!(u64).range(1..=1_000_000))]
     pub compression_latency_target_us: u64,
 
-    /// Largest accepted bulk string (value or key).
-    #[arg(long, env = "CRABCACHE_PROTO_MAX_BULK_LEN", default_value = "512mb", value_parser = parse_mem_arg)]
+    /// Largest accepted bulk string (value or key), clamped to `entry::KEY_LEN_MASK`.
+    #[arg(long, env = "CRABCACHE_PROTO_MAX_BULK_LEN", default_value = "512mb", value_parser = parse_bulk_limit_arg)]
     pub proto_max_bulk_len: u64,
 
     /// Per-client limit on buffered, not yet executed request bytes.
     #[arg(long, env = "CRABCACHE_CLIENT_QUERY_BUFFER_LIMIT", default_value = "1gb", value_parser = parse_mem_arg)]
     pub client_query_buffer_limit: u64,
+
+    /// Per-client limit on buffered output reply bytes (`0` disables).
+    #[arg(long, env = "CRABCACHE_CLIENT_OUTPUT_BUFFER_LIMIT", default_value = "64mb", value_parser = parse_mem_arg)]
+    pub client_output_buffer_limit: u64,
 
     /// Directory for `dump.crab` and `appendonly.wal`. Persistence stays off until `--save` or `--appendonly`.
     #[arg(long, env = "CRABCACHE_DIR", default_value = ".")]
@@ -186,6 +217,15 @@ pub struct Config {
     /// Snapshot file name inside `--dir`.
     #[arg(long, env = "CRABCACHE_DBFILENAME", default_value = "dump.crab")]
     pub dbfilename: String,
+
+    /// Controls `CONFIG SET` on protected paths (`dir`, `dbfilename`): `no`, `yes`, or `local`.
+    #[arg(
+        long,
+        env = "CRABCACHE_ENABLE_PROTECTED_CONFIGS",
+        default_value = "no",
+        value_enum
+    )]
+    pub enable_protected_configs: ProtectedConfigs,
 
     /// Auto-save rules, Redis-style pairs of seconds and changes. Empty disables auto-save.
     #[arg(long, env = "CRABCACHE_SAVE", default_value = "")]
@@ -229,6 +269,10 @@ pub struct Config {
     #[arg(long, env = "CRABCACHE_LUA_TIME_LIMIT", default_value_t = 5000)]
     pub lua_time_limit: u64,
 
+    /// Maximum memory per Lua VM in bytes (`0` disables the limit).
+    #[arg(long, env = "CRABCACHE_LUA_MAX_MEMORY", default_value = "64mb", value_parser = parse_mem_arg)]
+    pub lua_max_memory: u64,
+
     /// Optional primary to replicate from (`host:port`, e.g. `127.0.0.1:6379`).
     #[arg(long, env = "CRABCACHE_REPLICAOF")]
     pub replicaof: Option<String>,
@@ -245,6 +289,27 @@ pub struct Config {
     /// Circular in-memory replication WAL backlog size (for partial resync).
     #[arg(long, env = "CRABCACHE_REPL_BACKLOG_SIZE", default_value = "16mb", value_parser = parse_mem_arg)]
     pub repl_backlog_size: u64,
+
+    /// Maximum snapshot size accepted by a replica during FULLRESYNC (`0` disables cap).
+    #[arg(long, env = "CRABCACHE_REPL_MAX_SNAPSHOT_BYTES", default_value = "1gb", value_parser = parse_mem_arg)]
+    pub repl_max_snapshot_bytes: u64,
+
+    /// Password used by a replica to authenticate to its primary (`AUTH`).
+    #[arg(long, env = "CRABCACHE_MASTERAUTH", hide_env_values = true)]
+    pub masterauth: Option<String>,
+
+    /// Optional ACL username used by a replica with `--masterauth` (`AUTH <user> <pass>`).
+    #[arg(long, env = "CRABCACHE_MASTERUSER")]
+    pub masteruser: Option<String>,
+
+    /// Enable TLS for upstream primary replication connections (requires `--tls-ca-cert-file`).
+    #[arg(
+        long,
+        env = "CRABCACHE_TLS_REPLICATION",
+        default_value_t = false,
+        action = clap::ArgAction::Set
+    )]
+    pub tls_replication: bool,
 
     /// Enable Redis Cluster compatible distributed sharding (16,384 hash slots).
     #[arg(
@@ -271,9 +336,24 @@ pub struct Config {
     /// Cluster bus TCP port (defaults to `port + 10000`).
     #[arg(long, env = "CRABCACHE_CLUSTER_BUS_PORT")]
     pub cluster_bus_port: Option<u16>,
+
+    /// Bind address for the cluster bus listener (defaults to `--bind`).
+    #[arg(long, env = "CRABCACHE_CLUSTER_BUS_BIND")]
+    pub cluster_bus_bind: Option<String>,
+
+    /// Shared secret used to HMAC-SHA256 authenticate cluster bus frames.
+    #[arg(long, env = "CRABCACHE_CLUSTER_SECRET", hide_env_values = true)]
+    pub cluster_secret: Option<String>,
 }
 
 impl Config {
+    /// Effective plaintext TCP port: explicit `--port`, or `0` (disabled) when `--tls-port > 0`,
+    /// otherwise `6379`.
+    pub fn effective_port(&self) -> u16 {
+        self.port
+            .unwrap_or(if self.tls_port > 0 { 0 } else { 6379 })
+    }
+
     pub fn worker_threads(&self) -> usize {
         if self.threads > 0 {
             self.threads
@@ -293,8 +373,9 @@ impl Config {
     }
 
     pub fn limits(&self) -> Limits {
+        let max_bulk = (self.proto_max_bulk_len as usize).min(crate::store::entry::MAX_KEY_LEN);
         Limits {
-            max_bulk_len: self.proto_max_bulk_len as usize,
+            max_bulk_len: max_bulk,
             ..Limits::default()
         }
     }
@@ -307,6 +388,11 @@ impl Config {
 
 fn parse_mem_arg(s: &str) -> Result<u64, String> {
     parse_memory(s.as_bytes()).ok_or_else(|| format!("invalid memory size '{s}'"))
+}
+
+fn parse_bulk_limit_arg(s: &str) -> Result<u64, String> {
+    let bytes = parse_mem_arg(s)?;
+    Ok(bytes.min(crate::store::entry::MAX_KEY_LEN as u64))
 }
 
 fn parse_policy_arg(s: &str) -> Result<Policy, String> {

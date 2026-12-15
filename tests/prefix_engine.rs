@@ -532,3 +532,141 @@ fn info_prefixes_and_prometheus_metrics() {
         assert!(body.contains(expected), "missing `{expected}` in:\n{body}");
     }
 }
+
+#[test]
+fn prefix_other_bucket_rejected_and_prefix_info_isolated_by_acl() {
+    let srv = TestServer::start(&[]);
+    let mut admin = srv.client();
+
+    // User-facing PREFIX.* commands reject reserved `__other__` bucket.
+    let err_del = redis::cmd("PREFIX.DEL")
+        .arg("__other__")
+        .query::<i64>(&mut admin)
+        .unwrap_err()
+        .to_string();
+    assert!(err_del.contains("reserved prefix"), "{err_del}");
+
+    let err_bump = redis::cmd("PREFIX.BUMP")
+        .arg("__other__")
+        .query::<i64>(&mut admin)
+        .unwrap_err()
+        .to_string();
+    assert!(err_bump.contains("reserved prefix"), "{err_bump}");
+
+    let err_cfg_get = redis::cmd("PREFIX.CONFIG")
+        .arg("GET")
+        .arg("__other__")
+        .query::<redis::Value>(&mut admin)
+        .unwrap_err()
+        .to_string();
+    assert!(err_cfg_get.contains("reserved prefix"), "{err_cfg_get}");
+
+    let err_cfg_set = redis::cmd("PREFIX.CONFIG")
+        .arg("SET")
+        .arg("__other__")
+        .arg("maxmemory")
+        .arg("1kb")
+        .query::<()>(&mut admin)
+        .unwrap_err()
+        .to_string();
+    assert!(err_cfg_set.contains("reserved prefix"), "{err_cfg_set}");
+
+    // Seed two prefixes plus an unprefixed key (which lands in `__other__`).
+    let _: () = admin.set("tenant_a:k1", "v1").unwrap();
+    let _: () = admin.set("tenant_b:k1", "v2").unwrap();
+    let _: () = admin.set("plain_key", "v3").unwrap();
+
+    let _: () = redis::cmd("ACL")
+        .arg(&[
+            "SETUSER",
+            "tenant_a",
+            "on",
+            ">passA",
+            "~tenant_a:*",
+            "+@read",
+        ])
+        .query(&mut admin)
+        .unwrap();
+
+    let mut ca = redis::Client::open(format!(
+        "redis://tenant_a:passA@127.0.0.1:{}/",
+        srv.addr.port()
+    ))
+    .unwrap()
+    .get_connection()
+    .unwrap();
+
+    // Explicit PREFIX.INFO for another tenant is denied with NOPERM.
+    let err_info = redis::cmd("PREFIX.INFO")
+        .arg("tenant_b:")
+        .query::<String>(&mut ca)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_info.to_ascii_uppercase().contains("NOPERM"),
+        "{err_info}"
+    );
+
+    // Allowed explicit PREFIX.INFO succeeds, and unfiltered PREFIX.INFO hides other tenants and __other__.
+    let ok_a: String = redis::cmd("PREFIX.INFO")
+        .arg("tenant_a:")
+        .query(&mut ca)
+        .unwrap();
+    assert!(ok_a.contains("name=tenant_a:"), "{ok_a}");
+
+    let list_a: String = redis::cmd("PREFIX.INFO").query(&mut ca).unwrap();
+    assert!(list_a.contains("name=tenant_a:"), "{list_a}");
+    assert!(!list_a.contains("tenant_b:"), "{list_a}");
+    assert!(!list_a.contains("__other__"), "{list_a}");
+
+    // PREFIX.CONFIG enforces ACL key pattern (NOPERM on other tenant's prefix).
+    let _: () = redis::cmd("ACL")
+        .arg(&[
+            "SETUSER",
+            "tenant_cfg",
+            "on",
+            ">passCfg",
+            "~tenant_a:*",
+            "+prefix.config",
+        ])
+        .query(&mut admin)
+        .unwrap();
+    let mut ccfg = redis::Client::open(format!(
+        "redis://tenant_cfg:passCfg@127.0.0.1:{}/",
+        srv.addr.port()
+    ))
+    .unwrap()
+    .get_connection()
+    .unwrap();
+    let err_get = redis::cmd("PREFIX.CONFIG")
+        .arg("GET")
+        .arg("tenant_b:")
+        .query::<redis::Value>(&mut ccfg)
+        .unwrap_err()
+        .to_string();
+    assert!(err_get.to_ascii_uppercase().contains("NOPERM"), "{err_get}");
+    let err_set = redis::cmd("PREFIX.CONFIG")
+        .arg("SET")
+        .arg("tenant_b:")
+        .arg("maxmemory")
+        .arg("1kb")
+        .query::<()>(&mut ccfg)
+        .unwrap_err()
+        .to_string();
+    assert!(err_set.to_ascii_uppercase().contains("NOPERM"), "{err_set}");
+    let err_del = redis::cmd("PREFIX.CONFIG")
+        .arg("DEL")
+        .arg("tenant_b:")
+        .query::<()>(&mut ccfg)
+        .unwrap_err()
+        .to_string();
+    assert!(err_del.to_ascii_uppercase().contains("NOPERM"), "{err_del}");
+
+    let _: () = redis::cmd("PREFIX.CONFIG")
+        .arg("SET")
+        .arg("tenant_a:")
+        .arg("maxmemory")
+        .arg("4kb")
+        .query(&mut ccfg)
+        .unwrap();
+}

@@ -1,9 +1,7 @@
 //! ACL management commands: WHOAMI, LIST, USERS, GETUSER, SETUSER, DELUSER, CAT, HELP.
 
 use super::Ctx;
-use crate::acl::{
-    ALL_COMMANDS_MASK, CATEGORIES, category_bit_by_name, category_commands, sha256_hex,
-};
+use crate::acl::{ALL_COMMANDS_MASK, CATEGORIES, category_bit_by_name, category_commands};
 use crate::protocol::{Args, reply};
 
 pub fn acl(c: &mut Ctx, args: &Args) {
@@ -88,8 +86,11 @@ fn getuser(c: &mut Ctx, args: &Args) {
     if user.cmd_mask == ALL_COMMANDS_MASK {
         flags.push("allcommands");
     }
+    if user.all_channels {
+        flags.push("allchannels");
+    }
 
-    reply::map(c.out, 4, c.session.resp3);
+    reply::map(c.out, 5, c.session.resp3);
 
     reply::bulk(c.out, b"flags");
     reply::array(c.out, flags.len());
@@ -99,8 +100,8 @@ fn getuser(c: &mut Ctx, args: &Args) {
 
     reply::bulk(c.out, b"passwords");
     reply::array(c.out, user.passwords.len());
-    for pwd in &user.passwords {
-        reply::bulk(c.out, sha256_hex(pwd.as_bytes()).as_bytes());
+    for pwd_hash in &user.passwords {
+        reply::bulk(c.out, pwd_hash.as_bytes());
     }
 
     reply::bulk(c.out, b"commands");
@@ -108,6 +109,9 @@ fn getuser(c: &mut Ctx, args: &Args) {
 
     reply::bulk(c.out, b"keys");
     reply::bulk(c.out, user.format_keys().as_bytes());
+
+    reply::bulk(c.out, b"channels");
+    reply::bulk(c.out, user.format_channels().as_bytes());
 }
 
 fn setuser(c: &mut Ctx, args: &Args) {
@@ -135,7 +139,12 @@ fn deluser(c: &mut Ctx, args: &Args) {
         }
     }
     match c.shared.acl.del_users(&names) {
-        Ok(removed) => reply::int(c.out, removed as i64),
+        Ok(removed) => {
+            for name in &names {
+                c.shared.pubsub.disconnect_user(name);
+            }
+            reply::int(c.out, removed as i64)
+        }
         Err(msg) => reply::error(c.out, &format!("ERR {msg}")),
     }
 }

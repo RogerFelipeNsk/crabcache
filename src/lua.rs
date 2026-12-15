@@ -7,7 +7,8 @@ use crate::util::parse_i64;
 use ahash::RandomState;
 use hashbrown::HashMap;
 use mlua::{
-    Function, HookTriggers, Lua, LuaOptions, MultiValue, RegistryKey, StdLib, Table, Value, VmState,
+    Function, HookTriggers, Lua, LuaOptions, MultiValue, RegistryKey, StdLib, Table, Value,
+    VmState, chunk::ChunkMode,
 };
 use parking_lot::{Mutex, MutexGuard, RwLock};
 use std::cell::RefCell;
@@ -22,6 +23,19 @@ use std::time::Instant;
 const MAX_NESTING_DEPTH: usize = 128;
 const HOOK_INSTRUCTION_INTERVAL: u32 = 10_000;
 const KEY_LOCK_STRIPES: usize = 256;
+pub const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
+pub const MAX_CACHED_SCRIPTS: usize = 4096;
+pub const MAX_SCRIPT_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_LUA_STRING_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_LUA_PATTERN_BYTES: usize = 1024;
+
+pub(crate) fn effective_aux_cap(max_memory_bytes: u64) -> usize {
+    if max_memory_bytes == 0 {
+        MAX_LUA_STRING_BYTES
+    } else {
+        MAX_LUA_STRING_BYTES.min((max_memory_bytes as usize / 2).max(64 * 1024))
+    }
+}
 
 static NEXT_ENGINE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -66,28 +80,48 @@ pub fn parse_sha1_hex(s: &[u8]) -> Option<[u8; 20]> {
     Some(out)
 }
 
+#[derive(Default)]
+struct ScriptCacheInner {
+    scripts: HashMap<[u8; 20], Vec<u8>, RandomState>,
+    total_bytes: usize,
+}
+
 /// Thread-safe cache of Lua script sources keyed by SHA-1 digest.
 #[derive(Default)]
 pub struct ScriptCache {
-    scripts: RwLock<HashMap<[u8; 20], Vec<u8>, RandomState>>,
+    inner: RwLock<ScriptCacheInner>,
     epoch: AtomicU64,
 }
 
 impl ScriptCache {
-    pub fn insert(&self, sha1: [u8; 20], script: Vec<u8>) {
-        self.scripts.write().insert(sha1, script);
+    pub fn insert(&self, sha1: [u8; 20], script: Vec<u8>) -> Result<(), &'static str> {
+        let mut inner = self.inner.write();
+        if inner.scripts.contains_key(&sha1) {
+            return Ok(());
+        }
+        if inner.scripts.len() >= MAX_CACHED_SCRIPTS
+            || inner.total_bytes.saturating_add(script.len()) > MAX_SCRIPT_CACHE_BYTES
+        {
+            return Err("ERR Lua script cache is full; run SCRIPT FLUSH");
+        }
+        inner.total_bytes += script.len();
+        inner.scripts.insert(sha1, script);
+        Ok(())
     }
 
     pub fn get(&self, sha1: &[u8; 20]) -> Option<Vec<u8>> {
-        self.scripts.read().get(sha1).cloned()
+        self.inner.read().scripts.get(sha1).cloned()
     }
 
     pub fn exists(&self, sha1: &[u8; 20]) -> bool {
-        self.scripts.read().contains_key(sha1)
+        self.inner.read().scripts.contains_key(sha1)
     }
 
     pub fn flush(&self) {
-        self.scripts.write().clear();
+        let mut inner = self.inner.write();
+        inner.scripts.clear();
+        inner.total_bytes = 0;
+        drop(inner);
         self.epoch.fetch_add(1, Release);
     }
 
@@ -188,6 +222,7 @@ pub struct LuaEngine {
     key_locks: KeyLockStripes,
     pub cache: ScriptCache,
     pub time_limit_ms: AtomicU64,
+    max_memory_bytes: u64,
 }
 
 impl Drop for LuaEngine {
@@ -196,11 +231,11 @@ impl Drop for LuaEngine {
     }
 }
 
-struct TimeoutState {
-    start: Instant,
-    deadline_ns: AtomicU64,
-    limit_ms: AtomicU64,
-    timed_out: AtomicBool,
+pub(crate) struct TimeoutState {
+    pub(crate) start: Instant,
+    pub(crate) deadline_ns: AtomicU64,
+    pub(crate) limit_ms: AtomicU64,
+    pub(crate) timed_out: AtomicBool,
 }
 
 struct LuaScratch {
@@ -219,18 +254,26 @@ impl LuaScratch {
     }
 }
 
+struct SandboxTables {
+    env_mt: Table,
+    dummy_env: Table,
+    readonly_err: Function,
+    redis_mt: Table,
+    string_mt: Table,
+    table_mt: Table,
+    math_mt: Table,
+    bit_mt: Table,
+    cjson_mt: Table,
+}
+
 struct LuaInner {
     lua: Lua,
     epoch: u64,
     compiled: HashMap<[u8; 20], RegistryKey, RandomState>,
     timeout: Arc<TimeoutState>,
+    aux_cap: usize,
     hook_installed: bool,
-    keys_tbl: Table,
-    argv_tbl: Table,
-    prev_keys_len: usize,
-    prev_argv_len: usize,
-    env_mt: Table,
-    redis_tbl: Table,
+    sandbox: SandboxTables,
     scratch: LuaScratch,
 }
 
@@ -251,15 +294,36 @@ pub struct EvalArgs<'a> {
     pub read_only: bool,
 }
 
+fn validate_script_source(script: &[u8]) -> Result<(), String> {
+    if script.len() > MAX_SCRIPT_BYTES {
+        return Err(format!(
+            "ERR Lua script exceeds maximum size ({MAX_SCRIPT_BYTES} bytes)"
+        ));
+    }
+    if script.starts_with(b"\x1b") {
+        return Err("ERR Lua bytecode is not allowed".to_string());
+    }
+    Ok(())
+}
+
 impl LuaEngine {
     pub fn new(time_limit_ms: u64) -> Self {
+        Self::with_max_memory(time_limit_ms, 64 * 1024 * 1024)
+    }
+
+    pub fn with_max_memory(time_limit_ms: u64, max_memory_bytes: u64) -> Self {
         Self {
             engine_id: NEXT_ENGINE_ID.fetch_add(1, Relaxed),
             alive: Arc::new(AtomicBool::new(true)),
             key_locks: KeyLockStripes::new(),
             cache: ScriptCache::default(),
             time_limit_ms: AtomicU64::new(time_limit_ms),
+            max_memory_bytes,
         }
+    }
+
+    pub fn max_memory_bytes(&self) -> u64 {
+        self.max_memory_bytes
     }
 
     fn with_thread_vm<R>(
@@ -267,14 +331,15 @@ impl LuaEngine {
         f: impl FnOnce(&mut LuaInner) -> Result<R, String>,
     ) -> Result<R, String> {
         let cache_epoch = self.cache.epoch();
+        let max_mem = usize::try_from(self.max_memory_bytes).unwrap_or(usize::MAX);
         THREAD_VMS.with(|cell| {
             let mut vms = cell.borrow_mut();
             let pos = if let Some(idx) = vms.iter().position(|s| s.engine_id == self.engine_id) {
                 idx
             } else {
                 vms.retain(|s| s.alive.load(Relaxed));
-                let inner =
-                    LuaInner::new(cache_epoch).map_err(|e| format!("ERR Lua init failed: {e}"))?;
+                let inner = LuaInner::new(cache_epoch, max_mem)
+                    .map_err(|e| format!("ERR Lua init failed: {e}"))?;
                 vms.push(ThreadVmSlot {
                     engine_id: self.engine_id,
                     alive: Arc::clone(&self.alive),
@@ -293,6 +358,7 @@ impl LuaEngine {
 
     /// Compiles and caches a script via `SCRIPT LOAD`, returning its 40-char hex SHA-1.
     pub fn load_script(&self, script: &[u8]) -> Result<String, String> {
+        validate_script_source(script)?;
         let sha1 = sha1_bytes(script);
         let sha_hex = format_sha1(&sha1);
         self.with_thread_vm(|inner| {
@@ -301,8 +367,12 @@ impl LuaEngine {
                 .lua
                 .load(script)
                 .set_name(chunk_name)
+                .set_mode(ChunkMode::Text)
                 .into_function()
                 .map_err(|e| format!("ERR Error compiling script (new function): {e}"))?;
+            self.cache
+                .insert(sha1, script.to_vec())
+                .map_err(str::to_string)?;
             let key = inner
                 .lua
                 .create_registry_value(func)
@@ -310,7 +380,6 @@ impl LuaEngine {
             inner.compiled.insert(sha1, key);
             Ok(())
         })?;
-        self.cache.insert(sha1, script.to_vec());
         Ok(sha_hex)
     }
 
@@ -332,6 +401,12 @@ impl LuaEngine {
         source: Option<&[u8]>,
         eval_args: EvalArgs<'_>,
     ) {
+        if let Some(script) = source
+            && let Err(msg) = validate_script_source(script)
+        {
+            reply::error(c.out, &msg);
+            return;
+        }
         let limit_ms = self.time_limit_ms.load(Relaxed);
         let res = self.with_thread_vm(|inner| {
             let mut sha_hex: Option<String> = None;
@@ -358,10 +433,20 @@ impl LuaEngine {
                         }
                     },
                 };
+                if let Err(msg) = validate_script_source(script) {
+                    reply::error(c.out, &msg);
+                    return Ok(());
+                }
                 let hex = format_sha1(&sha1);
                 let chunk_name = format!("@user_script_{hex}");
                 sha_hex = Some(hex);
-                let f = match inner.lua.load(script).set_name(chunk_name).into_function() {
+                let f = match inner
+                    .lua
+                    .load(script)
+                    .set_name(chunk_name)
+                    .set_mode(ChunkMode::Text)
+                    .into_function()
+                {
                     Ok(f) => f,
                     Err(e) => {
                         reply::error(
@@ -371,20 +456,37 @@ impl LuaEngine {
                         return Ok(());
                     }
                 };
+                if source.is_some()
+                    && !self.cache.exists(&sha1)
+                    && let Err(msg) = self.cache.insert(sha1, script.to_vec())
+                {
+                    reply::error(c.out, msg);
+                    return Ok(());
+                }
                 if let Ok(key) = inner.lua.create_registry_value(f.clone()) {
                     inner.compiled.insert(sha1, key);
-                }
-                if source.is_some() && !self.cache.exists(&sha1) {
-                    self.cache.insert(sha1, script.to_vec());
                 }
                 f
             };
 
+            let _script_rw = if eval_args.read_only {
+                None
+            } else {
+                Some(c.shared.script_exec_lock.write())
+            };
+            let _script_ro = if eval_args.read_only {
+                Some(c.shared.script_exec_lock.read())
+            } else {
+                None
+            };
             let _key_guard = self.key_locks.lock(&eval_args);
             let result = run_sandboxed(inner, func, c, eval_args, limit_ms);
             drop(_key_guard);
+            drop(_script_ro);
+            drop(_script_rw);
 
             if let Err(err) = result {
+                let _ = inner.lua.gc_collect();
                 let hex = sha_hex.unwrap_or_else(|| format_sha1(&sha1));
                 reply::error(c.out, &format_script_error(&err, &hex));
             }
@@ -398,7 +500,7 @@ impl LuaEngine {
 }
 
 impl LuaInner {
-    fn new(epoch: u64) -> mlua::Result<Self> {
+    fn new(epoch: u64, max_memory: usize) -> mlua::Result<Self> {
         let libs = StdLib::TABLE | StdLib::STRING | StdLib::MATH;
         let lua = Lua::new_with(libs, LuaOptions::default())?;
         let timeout = Arc::new(TimeoutState {
@@ -407,41 +509,243 @@ impl LuaInner {
             limit_ms: AtomicU64::new(0),
             timed_out: AtomicBool::new(false),
         });
-        let redis_tbl = configure_sandbox(&lua, &timeout)?;
-        let globals = lua.globals();
-        let keys_tbl = lua.create_table()?;
-        let argv_tbl = lua.create_table()?;
-        globals.raw_set("KEYS", keys_tbl.clone())?;
-        globals.raw_set("ARGV", argv_tbl.clone())?;
-        let env_mt = lua.create_table_with_capacity(0, 1)?;
-        env_mt.raw_set("__index", globals)?;
+        let aux_cap = effective_aux_cap(max_memory as u64);
+        let sandbox = configure_sandbox(&lua, &timeout, aux_cap)?;
+        if max_memory > 0 {
+            let used = lua.used_memory();
+            let limit = max_memory.max(used.saturating_add(64 * 1024));
+            let _ = lua.set_memory_limit(limit)?;
+        }
         Ok(Self {
             lua,
             epoch,
             compiled: HashMap::with_hasher(RandomState::new()),
             timeout,
+            aux_cap,
             hook_installed: false,
-            keys_tbl,
-            argv_tbl,
-            prev_keys_len: 0,
-            prev_argv_len: 0,
-            env_mt,
-            redis_tbl,
+            sandbox,
             scratch: LuaScratch::new(),
         })
     }
 }
 
-fn configure_sandbox(lua: &Lua, timeout: &Arc<TimeoutState>) -> mlua::Result<Table> {
+pub(crate) fn check_lua_deadline(timeout: &TimeoutState) -> mlua::Result<()> {
+    let limit = timeout.limit_ms.load(Relaxed);
+    if limit > 0 {
+        let elapsed_ns = timeout.start.elapsed().as_nanos() as u64;
+        if elapsed_ns >= timeout.deadline_ns.load(Relaxed) {
+            timeout.timed_out.store(true, Relaxed);
+            return Err(mlua::Error::RuntimeError(format!(
+                "Script exceeded lua-time-limit ({limit} ms)"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn lua_less_than(lt_fn: &Function, a: Value, b: Value) -> mlua::Result<bool> {
+    match (&a, &b) {
+        (Value::Integer(x), Value::Integer(y)) => Ok(x < y),
+        (Value::Number(x), Value::Number(y)) => Ok(x < y),
+        (Value::Integer(x), Value::Number(y)) => Ok((*x as f64) < *y),
+        (Value::Number(x), Value::Integer(y)) => Ok(*x < (*y as f64)),
+        (Value::String(x), Value::String(y)) => Ok(x.as_bytes() < y.as_bytes()),
+        _ => lt_fn.call::<bool>((a, b)),
+    }
+}
+
+fn wrap_table_lib(
+    lua: &Lua,
+    table_tbl: &Table,
+    timeout: &Arc<TimeoutState>,
+    aux_cap: usize,
+) -> mlua::Result<()> {
+    let orig_concat: Function = table_tbl.raw_get("concat")?;
+    let state_concat = Arc::clone(timeout);
+    let bounded_concat =
+        lua.create_function(move |_, args: MultiValue| -> mlua::Result<Value> {
+            check_lua_deadline(&state_concat)?;
+            let mut iter = args.iter();
+            if let Some(Value::Table(tbl)) = iter.next() {
+                let sep_len = match iter.next() {
+                    Some(Value::String(s)) => s.as_bytes().len(),
+                    Some(Value::Integer(i)) => itoa::Buffer::new().format(*i).len(),
+                    Some(Value::Number(n)) => format!("{n}").len(),
+                    _ => 0,
+                };
+                let start_idx: mlua::Integer = match iter.next() {
+                    Some(Value::Integer(i)) => *i,
+                    Some(Value::Number(n)) if n.is_finite() => *n as mlua::Integer,
+                    _ => 1,
+                };
+                let end_idx: mlua::Integer = match iter.next() {
+                    Some(Value::Integer(j)) => *j,
+                    Some(Value::Number(n)) if n.is_finite() => *n as mlua::Integer,
+                    _ => tbl.raw_len() as mlua::Integer,
+                };
+                if end_idx >= start_idx {
+                    let mut total_bytes: usize = 0;
+                    for idx in start_idx..=end_idx {
+                        if (idx - start_idx) & 1023 == 0 {
+                            check_lua_deadline(&state_concat)?;
+                        }
+                        let elem_len = match tbl.raw_get::<Value>(idx)? {
+                            Value::String(s) => s.as_bytes().len(),
+                            Value::Integer(i) => itoa::Buffer::new().format(i).len(),
+                            Value::Number(n) => format!("{n}").len(),
+                            _ => break,
+                        };
+                        let add =
+                            elem_len.saturating_add(if idx > start_idx { sep_len } else { 0 });
+                        total_bytes = total_bytes.saturating_add(add);
+                        if total_bytes > aux_cap {
+                            return Err(mlua::Error::RuntimeError(
+                                "table.concat output exceeds maximum allowed size".to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+            let res: Value = orig_concat.call(args)?;
+            check_lua_deadline(&state_concat)?;
+            Ok(res)
+        })?;
+    table_tbl.raw_set("concat", bounded_concat)?;
+
+    let orig_sort: Function = table_tbl.raw_get("sort")?;
+    let lt_fn: Function = lua
+        .load("return function(a, b) return a < b end")
+        .set_mode(ChunkMode::Text)
+        .eval()?;
+    let state = Arc::clone(timeout);
+    let bounded_sort =
+        lua.create_function(move |lua_cb, args: MultiValue| -> mlua::Result<Value> {
+            check_lua_deadline(&state)?;
+            let mut iter = args.into_iter();
+            let Some(tbl) = iter.next() else {
+                return orig_sort.call(MultiValue::new());
+            };
+            let comp_opt = iter.next();
+            let state_cmp = Arc::clone(&state);
+            let wrapped_comp = match comp_opt {
+                Some(Value::Nil) | None => {
+                    let lt = lt_fn.clone();
+                    lua_cb.create_function(
+                        move |_, (a, b): (Value, Value)| -> mlua::Result<bool> {
+                            check_lua_deadline(&state_cmp)?;
+                            lua_less_than(&lt, a, b)
+                        },
+                    )?
+                }
+                Some(Value::Function(custom)) => lua_cb.create_function(
+                    move |_, (a, b): (Value, Value)| -> mlua::Result<bool> {
+                        check_lua_deadline(&state_cmp)?;
+                        custom.call::<bool>((a, b))
+                    },
+                )?,
+                Some(other) => {
+                    return orig_sort.call((tbl, other));
+                }
+            };
+            let res: Value = orig_sort.call((tbl, wrapped_comp))?;
+            check_lua_deadline(&state)?;
+            Ok(res)
+        })?;
+    table_tbl.raw_set("sort", bounded_sort)?;
+    Ok(())
+}
+
+fn make_readonly_mt(lua: &Lua, target: &Table, readonly_err: &Function) -> mlua::Result<Table> {
+    let mt = lua.create_table_with_capacity(0, 3)?;
+    mt.raw_set("__index", target.clone())?;
+    mt.raw_set("__newindex", readonly_err.clone())?;
+    mt.raw_set("__metatable", Value::Boolean(false))?;
+    Ok(mt)
+}
+
+fn make_proxy(lua: &Lua, mt: &Table) -> mlua::Result<Table> {
+    let proxy = lua.create_table()?;
+    proxy.set_metatable(Some(mt.clone()))?;
+    Ok(proxy)
+}
+
+fn wrap_string_lib(
+    lua: &Lua,
+    string_tbl: &Table,
+    timeout: &Arc<TimeoutState>,
+    aux_cap: usize,
+) -> mlua::Result<()> {
+    string_tbl.raw_set("dump", Value::Nil)?;
+
+    let orig_rep: Function = string_tbl.raw_get("rep")?;
+    let state_rep = Arc::clone(timeout);
+    let bounded_rep = lua.create_function(move |_, args: MultiValue| -> mlua::Result<Value> {
+        check_lua_deadline(&state_rep)?;
+        let mut iter = args.iter();
+        if let (Some(Value::String(s)), Some(count_val)) = (iter.next(), iter.next()) {
+            let count = match count_val {
+                Value::Integer(i) => Some(*i),
+                Value::Number(n) if n.is_finite() => Some(*n as mlua::Integer),
+                _ => None,
+            };
+            if let Some(n) = count
+                && n > 0
+            {
+                let s_len = s.as_bytes().len();
+                let sep_len = match iter.next() {
+                    Some(Value::String(sep)) => sep.as_bytes().len(),
+                    _ => 0,
+                };
+                let n_usize = usize::try_from(n).unwrap_or(usize::MAX);
+                let total = s_len
+                    .checked_mul(n_usize)
+                    .and_then(|b| b.checked_add(sep_len.saturating_mul(n_usize.saturating_sub(1))));
+                if total.is_none_or(|t| t > aux_cap) {
+                    return Err(mlua::Error::RuntimeError(
+                        "string.rep output exceeds maximum allowed size".to_string(),
+                    ));
+                }
+            }
+        }
+        let res = orig_rep.call(args)?;
+        check_lua_deadline(&state_rep)?;
+        Ok(res)
+    })?;
+    string_tbl.raw_set("rep", bounded_rep)?;
+
+    crate::lua_pattern::install_pattern_funcs(lua, string_tbl, timeout, aux_cap)?;
+
+    Ok(())
+}
+
+fn configure_sandbox(
+    lua: &Lua,
+    timeout: &Arc<TimeoutState>,
+    aux_cap: usize,
+) -> mlua::Result<SandboxTables> {
     let globals = lua.globals();
     for forbidden in [
-        "dofile", "loadfile", "io", "os", "package", "debug", "require", "module",
+        "dofile",
+        "loadfile",
+        "io",
+        "os",
+        "package",
+        "debug",
+        "require",
+        "module",
+        "loadstring",
+        "load",
+        "getfenv",
+        "setfenv",
+        "_G",
+        "newproxy",
+        "collectgarbage",
     ] {
-        globals.set(forbidden, Value::Nil)?;
+        globals.raw_set(forbidden, Value::Nil)?;
     }
 
     // Wrap pcall/xpcall so an execution timeout cannot be caught and swallowed inside Lua.
-    let orig_pcall: Function = globals.get("pcall")?;
+    let orig_pcall: Function = globals.raw_get("pcall")?;
     let state = Arc::clone(timeout);
     let safe_pcall =
         lua.create_function(move |_, args: MultiValue| -> mlua::Result<MultiValue> {
@@ -453,9 +757,9 @@ fn configure_sandbox(lua: &Lua, timeout: &Arc<TimeoutState>) -> mlua::Result<Tab
             }
             Ok(res)
         })?;
-    globals.set("pcall", safe_pcall)?;
+    globals.raw_set("pcall", safe_pcall)?;
 
-    let orig_xpcall: Function = globals.get("xpcall")?;
+    let orig_xpcall: Function = globals.raw_get("xpcall")?;
     let state = Arc::clone(timeout);
     let safe_xpcall =
         lua.create_function(move |_, args: MultiValue| -> mlua::Result<MultiValue> {
@@ -467,13 +771,69 @@ fn configure_sandbox(lua: &Lua, timeout: &Arc<TimeoutState>) -> mlua::Result<Tab
             }
             Ok(res)
         })?;
-    globals.set("xpcall", safe_xpcall)?;
+    globals.raw_set("xpcall", safe_xpcall)?;
 
-    globals.set("bit", build_bit_lib(lua)?)?;
-    globals.set("cjson", build_cjson_lib(lua)?)?;
-    let redis_tbl = build_redis_lib(lua)?;
-    globals.set("redis", redis_tbl.clone())?;
-    Ok(redis_tbl)
+    let readonly_err = lua.create_function(|_, _: MultiValue| -> mlua::Result<()> {
+        Err(mlua::Error::RuntimeError(
+            "Attempt to modify a read-only table".to_string(),
+        ))
+    })?;
+
+    let string_tbl: Table = globals.raw_get("string")?;
+    wrap_string_lib(lua, &string_tbl, timeout, aux_cap)?;
+    let string_mt = make_readonly_mt(lua, &string_tbl, &readonly_err)?;
+    globals.raw_set("string", make_proxy(lua, &string_mt)?)?;
+
+    // Lock the shared string metatable so `getmetatable("")` cannot leak or be mutated across sessions.
+    let str_mt: Table = lua
+        .load("return getmetatable('')")
+        .set_mode(ChunkMode::Text)
+        .eval()?;
+    str_mt.raw_set("__index", string_tbl)?;
+    str_mt.raw_set("__newindex", readonly_err.clone())?;
+    str_mt.raw_set("__metatable", Value::Boolean(false))?;
+
+    let table_tbl: Table = globals.raw_get("table")?;
+    wrap_table_lib(lua, &table_tbl, timeout, aux_cap)?;
+    let table_mt = make_readonly_mt(lua, &table_tbl, &readonly_err)?;
+    globals.raw_set("table", make_proxy(lua, &table_mt)?)?;
+
+    let math_tbl: Table = globals.raw_get("math")?;
+    let math_mt = make_readonly_mt(lua, &math_tbl, &readonly_err)?;
+    globals.raw_set("math", make_proxy(lua, &math_mt)?)?;
+
+    let bit_tbl = build_bit_lib(lua)?;
+    let bit_mt = make_readonly_mt(lua, &bit_tbl, &readonly_err)?;
+    globals.raw_set("bit", make_proxy(lua, &bit_mt)?)?;
+
+    let cjson_tbl = build_cjson_lib(lua, timeout, aux_cap)?;
+    let cjson_mt = make_readonly_mt(lua, &cjson_tbl, &readonly_err)?;
+    globals.raw_set("cjson", make_proxy(lua, &cjson_mt)?)?;
+
+    let redis_static_tbl = build_redis_lib(lua)?;
+    let redis_mt = make_readonly_mt(lua, &redis_static_tbl, &readonly_err)?;
+    globals.raw_set("redis", Value::Nil)?;
+
+    let env_mt = lua.create_table_with_capacity(0, 2)?;
+    env_mt.raw_set("__index", globals)?;
+    env_mt.raw_set("__metatable", Value::Boolean(false))?;
+
+    let dummy_mt = lua.create_table_with_capacity(0, 2)?;
+    dummy_mt.raw_set("__newindex", readonly_err.clone())?;
+    dummy_mt.raw_set("__metatable", Value::Boolean(false))?;
+    let dummy_env = make_proxy(lua, &dummy_mt)?;
+
+    Ok(SandboxTables {
+        env_mt,
+        dummy_env,
+        readonly_err,
+        redis_mt,
+        string_mt,
+        table_mt,
+        math_mt,
+        bit_mt,
+        cjson_mt,
+    })
 }
 
 struct ScriptExecCtx<'a> {
@@ -481,6 +841,9 @@ struct ScriptExecCtx<'a> {
     session: &'a mut Session,
     clock: Clock,
     read_only: bool,
+    declared_keys: &'a [&'a [u8]],
+    timeout: &'a TimeoutState,
+    aux_cap: usize,
     scratch: &'a mut LuaScratch,
 }
 
@@ -494,25 +857,31 @@ fn run_sandboxed(
     let lua = &inner.lua;
     inner.timeout.timed_out.store(false, Relaxed);
 
-    for (i, k) in eval_args.keys.iter().enumerate() {
-        inner.keys_tbl.raw_set(i + 1, lua.create_string(k)?)?;
-    }
-    for i in (eval_args.keys.len() + 1)..=inner.prev_keys_len {
-        inner.keys_tbl.raw_set(i, Value::Nil)?;
-    }
-    inner.prev_keys_len = eval_args.keys.len();
-
-    for (i, a) in eval_args.argv.iter().enumerate() {
-        inner.argv_tbl.raw_set(i + 1, lua.create_string(a)?)?;
-    }
-    for i in (eval_args.argv.len() + 1)..=inner.prev_argv_len {
-        inner.argv_tbl.raw_set(i, Value::Nil)?;
-    }
-    inner.prev_argv_len = eval_args.argv.len();
-
-    // Per-invocation environment table prevents globals written by one script from leaking to the next.
+    // Fresh per-invocation environment and stdlib/redis proxies prevent cross-session state poisoning.
     let env = lua.create_table()?;
-    env.set_metatable(Some(inner.env_mt.clone()))?;
+    env.set_metatable(Some(inner.sandbox.env_mt.clone()))?;
+
+    let keys_tbl = lua.create_table_with_capacity(eval_args.keys.len(), 0)?;
+    for (i, k) in eval_args.keys.iter().enumerate() {
+        keys_tbl.raw_set(i + 1, lua.create_string(k)?)?;
+    }
+    let argv_tbl = lua.create_table_with_capacity(eval_args.argv.len(), 0)?;
+    for (i, a) in eval_args.argv.iter().enumerate() {
+        argv_tbl.raw_set(i + 1, lua.create_string(a)?)?;
+    }
+    let redis_inner = make_proxy(lua, &inner.sandbox.redis_mt)?;
+    let redis_proxy_mt = make_readonly_mt(lua, &redis_inner, &inner.sandbox.readonly_err)?;
+    let redis_tbl = make_proxy(lua, &redis_proxy_mt)?;
+
+    env.raw_set("KEYS", keys_tbl)?;
+    env.raw_set("ARGV", argv_tbl)?;
+    env.raw_set("redis", redis_tbl)?;
+    env.raw_set("string", make_proxy(lua, &inner.sandbox.string_mt)?)?;
+    env.raw_set("table", make_proxy(lua, &inner.sandbox.table_mt)?)?;
+    env.raw_set("math", make_proxy(lua, &inner.sandbox.math_mt)?)?;
+    env.raw_set("bit", make_proxy(lua, &inner.sandbox.bit_mt)?)?;
+    env.raw_set("cjson", make_proxy(lua, &inner.sandbox.cjson_mt)?)?;
+
     func.set_environment(env)?;
 
     if limit_ms > 0 {
@@ -524,20 +893,9 @@ fn run_sandboxed(
             let state = Arc::clone(&inner.timeout);
             lua.set_hook(
                 HookTriggers::new().every_nth_instruction(HOOK_INSTRUCTION_INTERVAL),
-                move |_lua, _debug| {
-                    let limit = state.limit_ms.load(Relaxed);
-                    if limit == 0 {
-                        return Ok(VmState::Continue);
-                    }
-                    let elapsed_ns = state.start.elapsed().as_nanos() as u64;
-                    if elapsed_ns >= state.deadline_ns.load(Relaxed) {
-                        state.timed_out.store(true, Relaxed);
-                        Err(mlua::Error::RuntimeError(format!(
-                            "Script exceeded lua-time-limit ({limit} ms)"
-                        )))
-                    } else {
-                        Ok(VmState::Continue)
-                    }
+                move |_lua, _debug| match check_lua_deadline(&state) {
+                    Ok(()) => Ok(VmState::Continue),
+                    Err(e) => Err(e),
                 },
             )?;
             inner.hook_installed = true;
@@ -554,9 +912,12 @@ fn run_sandboxed(
         session: c.session,
         clock: c.clock,
         read_only: eval_args.read_only,
+        declared_keys: eval_args.keys,
+        timeout: &inner.timeout,
+        aux_cap: inner.aux_cap,
         scratch: &mut inner.scratch,
     });
-    let redis_tbl = &inner.redis_tbl;
+    let dummy_env = inner.sandbox.dummy_env.clone();
 
     lua.scope(|scope| {
         let call_fn = scope.create_function_mut(|lua, args: MultiValue| {
@@ -565,13 +926,17 @@ fn run_sandboxed(
         let pcall_fn = scope.create_function_mut(|lua, args: MultiValue| {
             dispatch_redis_call(lua, &exec_ctx, args, true)
         })?;
-        redis_tbl.raw_set("call", call_fn)?;
-        redis_tbl.raw_set("pcall", pcall_fn)?;
+        redis_inner.raw_set("call", call_fn)?;
+        redis_inner.raw_set("pcall", pcall_fn)?;
 
         let result = func.call::<Value>(());
-        let _ = redis_tbl.raw_set("call", Value::Nil);
-        let _ = redis_tbl.raw_set("pcall", Value::Nil);
+        let _ = redis_inner.raw_set("call", Value::Nil);
+        let _ = redis_inner.raw_set("pcall", Value::Nil);
+        // Detach per-invocation environment so cached functions do not retain session objects.
+        let _ = func.set_environment(dummy_env);
         let value = result?;
+        // Enforce wall-clock deadline even if a C library call consumed the budget right before returning.
+        check_lua_deadline(&inner.timeout)?;
 
         let saved_len = out.len();
         if let Err(err) = write_lua_as_resp(&value, out, resp3, 0) {
@@ -595,6 +960,7 @@ fn dispatch_redis_call(
     }
 
     let mut ctx = ctx_cell.borrow_mut();
+    check_lua_deadline(ctx.timeout)?;
     ctx.scratch.arg_buf.clear();
     ctx.scratch.arg_ranges.clear();
 
@@ -627,6 +993,11 @@ fn dispatch_redis_call(
             }
         }
         let end = ctx.scratch.arg_buf.len();
+        if end > ctx.aux_cap {
+            return Err(mlua::Error::RuntimeError(
+                "Lua redis lib command arguments exceed maximum allowed size".to_string(),
+            ));
+        }
         ctx.scratch.arg_ranges.push((start, end));
     }
 
@@ -644,7 +1015,17 @@ fn dispatch_redis_call(
         &upper_heap
     };
 
-    if is_forbidden_in_script(cmd_upper) {
+    let cmd_args = Args::new(&ctx.scratch.arg_buf, &ctx.scratch.arg_ranges);
+    if ctx.read_only && is_disallowed_in_readonly(cmd_upper, &cmd_args) {
+        drop(ctx);
+        let msg = "ERR Write commands are not allowed from read-only scripts.";
+        return if is_pcall {
+            make_status_or_error_table(lua, "err", msg.as_bytes())
+        } else {
+            Err(mlua::Error::RuntimeError(msg.to_string()))
+        };
+    }
+    if is_forbidden_in_script(cmd_upper, &cmd_args) {
         drop(ctx);
         let msg = "ERR This Redis command is not allowed from script";
         return if is_pcall {
@@ -654,15 +1035,26 @@ fn dispatch_redis_call(
         };
     }
 
-    let cmd_args = Args::new(&ctx.scratch.arg_buf, &ctx.scratch.arg_ranges);
-    if ctx.read_only && is_write_command(cmd_upper, &cmd_args) {
-        drop(ctx);
-        let msg = "ERR Write commands are not allowed from read-only scripts.";
-        return if is_pcall {
-            make_status_or_error_table(lua, "err", msg.as_bytes())
-        } else {
-            Err(mlua::Error::RuntimeError(msg.to_string()))
-        };
+    // When KEYS are declared, KeyLockStripes only locks those key stripes; block undeclared key access.
+    if !ctx.declared_keys.is_empty() {
+        let mut undeclared = false;
+        crate::acl::visit_command_keys(cmd_upper, &cmd_args, |k| {
+            if !ctx.declared_keys.contains(&k) {
+                undeclared = true;
+                false
+            } else {
+                true
+            }
+        });
+        if undeclared {
+            drop(ctx);
+            let msg = "ERR Lua script attempted to access a key not declared in KEYS";
+            return if is_pcall {
+                make_status_or_error_table(lua, "err", msg.as_bytes())
+            } else {
+                Err(mlua::Error::RuntimeError(msg.to_string()))
+            };
+        }
     }
 
     let shared = ctx.shared;
@@ -673,7 +1065,7 @@ fn dispatch_redis_call(
     let ctx_ref = &mut *ctx;
     {
         let cmd_args = Args::new(&ctx_ref.scratch.arg_buf, &ctx_ref.scratch.arg_ranges);
-        commands::execute(
+        commands::execute_in_script(
             shared,
             ctx_ref.session,
             &cmd_args,
@@ -690,8 +1082,8 @@ fn dispatch_redis_call(
     resp_to_lua(lua, &ctx_ref.scratch.sub_out, &mut pos, is_pcall, false)
 }
 
-fn is_forbidden_in_script(cmd: &[u8]) -> bool {
-    matches!(
+fn is_forbidden_in_script(cmd: &[u8], args: &Args) -> bool {
+    if matches!(
         cmd,
         b"EVAL"
             | b"EVALSHA"
@@ -715,37 +1107,70 @@ fn is_forbidden_in_script(cmd: &[u8]) -> bool {
             | b"SAVE"
             | b"BGSAVE"
             | b"BGREWRITEAOF"
-    )
-}
-
-fn is_write_command(cmd: &[u8], args: &Args) -> bool {
+            | b"REPLICAOF"
+            | b"SLAVEOF"
+            | b"REPLCONF"
+            | b"REPLSYNC"
+            | b"MIGRATE"
+            | b"DEBUG"
+            | b"FLUSHALL"
+            | b"FLUSHDB"
+    ) {
+        return true;
+    }
+    let sub_upper =
+        || -> Option<Vec<u8>> { (args.len() >= 2).then(|| args.get(1).to_ascii_uppercase()) };
     match cmd {
-        b"SET" | b"SETNX" | b"SETEX" | b"PSETEX" | b"GETSET" | b"GETDEL" | b"GETEX" | b"MSET"
-        | b"MSETNX" | b"INCR" | b"DECR" | b"INCRBY" | b"DECRBY" | b"APPEND" | b"DEL"
-        | b"UNLINK" | b"EXPIRE" | b"PEXPIRE" | b"EXPIREAT" | b"PEXPIREAT" | b"PERSIST"
-        | b"RENAME" | b"RENAMENX" | b"FLUSHDB" | b"FLUSHALL" | b"HSET" | b"HMSET" | b"HDEL"
-        | b"HINCRBY" | b"HEXPIRE" | b"ZADD" | b"ZREM" | b"ZREMRANGEBYSCORE" | b"ZINCRBY"
-        | b"LPUSH" | b"RPUSH" | b"LPOP" | b"RPOP" | b"LSET" | b"LREM" | b"LTRIM" | b"BLPOP"
-        | b"BRPOP" | b"SADD" | b"SREM" | b"SPOP" | b"XADD" | b"XDEL" | b"XTRIM" | b"XGROUP"
-        | b"XACK" | b"XCLAIM" | b"XREADGROUP" | b"PREFIX.DEL" | b"PREFIX.BUMP"
-        | b"PREFIX.CONFIG" | b"SW.SET" | b"PUBLISH" => true,
-        b"CONFIG" => args
-            .len()
-            .ge(&2)
-            .then(|| args.get(1).to_ascii_uppercase())
-            .is_some_and(|sub| sub != b"GET"),
-        b"CLIENT" => args
-            .len()
-            .ge(&2)
-            .then(|| args.get(1).to_ascii_uppercase())
-            .is_some_and(|sub| {
-                matches!(
-                    sub.as_slice(),
-                    b"SETNAME" | b"SETINFO" | b"NO-EVICT" | b"NO-TOUCH"
-                )
-            }),
+        b"CONFIG" => !sub_upper().is_some_and(|s| s == b"GET"),
+        b"ACL" => !sub_upper().is_some_and(|s| {
+            matches!(
+                s.as_slice(),
+                b"WHOAMI" | b"LIST" | b"USERS" | b"CAT" | b"GETUSER"
+            )
+        }),
+        b"CLUSTER" => !sub_upper().is_some_and(|s| {
+            matches!(
+                s.as_slice(),
+                b"INFO" | b"NODES" | b"SLOTS" | b"SHARDS" | b"KEYSLOT" | b"MYID"
+            )
+        }),
         _ => false,
     }
+}
+
+fn is_disallowed_in_readonly(cmd: &[u8], args: &Args) -> bool {
+    let sub_upper =
+        || -> Option<Vec<u8>> { (args.len() >= 2).then(|| args.get(1).to_ascii_uppercase()) };
+    match cmd {
+        b"CONFIG" => return !sub_upper().is_some_and(|s| s == b"GET"),
+        b"CLIENT" => {
+            return !sub_upper()
+                .is_some_and(|s| matches!(s.as_slice(), b"ID" | b"GETNAME" | b"INFO" | b"LIST"));
+        }
+        b"ACL" => {
+            return !sub_upper().is_some_and(|s| {
+                matches!(
+                    s.as_slice(),
+                    b"WHOAMI" | b"LIST" | b"USERS" | b"CAT" | b"GETUSER"
+                )
+            });
+        }
+        b"CLUSTER" => {
+            return !sub_upper().is_some_and(|s| {
+                matches!(
+                    s.as_slice(),
+                    b"INFO" | b"NODES" | b"SLOTS" | b"SHARDS" | b"KEYSLOT" | b"MYID"
+                )
+            });
+        }
+        b"PUBLISH" | b"READONLY" | b"READWRITE" | b"ASKING" | b"REPLICAOF" | b"SLAVEOF"
+        | b"REPLCONF" | b"REPLSYNC" | b"MIGRATE" => return true,
+        _ => {}
+    }
+    let Some(cats) = crate::acl::command_cats_upper(cmd) else {
+        return true;
+    };
+    (cats & (crate::acl::cat::WRITE | crate::acl::cat::ADMIN | crate::acl::cat::DANGEROUS)) != 0
 }
 
 fn make_status_or_error_table(lua: &Lua, field: &str, msg: &[u8]) -> mlua::Result<Value> {
@@ -997,57 +1422,118 @@ fn cjson_null_value() -> Value {
     Value::LightUserData(mlua::LightUserData(std::ptr::null_mut()))
 }
 
-fn build_cjson_lib(lua: &Lua) -> mlua::Result<Table> {
+fn build_cjson_lib(lua: &Lua, timeout: &Arc<TimeoutState>, aux_cap: usize) -> mlua::Result<Table> {
     let cjson = lua.create_table()?;
     cjson.set("null", cjson_null_value())?;
 
+    let st_enc = Arc::clone(timeout);
     cjson.set(
         "encode",
-        lua.create_function(|_, val: Value| -> mlua::Result<String> {
-            let json = lua_to_json(&val, 0)?;
-            serde_json::to_string(&json)
-                .map_err(|e| mlua::Error::RuntimeError(format!("cjson.encode failed: {e}")))
+        lua.create_function(move |_, val: Value| -> mlua::Result<String> {
+            check_lua_deadline(&st_enc)?;
+            let mut budget = 0usize;
+            let mut nodes = 0usize;
+            let json = lua_to_json(&val, 0, &mut budget, &mut nodes, &st_enc, aux_cap)?;
+            let encoded = serde_json::to_string(&json)
+                .map_err(|e| mlua::Error::RuntimeError(format!("cjson.encode failed: {e}")))?;
+            if encoded.len() > aux_cap {
+                return Err(mlua::Error::RuntimeError(
+                    "cjson.encode output exceeds maximum allowed size".to_string(),
+                ));
+            }
+            Ok(encoded)
         })?,
     )?;
 
+    let st_dec = Arc::clone(timeout);
     cjson.set(
         "decode",
-        lua.create_function(|lua, s: mlua::LuaString| -> mlua::Result<Value> {
+        lua.create_function(move |lua, s: mlua::LuaString| -> mlua::Result<Value> {
+            check_lua_deadline(&st_dec)?;
+            if s.as_bytes().len() > aux_cap {
+                return Err(mlua::Error::RuntimeError(
+                    "cjson.decode input exceeds maximum allowed size".to_string(),
+                ));
+            }
             let text = s
                 .to_str()
                 .map_err(|e| mlua::Error::RuntimeError(format!("invalid UTF-8 JSON: {e}")))?;
             let json: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| mlua::Error::RuntimeError(format!("Expected JSON value: {e}")))?;
-            json_to_lua(lua, &json)
+            let mut nodes = 0usize;
+            json_to_lua(lua, &json, 0, &mut nodes, &st_dec)
         })?,
     )?;
 
     Ok(cjson)
 }
 
-fn lua_to_json(val: &Value, depth: usize) -> mlua::Result<serde_json::Value> {
+fn account_cjson_bytes(budget: &mut usize, add: usize, aux_cap: usize) -> mlua::Result<()> {
+    *budget = budget.saturating_add(add);
+    if *budget > aux_cap {
+        return Err(mlua::Error::RuntimeError(
+            "cjson.encode output exceeds maximum allowed size".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn tick_cjson_node(nodes: &mut usize, timeout: &TimeoutState) -> mlua::Result<()> {
+    *nodes += 1;
+    if (*nodes & 255) == 0 {
+        check_lua_deadline(timeout)?;
+    }
+    Ok(())
+}
+
+fn lua_to_json(
+    val: &Value,
+    depth: usize,
+    budget: &mut usize,
+    nodes: &mut usize,
+    timeout: &TimeoutState,
+    aux_cap: usize,
+) -> mlua::Result<serde_json::Value> {
     if depth >= MAX_NESTING_DEPTH {
         return Err(mlua::Error::RuntimeError(
             "Cannot serialise, excessive nesting".to_string(),
         ));
     }
+    tick_cjson_node(nodes, timeout)?;
     match val {
-        Value::Nil => Ok(serde_json::Value::Null),
-        Value::LightUserData(p) if p.0.is_null() => Ok(serde_json::Value::Null),
-        Value::Boolean(b) => Ok(serde_json::Value::Bool(*b)),
-        Value::Integer(i) => Ok(serde_json::Value::Number((*i).into())),
-        Value::Number(n) => serde_json::Number::from_f64(*n)
-            .map(serde_json::Value::Number)
-            .ok_or_else(|| {
-                mlua::Error::RuntimeError(
-                    "Cannot serialise number: value must not be NaN or Infinity".to_string(),
-                )
-            }),
+        Value::Nil => {
+            account_cjson_bytes(budget, 4, aux_cap)?;
+            Ok(serde_json::Value::Null)
+        }
+        Value::LightUserData(p) if p.0.is_null() => {
+            account_cjson_bytes(budget, 4, aux_cap)?;
+            Ok(serde_json::Value::Null)
+        }
+        Value::Boolean(b) => {
+            account_cjson_bytes(budget, if *b { 4 } else { 5 }, aux_cap)?;
+            Ok(serde_json::Value::Bool(*b))
+        }
+        Value::Integer(i) => {
+            account_cjson_bytes(budget, 8, aux_cap)?;
+            Ok(serde_json::Value::Number((*i).into()))
+        }
+        Value::Number(n) => {
+            account_cjson_bytes(budget, 8, aux_cap)?;
+            serde_json::Number::from_f64(*n)
+                .map(serde_json::Value::Number)
+                .ok_or_else(|| {
+                    mlua::Error::RuntimeError(
+                        "Cannot serialise number: value must not be NaN or Infinity".to_string(),
+                    )
+                })
+        }
         Value::String(s) => {
-            let text = String::from_utf8_lossy(&s.as_bytes()).into_owned();
+            let bytes = s.as_bytes();
+            account_cjson_bytes(budget, bytes.len().saturating_add(2), aux_cap)?;
+            let text = String::from_utf8_lossy(&bytes).into_owned();
             Ok(serde_json::Value::String(text))
         }
-        Value::Table(t) => table_to_json(t, depth),
+        Value::Table(t) => table_to_json(t, depth, budget, nodes, timeout, aux_cap),
         _ => Err(mlua::Error::RuntimeError(format!(
             "Cannot serialise {}",
             val.type_name()
@@ -1055,12 +1541,20 @@ fn lua_to_json(val: &Value, depth: usize) -> mlua::Result<serde_json::Value> {
     }
 }
 
-fn table_to_json(t: &Table, depth: usize) -> mlua::Result<serde_json::Value> {
+fn table_to_json(
+    t: &Table,
+    depth: usize,
+    budget: &mut usize,
+    nodes: &mut usize,
+    timeout: &TimeoutState,
+    aux_cap: usize,
+) -> mlua::Result<serde_json::Value> {
     let mut max_idx: usize = 0;
     let mut int_count: usize = 0;
     let mut has_non_array_key = false;
 
     for pair in t.pairs::<Value, Value>() {
+        tick_cjson_node(nodes, timeout)?;
         let (k, _) = pair?;
         match k {
             Value::Integer(i) if i >= 1 => {
@@ -1081,10 +1575,10 @@ fn table_to_json(t: &Table, depth: usize) -> mlua::Result<serde_json::Value> {
     }
 
     if !has_non_array_key && int_count > 0 && int_count == max_idx {
-        let mut arr = Vec::with_capacity(max_idx);
+        let mut arr = Vec::with_capacity(max_idx.min(1024));
         for i in 1..=max_idx {
             let v: Value = t.raw_get(i)?;
-            arr.push(lua_to_json(&v, depth + 1)?);
+            arr.push(lua_to_json(&v, depth + 1, budget, nodes, timeout, aux_cap)?);
         }
         return Ok(serde_json::Value::Array(arr));
     }
@@ -1109,12 +1603,28 @@ fn table_to_json(t: &Table, depth: usize) -> mlua::Result<serde_json::Value> {
                 )));
             }
         };
-        map.insert(key, lua_to_json(&v, depth + 1)?);
+        account_cjson_bytes(budget, key.len().saturating_add(4), aux_cap)?;
+        map.insert(
+            key,
+            lua_to_json(&v, depth + 1, budget, nodes, timeout, aux_cap)?,
+        );
     }
     Ok(serde_json::Value::Object(map))
 }
 
-fn json_to_lua(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
+fn json_to_lua(
+    lua: &Lua,
+    json: &serde_json::Value,
+    depth: usize,
+    nodes: &mut usize,
+    timeout: &TimeoutState,
+) -> mlua::Result<Value> {
+    if depth >= MAX_NESTING_DEPTH {
+        return Err(mlua::Error::RuntimeError(
+            "Cannot deserialise, excessive nesting".to_string(),
+        ));
+    }
+    tick_cjson_node(nodes, timeout)?;
     match json {
         serde_json::Value::Null => Ok(cjson_null_value()),
         serde_json::Value::Bool(b) => Ok(Value::Boolean(*b)),
@@ -1129,14 +1639,17 @@ fn json_to_lua(lua: &Lua, json: &serde_json::Value) -> mlua::Result<Value> {
         serde_json::Value::Array(arr) => {
             let tbl = lua.create_table_with_capacity(arr.len(), 0)?;
             for (i, v) in arr.iter().enumerate() {
-                tbl.raw_set(i + 1, json_to_lua(lua, v)?)?;
+                tbl.raw_set(i + 1, json_to_lua(lua, v, depth + 1, nodes, timeout)?)?;
             }
             Ok(Value::Table(tbl))
         }
         serde_json::Value::Object(map) => {
             let tbl = lua.create_table_with_capacity(0, map.len())?;
             for (k, v) in map {
-                tbl.raw_set(lua.create_string(k.as_bytes())?, json_to_lua(lua, v)?)?;
+                tbl.raw_set(
+                    lua.create_string(k.as_bytes())?,
+                    json_to_lua(lua, v, depth + 1, nodes, timeout)?,
+                )?;
             }
             Ok(Value::Table(tbl))
         }
@@ -1235,4 +1748,86 @@ fn build_bit_lib(lua: &Lua) -> mlua::Result<Table> {
         })?,
     )?;
     Ok(bit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acl::{all_command_defs, cat};
+
+    #[test]
+    fn eval_ro_blocks_all_write_admin_dangerous_commands_from_acl() {
+        let empty = Args::new(b"", &[]);
+        for (upper, lower, cats) in all_command_defs() {
+            if (cats & (cat::WRITE | cat::ADMIN | cat::DANGEROUS)) != 0
+                && !matches!(upper, b"CONFIG" | b"CLIENT" | b"ACL" | b"CLUSTER")
+            {
+                assert!(
+                    is_disallowed_in_readonly(upper, &empty),
+                    "command {lower} with write/admin/dangerous category was allowed in EVAL_RO"
+                );
+            }
+        }
+
+        // RESTORE and unknown commands must be blocked.
+        let restore_args = Args::new(b"RESTOREk0v", &[(0, 7), (7, 8), (8, 9), (9, 10)]);
+        assert!(is_disallowed_in_readonly(b"RESTORE", &restore_args));
+        assert!(is_disallowed_in_readonly(b"UNKNOWNCMD", &empty));
+
+        // Explicit read-only subcommands allowed, mutators and bare calls blocked.
+        assert!(is_disallowed_in_readonly(b"CONFIG", &empty));
+        let cfg_get = Args::new(b"CONFIGGET*", &[(0, 6), (6, 9), (9, 10)]);
+        assert!(!is_disallowed_in_readonly(b"CONFIG", &cfg_get));
+        let cfg_set = Args::new(b"CONFIGSETab", &[(0, 6), (6, 9), (9, 10), (10, 11)]);
+        assert!(is_disallowed_in_readonly(b"CONFIG", &cfg_set));
+
+        let cli_id = Args::new(b"CLIENTID", &[(0, 6), (6, 8)]);
+        assert!(!is_disallowed_in_readonly(b"CLIENT", &cli_id));
+        let cli_setname = Args::new(b"CLIENTSETNAMEx", &[(0, 6), (6, 13), (13, 14)]);
+        assert!(is_disallowed_in_readonly(b"CLIENT", &cli_setname));
+
+        let acl_whoami = Args::new(b"ACLWHOAMI", &[(0, 3), (3, 9)]);
+        assert!(!is_disallowed_in_readonly(b"ACL", &acl_whoami));
+        let acl_setuser = Args::new(b"ACLSETUSERu", &[(0, 3), (3, 10), (10, 11)]);
+        assert!(is_disallowed_in_readonly(b"ACL", &acl_setuser));
+
+        let cl_info = Args::new(b"CLUSTERINFO", &[(0, 7), (7, 11)]);
+        assert!(!is_disallowed_in_readonly(b"CLUSTER", &cl_info));
+        let cl_add = Args::new(b"CLUSTERADDSLOTS1", &[(0, 7), (7, 15), (15, 16)]);
+        assert!(is_disallowed_in_readonly(b"CLUSTER", &cl_add));
+    }
+
+    #[test]
+    fn script_cache_enforces_count_and_byte_limits_until_flush() {
+        let cache = ScriptCache::default();
+        for i in 0..MAX_CACHED_SCRIPTS {
+            let s = format!("return {i}").into_bytes();
+            cache.insert(sha1_bytes(&s), s).unwrap();
+        }
+        let extra = b"return 999999".to_vec();
+        assert!(cache.insert(sha1_bytes(&extra), extra.clone()).is_err());
+
+        cache.flush();
+        assert!(cache.insert(sha1_bytes(&extra), extra).is_ok());
+
+        // Byte cap enforcement.
+        cache.flush();
+        let chunk = vec![b' '; 512 * 1024]; // 512 KiB each -> 64 scripts = 32 MiB.
+        for i in 0..64 {
+            let mut s = format!("-- {i:04}\n").into_bytes();
+            s.resize(512 * 1024, b' ');
+            cache.insert(sha1_bytes(&s), s).unwrap();
+        }
+        assert_eq!(chunk.len(), 512 * 1024);
+        let over = b"-- overflow\n".to_vec();
+        assert!(cache.insert(sha1_bytes(&over), over).is_err());
+    }
+
+    #[test]
+    fn rejects_bytecode_and_oversized_scripts() {
+        let engine = LuaEngine::new(500);
+        assert!(engine.load_script(b"\x1bLuaQ\x00").is_err());
+        let huge = vec![b' '; MAX_SCRIPT_BYTES + 1];
+        assert!(engine.load_script(&huge).is_err());
+    }
 }

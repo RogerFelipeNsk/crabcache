@@ -109,6 +109,7 @@ enum KeySpec {
     Eval,
     XRead,
     XReadGroup,
+    Migrate,
 }
 
 struct CmdDef {
@@ -291,7 +292,7 @@ const COMMANDS: &[CmdDef] = &[
         KeySpec::None,
     ),
     def(b"ACL", "acl", cat::ADMIN | cat::DANGEROUS, KeySpec::None),
-    def(b"INFO", "info", cat::READ | cat::DANGEROUS, KeySpec::None),
+    def(b"INFO", "info", cat::ADMIN | cat::DANGEROUS, KeySpec::None),
     def(b"TIME", "time", cat::READ, KeySpec::None),
     def(b"MEMORY", "memory", cat::READ, KeySpec::MemoryUsage),
     def(b"SAVE", "save", cat::ADMIN | cat::DANGEROUS, KeySpec::None),
@@ -511,7 +512,7 @@ const COMMANDS: &[CmdDef] = &[
         b"MIGRATE",
         "migrate",
         cat::ADMIN | cat::DANGEROUS,
-        KeySpec::None,
+        KeySpec::Migrate,
     ),
     def(b"DUMP", "dump", cat::READ | cat::KEYSPACE, KeySpec::Arg1),
     def(
@@ -520,7 +521,35 @@ const COMMANDS: &[CmdDef] = &[
         cat::WRITE | cat::KEYSPACE | cat::DANGEROUS,
         KeySpec::Arg1,
     ),
+    // Replication
+    def(
+        b"REPLICAOF",
+        "replicaof",
+        cat::ADMIN | cat::DANGEROUS,
+        KeySpec::None,
+    ),
+    def(
+        b"SLAVEOF",
+        "slaveof",
+        cat::ADMIN | cat::DANGEROUS,
+        KeySpec::None,
+    ),
+    def(
+        b"REPLSYNC",
+        "replsync",
+        cat::ADMIN | cat::DANGEROUS,
+        KeySpec::None,
+    ),
+    def(
+        b"REPLCONF",
+        "replconf",
+        cat::ADMIN | cat::DANGEROUS,
+        KeySpec::None,
+    ),
+    def(b"WAIT", "wait", cat::CONNECTION, KeySpec::None),
 ];
+
+const _: () = assert!(COMMANDS.len() <= 192);
 
 const fn build_all_mask() -> CmdMask {
     let mut m = CmdMask::EMPTY;
@@ -567,6 +596,15 @@ pub fn category_commands(cat_bit: u16) -> Vec<&'static str> {
 
 pub fn command_index_upper(cmd_upper: &[u8]) -> Option<usize> {
     COMMANDS.iter().position(|d| d.upper == cmd_upper)
+}
+
+pub(crate) fn command_cats_upper(cmd_upper: &[u8]) -> Option<u16> {
+    command_index_upper(cmd_upper).map(|idx| COMMANDS[idx].cats)
+}
+
+#[cfg(test)]
+pub(crate) fn all_command_defs() -> impl Iterator<Item = (&'static [u8], &'static str, u16)> {
+    COMMANDS.iter().map(|d| (d.upper, d.lower, d.cats))
 }
 
 fn command_index_ci(name: &str) -> Option<usize> {
@@ -664,6 +702,36 @@ fn visit_keys<'a, F: FnMut(&'a [u8]) -> bool>(spec: KeySpec, args: &Args<'a>, mu
             }
             visit_stream_read_keys(args, 4, true, f)
         }
+        KeySpec::Migrate => {
+            if args.len() < 4 {
+                return true;
+            }
+            let key = args.get(3);
+            if !key.is_empty() && !f(key) {
+                return false;
+            }
+            let mut i = 6;
+            while i < args.len() {
+                let opt = args.get(i);
+                if eq_ic(opt, "COPY") || eq_ic(opt, "REPLACE") {
+                    i += 1;
+                } else if eq_ic(opt, "AUTH") {
+                    i += 2;
+                } else if eq_ic(opt, "AUTH2") {
+                    i += 3;
+                } else if eq_ic(opt, "KEYS") {
+                    for k in args.iter().skip(i + 1) {
+                        if !f(k) {
+                            return false;
+                        }
+                    }
+                    return true;
+                } else {
+                    return true;
+                }
+            }
+            true
+        }
     }
 }
 
@@ -698,16 +766,25 @@ fn visit_stream_read_keys<'a, F: FnMut(&'a [u8]) -> bool>(
     true
 }
 
-/// Constant-time comparison so password checks do not leak matching prefixes through timing.
+/// Constant-time comparison so password checks do not leak length or matching prefixes through timing.
 pub fn secure_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
+    let max_len = a.len().max(b.len());
+    let mut diff: usize = a.len() ^ b.len();
+    for i in 0..max_len {
+        let x = *a.get(i).unwrap_or(&0);
+        let y = *b.get(i).unwrap_or(&0);
+        diff |= usize::from(x ^ y);
     }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    diff == 0
 }
 
-/// FIPS 180-4 SHA-256 returning 64 lowercase hex characters.
-pub fn sha256_hex(data: &[u8]) -> String {
+/// FIPS 180-4 SHA-256 returning 32 raw digest bytes.
+pub fn sha256_digest(data: &[u8]) -> [u8; 32] {
+    sha256_digest_slices(&[data])
+}
+
+/// FIPS 180-4 SHA-256 over a sequence of byte slices without intermediate concatenation.
+pub fn sha256_digest_slices(parts: &[&[u8]]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
         0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -720,20 +797,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 9 + 63);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in padded.as_chunks::<64>().0 {
+    let compress = |h: &mut [u32; 8], chunk: &[u8; 64]| {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes([
@@ -751,7 +815,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
@@ -776,15 +840,84 @@ pub fn sha256_hex(data: &[u8]) -> String {
         for (acc, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
             *acc = acc.wrapping_add(v);
         }
+    };
+
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut block = [0u8; 64];
+    let mut block_len = 0usize;
+    let mut total_bytes: u64 = 0;
+
+    for &part in parts {
+        total_bytes = total_bytes.wrapping_add(part.len() as u64);
+        let mut slice = part;
+        while !slice.is_empty() {
+            let take = (64 - block_len).min(slice.len());
+            block[block_len..block_len + take].copy_from_slice(&slice[..take]);
+            block_len += take;
+            slice = &slice[take..];
+            if block_len == 64 {
+                compress(&mut h, &block);
+                block_len = 0;
+            }
+        }
     }
+
+    block[block_len] = 0x80;
+    block_len += 1;
+    if block_len > 56 {
+        block[block_len..].fill(0);
+        compress(&mut h, &block);
+        block_len = 0;
+    }
+    block[block_len..56].fill(0);
+    block[56..64].copy_from_slice(&total_bytes.wrapping_mul(8).to_be_bytes());
+    compress(&mut h, &block);
+
+    let mut digest = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        digest[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+/// RFC 2104 HMAC-SHA256 over a sequence of byte slices.
+pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut key_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = sha256_digest(key);
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0u8; 64];
+    let mut opad = [0u8; 64];
+    for i in 0..64 {
+        ipad[i] = key_block[i] ^ 0x36;
+        opad[i] = key_block[i] ^ 0x5c;
+    }
+    let mut inner_parts: Vec<&[u8]> = Vec::with_capacity(parts.len() + 1);
+    inner_parts.push(&ipad);
+    inner_parts.extend_from_slice(parts);
+    let inner = sha256_digest_slices(&inner_parts);
+    sha256_digest_slices(&[&opad, &inner])
+}
+
+/// FIPS 180-4 SHA-256 returning 64 lowercase hex characters.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = sha256_digest(data);
     let mut out = String::with_capacity(64);
-    for word in h {
-        let _ = write!(out, "{word:08x}");
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
     }
     out
 }
 
-#[derive(Clone, Debug)]
+const DUMMY_PASSWORD_HASH: &[u8; 64] = &[b'0'; 64];
+
+#[derive(Clone)]
 pub struct AclUser {
     pub name: String,
     pub enabled: bool,
@@ -793,6 +926,27 @@ pub struct AclUser {
     pub cmd_mask: CmdMask,
     pub all_keys: bool,
     pub key_patterns: Vec<String>,
+    pub all_channels: bool,
+    pub channel_patterns: Vec<String>,
+}
+
+impl std::fmt::Debug for AclUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AclUser")
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("nopass", &self.nopass)
+            .field(
+                "passwords",
+                &format_args!("[REDACTED; {}]", self.passwords.len()),
+            )
+            .field("cmd_mask", &self.cmd_mask)
+            .field("all_keys", &self.all_keys)
+            .field("key_patterns", &self.key_patterns)
+            .field("all_channels", &self.all_channels)
+            .field("channel_patterns", &self.channel_patterns)
+            .finish()
+    }
 }
 
 impl AclUser {
@@ -805,6 +959,8 @@ impl AclUser {
             cmd_mask: CmdMask::EMPTY,
             all_keys: false,
             key_patterns: Vec::new(),
+            all_channels: false,
+            channel_patterns: Vec::new(),
         }
     }
 
@@ -813,21 +969,26 @@ impl AclUser {
             name: "default".to_string(),
             enabled: true,
             nopass: requirepass.is_none(),
-            passwords: requirepass.map(|p| vec![p.to_string()]).unwrap_or_default(),
+            passwords: requirepass
+                .map(|p| vec![sha256_hex(p.as_bytes())])
+                .unwrap_or_default(),
             cmd_mask: ALL_COMMANDS_MASK,
             all_keys: true,
             key_patterns: Vec::new(),
+            all_channels: true,
+            channel_patterns: Vec::new(),
         }
     }
 
     fn is_unrestricted(&self) -> bool {
-        self.enabled && self.cmd_mask == ALL_COMMANDS_MASK && self.all_keys
+        self.enabled && self.cmd_mask == ALL_COMMANDS_MASK && self.all_keys && self.all_channels
     }
 
     fn check_password(&self, candidate: &[u8]) -> bool {
+        let cand_hash = sha256_hex(candidate);
         let mut matched = false;
-        for pwd in &self.passwords {
-            matched |= secure_eq(candidate, pwd.as_bytes());
+        for pwd_hash in &self.passwords {
+            matched |= secure_eq(cand_hash.as_bytes(), pwd_hash.as_bytes());
         }
         matched
     }
@@ -840,6 +1001,22 @@ impl AclUser {
                 .any(|pat| glob_match(pat.as_bytes(), key, false))
     }
 
+    fn allows_channel(&self, channel: &[u8]) -> bool {
+        self.all_channels
+            || self
+                .channel_patterns
+                .iter()
+                .any(|pat| glob_match(pat.as_bytes(), channel, false))
+    }
+
+    fn allows_channel_pattern(&self, pattern: &[u8]) -> bool {
+        self.all_channels
+            || self
+                .channel_patterns
+                .iter()
+                .any(|pat| pat.as_bytes() == pattern)
+    }
+
     pub fn apply_rule(&mut self, rule: &str) -> Result<(), String> {
         if let Some(pass) = rule.strip_prefix('>') {
             if pass.is_empty() {
@@ -848,8 +1025,9 @@ impl AclUser {
                 ));
             }
             self.nopass = false;
-            if !self.passwords.iter().any(|p| p == pass) {
-                self.passwords.push(pass.to_string());
+            let hash = sha256_hex(pass.as_bytes());
+            if !self.passwords.iter().any(|p| p == &hash) {
+                self.passwords.push(hash);
             }
             return Ok(());
         }
@@ -859,7 +1037,8 @@ impl AclUser {
                     "Error in ACL SETUSER modifier '{rule}': Syntax error"
                 ));
             }
-            self.passwords.retain(|p| p != pass);
+            let hash = sha256_hex(pass.as_bytes());
+            self.passwords.retain(|p| p != &hash);
             return Ok(());
         }
         if let Some(pat) = rule.strip_prefix('~') {
@@ -873,6 +1052,20 @@ impl AclUser {
                 self.key_patterns.clear();
             } else if !self.all_keys && !self.key_patterns.iter().any(|p| p == pat) {
                 self.key_patterns.push(pat.to_string());
+            }
+            return Ok(());
+        }
+        if let Some(pat) = rule.strip_prefix('&') {
+            if pat.is_empty() {
+                return Err(format!(
+                    "Error in ACL SETUSER modifier '{rule}': Syntax error"
+                ));
+            }
+            if pat == "*" {
+                self.all_channels = true;
+                self.channel_patterns.clear();
+            } else if !self.all_channels && !self.channel_patterns.iter().any(|p| p == pat) {
+                self.channel_patterns.push(pat.to_string());
             }
             return Ok(());
         }
@@ -899,6 +1092,14 @@ impl AclUser {
                 self.all_keys = false;
                 self.key_patterns.clear();
             }
+            "allchannels" => {
+                self.all_channels = true;
+                self.channel_patterns.clear();
+            }
+            "resetchannels" => {
+                self.all_channels = false;
+                self.channel_patterns.clear();
+            }
             "reset" => {
                 self.enabled = false;
                 self.nopass = false;
@@ -906,6 +1107,8 @@ impl AclUser {
                 self.cmd_mask = CmdMask::EMPTY;
                 self.all_keys = false;
                 self.key_patterns.clear();
+                self.all_channels = false;
+                self.channel_patterns.clear();
             }
             _ => {
                 if let Some(cat_name) = lower.strip_prefix("+@") {
@@ -1000,6 +1203,17 @@ impl AclUser {
             .join(" ")
     }
 
+    pub fn format_channels(&self) -> String {
+        if self.all_channels {
+            return "&*".to_string();
+        }
+        self.channel_patterns
+            .iter()
+            .map(|p| format!("&{p}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     pub fn format_list_entry(&self) -> String {
         let mut parts = vec![
             "user".to_string(),
@@ -1009,13 +1223,17 @@ impl AclUser {
         if self.nopass {
             parts.push("nopass".to_string());
         } else {
-            for pwd in &self.passwords {
-                parts.push(format!("#{}", sha256_hex(pwd.as_bytes())));
+            for pwd_hash in &self.passwords {
+                parts.push(format!("#{pwd_hash}"));
             }
         }
         let keys = self.format_keys();
         if !keys.is_empty() {
             parts.push(keys);
+        }
+        let channels = self.format_channels();
+        if !channels.is_empty() {
+            parts.push(channels);
         }
         parts.push(self.format_commands());
         parts.join(" ")
@@ -1073,9 +1291,13 @@ impl AclRegistry {
     pub fn authenticate_default_only(&self, password: &[u8]) -> Result<String, AuthError> {
         let users = self.users.read();
         let Some(user) = users.get("default") else {
+            let cand_hash = sha256_hex(password);
+            let _ = secure_eq(cand_hash.as_bytes(), DUMMY_PASSWORD_HASH);
             return Err(AuthError::WrongPass);
         };
         if !user.enabled {
+            let cand_hash = sha256_hex(password);
+            let _ = secure_eq(cand_hash.as_bytes(), DUMMY_PASSWORD_HASH);
             return Err(AuthError::WrongPass);
         }
         if user.nopass {
@@ -1090,13 +1312,19 @@ impl AclRegistry {
 
     pub fn authenticate_user(&self, username: &[u8], password: &[u8]) -> Result<String, AuthError> {
         let Ok(uname) = std::str::from_utf8(username) else {
+            let cand_hash = sha256_hex(password);
+            let _ = secure_eq(cand_hash.as_bytes(), DUMMY_PASSWORD_HASH);
             return Err(AuthError::WrongPass);
         };
         let users = self.users.read();
         let Some(user) = users.get(uname) else {
+            let cand_hash = sha256_hex(password);
+            let _ = secure_eq(cand_hash.as_bytes(), DUMMY_PASSWORD_HASH);
             return Err(AuthError::WrongPass);
         };
         if !user.enabled {
+            let cand_hash = sha256_hex(password);
+            let _ = secure_eq(cand_hash.as_bytes(), DUMMY_PASSWORD_HASH);
             return Err(AuthError::WrongPass);
         }
         if user.nopass || user.check_password(password) {
@@ -1106,13 +1334,59 @@ impl AclRegistry {
         }
     }
 
+    pub fn authenticate_mtls_user(&self, username: &str) -> Result<String, AuthError> {
+        let users = self.users.read();
+        match users.get(username) {
+            Some(user) if user.enabled => Ok(user.name.clone()),
+            _ => Err(AuthError::WrongPass),
+        }
+    }
+
+    pub fn user_has_all_keys(&self, username: &str) -> bool {
+        if username == "default" && self.is_fast_unrestricted() {
+            return true;
+        }
+        let users = self.users.read();
+        users.get(username).is_some_and(|u| u.enabled && u.all_keys)
+    }
+
+    pub fn allows_key(&self, username: &str, key: &[u8]) -> bool {
+        if username == "default" && self.is_fast_unrestricted() {
+            return true;
+        }
+        let users = self.users.read();
+        users
+            .get(username)
+            .is_some_and(|u| u.enabled && u.allows_key(key))
+    }
+
+    pub fn check_channel_access(&self, username: &str, channel: &[u8]) -> bool {
+        if username == "default" && self.is_fast_unrestricted() {
+            return true;
+        }
+        let users = self.users.read();
+        users
+            .get(username)
+            .is_some_and(|u| u.enabled && u.allows_channel(channel))
+    }
+
+    pub fn check_pattern_access(&self, username: &str, pattern: &[u8]) -> bool {
+        if username == "default" && self.is_fast_unrestricted() {
+            return true;
+        }
+        let users = self.users.read();
+        users
+            .get(username)
+            .is_some_and(|u| u.enabled && u.allows_channel_pattern(pattern))
+    }
+
     pub fn check_access(
         &self,
         username: &str,
         cmd_upper: &[u8],
         args: &Args,
     ) -> Result<(), AccessError> {
-        if self.is_fast_unrestricted() {
+        if username == "default" && self.is_fast_unrestricted() {
             return Ok(());
         }
         if matches!(cmd_upper, b"AUTH" | b"HELLO" | b"QUIT" | b"RESET") {
@@ -1129,7 +1403,7 @@ impl AclRegistry {
             return Ok(());
         }
         let Some(idx) = command_index_upper(cmd_upper) else {
-            return Ok(());
+            return Err(AccessError::CommandDenied);
         };
         if !user.cmd_mask.contains(idx) {
             return Err(AccessError::CommandDenied);
@@ -1225,6 +1499,13 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        // RFC 4231 Test Case 2 ("Jefe" / "what do ya want for nothing?")
+        let mac = hmac_sha256(b"Jefe", &[b"what do ya want ", b"for nothing?"]);
+        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
     }
 
     #[test]
@@ -1266,5 +1547,290 @@ mod tests {
 
         reg.set_user("default", &["-flushall"]).unwrap();
         assert!(!reg.is_fast_unrestricted());
+    }
+
+    #[test]
+    fn every_dispatched_command_is_registered_and_unknown_fails_closed() {
+        const CANONICAL_COMMANDS: &[&[u8]] = &[
+            b"GET",
+            b"SET",
+            b"SETNX",
+            b"SETEX",
+            b"PSETEX",
+            b"GETSET",
+            b"GETDEL",
+            b"GETEX",
+            b"MGET",
+            b"MSET",
+            b"MSETNX",
+            b"INCR",
+            b"DECR",
+            b"INCRBY",
+            b"DECRBY",
+            b"APPEND",
+            b"STRLEN",
+            b"GETRANGE",
+            b"SUBSTR",
+            b"DEL",
+            b"UNLINK",
+            b"EXISTS",
+            b"TOUCH",
+            b"EXPIRE",
+            b"PEXPIRE",
+            b"EXPIREAT",
+            b"PEXPIREAT",
+            b"TTL",
+            b"PTTL",
+            b"EXPIRETIME",
+            b"PEXPIRETIME",
+            b"PERSIST",
+            b"TYPE",
+            b"KEYS",
+            b"SCAN",
+            b"RANDOMKEY",
+            b"RENAME",
+            b"RENAMENX",
+            b"DBSIZE",
+            b"FLUSHDB",
+            b"FLUSHALL",
+            b"PING",
+            b"ECHO",
+            b"SELECT",
+            b"QUIT",
+            b"RESET",
+            b"AUTH",
+            b"HELLO",
+            b"CLIENT",
+            b"COMMAND",
+            b"CONFIG",
+            b"ACL",
+            b"INFO",
+            b"TIME",
+            b"MEMORY",
+            b"SAVE",
+            b"BGSAVE",
+            b"LASTSAVE",
+            b"BGREWRITEAOF",
+            b"SHUTDOWN",
+            b"HSET",
+            b"HMSET",
+            b"HGET",
+            b"HMGET",
+            b"HDEL",
+            b"HEXISTS",
+            b"HLEN",
+            b"HGETALL",
+            b"HKEYS",
+            b"HVALS",
+            b"HINCRBY",
+            b"HSCAN",
+            b"HEXPIRE",
+            b"HPTTL",
+            b"ZADD",
+            b"ZREM",
+            b"ZSCORE",
+            b"ZRANK",
+            b"ZREVRANK",
+            b"ZCARD",
+            b"ZRANGE",
+            b"ZREVRANGE",
+            b"ZRANGEBYSCORE",
+            b"ZREMRANGEBYSCORE",
+            b"ZINCRBY",
+            b"LPUSH",
+            b"RPUSH",
+            b"LPOP",
+            b"RPOP",
+            b"LLEN",
+            b"LRANGE",
+            b"LINDEX",
+            b"LSET",
+            b"LREM",
+            b"LTRIM",
+            b"BLPOP",
+            b"BRPOP",
+            b"SADD",
+            b"SREM",
+            b"SMEMBERS",
+            b"SISMEMBER",
+            b"SMISMEMBER",
+            b"SCARD",
+            b"SPOP",
+            b"SRANDMEMBER",
+            b"SUNION",
+            b"SINTER",
+            b"SDIFF",
+            b"SSCAN",
+            b"PREFIX.DEL",
+            b"PREFIX.BUMP",
+            b"PREFIX.CONFIG",
+            b"PREFIX.INFO",
+            b"SW.SET",
+            b"SW.GET",
+            b"EVAL",
+            b"EVALSHA",
+            b"EVAL_RO",
+            b"EVALSHA_RO",
+            b"SCRIPT",
+            b"WATCH",
+            b"UNWATCH",
+            b"PUBLISH",
+            b"SUBSCRIBE",
+            b"UNSUBSCRIBE",
+            b"PSUBSCRIBE",
+            b"PUNSUBSCRIBE",
+            b"PUBSUB",
+            b"XADD",
+            b"XLEN",
+            b"XRANGE",
+            b"XREVRANGE",
+            b"XDEL",
+            b"XTRIM",
+            b"XREAD",
+            b"XGROUP",
+            b"XREADGROUP",
+            b"XACK",
+            b"XPENDING",
+            b"XCLAIM",
+            b"XINFO",
+            b"REPLICAOF",
+            b"SLAVEOF",
+            b"WAIT",
+            b"REPLCONF",
+            b"REPLSYNC",
+            b"CLUSTER",
+            b"ASKING",
+            b"READONLY",
+            b"READWRITE",
+            b"DUMP",
+            b"RESTORE",
+            b"MIGRATE",
+        ];
+        for &cmd in CANONICAL_COMMANDS {
+            assert!(
+                crate::commands::command_spec(cmd).is_some(),
+                "canonical command {} missing from command_spec",
+                String::from_utf8_lossy(cmd)
+            );
+            assert!(
+                command_index_upper(cmd).is_some(),
+                "dispatched command {} missing from acl::COMMANDS",
+                String::from_utf8_lossy(cmd)
+            );
+        }
+        for def in COMMANDS {
+            assert!(
+                crate::commands::command_spec(def.upper).is_some(),
+                "ACL COMMANDS entry {} missing in command_spec",
+                def.lower
+            );
+        }
+        let reg = AclRegistry::new(None);
+        reg.set_user("restricted", &["on", "nopass", "+@all", "~*"])
+            .unwrap();
+        let args = Args::new(b"NOSUCHCMD", &[(0, 9)]);
+        assert!(matches!(
+            reg.check_access("restricted", b"NOSUCHCMD", &args),
+            Err(AccessError::CommandDenied)
+        ));
+    }
+
+    #[test]
+    fn deleted_user_session_cannot_piggyback_on_fast_unrestricted() {
+        let reg = AclRegistry::new(None);
+        reg.set_user("alice", &["on", ">pw", "~alice:*", "+@read"])
+            .unwrap();
+        assert!(!reg.is_fast_unrestricted());
+        assert_eq!(reg.del_users(&["alice"]), Ok(1));
+        assert!(reg.is_fast_unrestricted());
+
+        let args = Args::new(b"GETk", &[(0, 3), (3, 4)]);
+        assert!(matches!(
+            reg.check_access("alice", b"GET", &args),
+            Err(AccessError::CommandDenied)
+        ));
+        assert!(reg.check_access("default", b"GET", &args).is_ok());
+    }
+
+    #[test]
+    fn migrate_key_spec_extracts_single_and_multi_keys() {
+        let buf = b"MIGRATE127.0.0.16379tenant_b:k01000COPY";
+        let ranges = [
+            (0, 7),
+            (7, 16),
+            (16, 20),
+            (20, 30),
+            (30, 31),
+            (31, 35),
+            (35, 39),
+        ];
+        let args = Args::new(buf, &ranges);
+        let mut keys = Vec::new();
+        visit_command_keys(b"MIGRATE", &args, |k| {
+            keys.push(k.to_vec());
+            true
+        });
+        assert_eq!(keys, vec![b"tenant_b:k".to_vec()]);
+
+        let buf2 = b"MIGRATE127.0.0.1637901000AUTHpwKEYSk1k2";
+        let ranges2 = [
+            (0, 7),
+            (7, 16),
+            (16, 20),
+            (20, 20),
+            (20, 21),
+            (21, 25),
+            (25, 29),
+            (29, 31),
+            (31, 35),
+            (35, 37),
+            (37, 39),
+        ];
+        let args2 = Args::new(buf2, &ranges2);
+        let mut keys2 = Vec::new();
+        visit_command_keys(b"MIGRATE", &args2, |k| {
+            keys2.push(k.to_vec());
+            true
+        });
+        assert_eq!(keys2, vec![b"k1".to_vec(), b"k2".to_vec()]);
+    }
+
+    #[test]
+    fn channel_acls_and_hashed_passwords_with_redacted_debug() {
+        let reg = AclRegistry::new(Some("rootpass"));
+        let def_u = reg.get_user("default").unwrap();
+        assert!(def_u.all_channels);
+        let dbg = format!("{def_u:?}");
+        assert!(!dbg.contains("rootpass"));
+        assert!(!dbg.contains(&sha256_hex(b"rootpass")));
+        assert!(dbg.contains("REDACTED"));
+
+        reg.set_user("pub_u", &["on", ">pubpass", "&events:*", "+@pubsub"])
+            .unwrap();
+        let u = reg.get_user("pub_u").unwrap();
+        assert!(!u.all_channels);
+        assert!(u.allows_channel(b"events:login"));
+        assert!(!u.allows_channel(b"other:login"));
+        assert!(u.allows_channel_pattern(b"events:*"));
+        assert!(!u.allows_channel_pattern(b"*"));
+
+        assert!(reg.authenticate_user(b"pub_u", b"pubpass").is_ok());
+        assert!(reg.authenticate_user(b"missing", b"pubpass").is_err());
+
+        reg.set_user("pub_u", &["allchannels"]).unwrap();
+        assert!(reg.get_user("pub_u").unwrap().all_channels);
+        reg.set_user("pub_u", &["resetchannels"]).unwrap();
+        assert!(!reg.get_user("pub_u").unwrap().allows_channel(b"events:1"));
+    }
+
+    #[test]
+    fn secure_eq_handles_unequal_lengths_and_contents() {
+        assert!(secure_eq(b"", b""));
+        assert!(secure_eq(b"secret", b"secret"));
+        assert!(!secure_eq(b"secret", b"secre"));
+        assert!(!secure_eq(b"secret", b"secret\x00"));
+        assert!(!secure_eq(b"secret\x00", b"secret"));
+        assert!(!secure_eq(b"secret1", b"secret2"));
+        assert!(!secure_eq(b"", b"\x00"));
     }
 }

@@ -3,9 +3,10 @@
 use super::{BlockReq, Ctx, Shared};
 use crate::cluster::FailoverMode;
 use crate::cluster::slot::{SLOTS, key_slot};
-use crate::persistence::WalOp;
 use crate::persistence::crc::crc32c;
+use crate::persistence::{WalOp, bounded_vec};
 use crate::protocol::{Args, reply};
+use crate::store::entry::{ENTRY_OVERHEAD, MAX_KEY_LEN};
 use crate::store::{Clock, Db, Entry, ObjAccess, ObjKind, StreamGroupSnap, StreamSnap};
 use crate::util::{eq_ic, parse_i64};
 use bytes::{Buf, BytesMut};
@@ -175,7 +176,11 @@ pub fn cluster(c: &mut Ctx, args: &Args) {
         }
         (b"MEET", 4 | 5) => {
             let ip = String::from_utf8_lossy(args.get(2)).trim().to_string();
-            if ip.is_empty() {
+            let allow_loopback = c.shared.cluster.allow_loopback_peers();
+            if !ip
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|addr| crate::cluster::is_valid_cluster_ip(addr, allow_loopback))
+            {
                 return reply::error(c.out, "ERR Invalid node address specified");
             }
             let Some(port) = parse_i64(args.get(3)).filter(|&p| (1..=65535).contains(&p)) else {
@@ -365,6 +370,9 @@ pub fn restore(c: &mut Ctx, args: &Args) {
 }
 
 pub fn migrate(c: &mut Ctx, args: &Args) {
+    if c.session.in_exec {
+        return reply::error(c.out, "ERR MIGRATE is not allowed inside MULTI");
+    }
     let host = String::from_utf8_lossy(args.get(1)).trim().to_string();
     if host.is_empty() {
         return reply::error(c.out, "ERR Invalid host");
@@ -776,14 +784,25 @@ fn serialize_key(db: &Db, key: &[u8], now_ms: u64) -> Option<(u64, Vec<u8>)> {
     Some((ttl_ms, body))
 }
 
-fn restore_key(
-    db: &Db,
-    key: &[u8],
-    expire_at: u64,
-    payload: &[u8],
-    replace: bool,
-    clock: Clock,
-) -> Result<Vec<WalOp>, String> {
+enum ParsedRestore {
+    Str(Vec<u8>),
+    Hash(Vec<(Vec<u8>, Vec<u8>, u64)>),
+    ZSet(Vec<(Vec<u8>, u64)>),
+    List(Vec<Vec<u8>>),
+    Set(Vec<Vec<u8>>),
+    Stream(StreamSnap),
+}
+
+impl ParsedRestore {
+    fn estimate_bytes(&self, key_len: usize, payload_len: usize) -> usize {
+        match self {
+            Self::Str(val) => ENTRY_OVERHEAD + key_len + val.len(),
+            _ => ENTRY_OVERHEAD + key_len + payload_len,
+        }
+    }
+}
+
+fn parse_restore_payload(payload: &[u8], now_ms: u64) -> Result<ParsedRestore, String> {
     if payload.len() < DUMP_MAGIC.len() + 2 + 4 {
         return Err("ERR DUMP payload version or checksum are wrong".into());
     }
@@ -797,13 +816,78 @@ fn restore_key(
     }
     let mut buf = &body[5..];
     let tag = take_u8(&mut buf)?;
+    let parsed = match tag {
+        1 => ParsedRestore::Str(take_bytes(&mut buf)?),
+        2 => {
+            let n = take_u32(&mut buf)? as usize;
+            let mut fields = bounded_vec(n, buf.len(), 16, "restore hash fields")?;
+            for _ in 0..n {
+                let name = take_bytes(&mut buf)?;
+                let value = take_bytes(&mut buf)?;
+                let fexp = take_u64(&mut buf)?;
+                if fexp == 0 || fexp > now_ms {
+                    fields.push((name, value, fexp));
+                }
+            }
+            ParsedRestore::Hash(fields)
+        }
+        3 => {
+            let n = take_u32(&mut buf)? as usize;
+            let mut members = bounded_vec(n, buf.len(), 12, "restore zset members")?;
+            for _ in 0..n {
+                members.push((take_bytes(&mut buf)?, take_u64(&mut buf)?));
+            }
+            ParsedRestore::ZSet(members)
+        }
+        4 => {
+            let n = take_u32(&mut buf)? as usize;
+            let mut elems = bounded_vec(n, buf.len(), 4, "restore list elements")?;
+            for _ in 0..n {
+                elems.push(take_bytes(&mut buf)?);
+            }
+            ParsedRestore::List(elems)
+        }
+        5 => {
+            let n = take_u32(&mut buf)? as usize;
+            let mut members = bounded_vec(n, buf.len(), 4, "restore set members")?;
+            for _ in 0..n {
+                members.push(take_bytes(&mut buf)?);
+            }
+            ParsedRestore::Set(members)
+        }
+        6 => ParsedRestore::Stream(read_stream_dump(&mut buf)?),
+        _ => return Err("ERR DUMP payload version or checksum are wrong".into()),
+    };
+    if !buf.is_empty() {
+        return Err("ERR DUMP payload version or checksum are wrong".into());
+    }
+    Ok(parsed)
+}
+
+fn restore_key(
+    db: &Db,
+    key: &[u8],
+    expire_at: u64,
+    payload: &[u8],
+    replace: bool,
+    clock: Clock,
+) -> Result<Vec<WalOp>, String> {
+    if key.len() > MAX_KEY_LEN {
+        return Err("ERR key size exceeds maximum allowed".into());
+    }
+    let parsed = parse_restore_payload(payload, clock.ms)?;
+    let incoming = parsed.estimate_bytes(key.len(), payload.len());
+    db.admit_prefix(key, incoming, clock)
+        .map_err(|e| e.message())?;
 
     let mut ops = Vec::new();
     let (mut g, h) = db.lock_key(key);
-    if g.value_kind(h, key, clock.ms).is_some() {
-        if !replace {
-            return Err("BUSYKEY Target key name already exists.".into());
-        }
+    let had_existing = g.value_kind(h, key, clock.ms).is_some();
+    if had_existing && !replace {
+        return Err("BUSYKEY Target key name already exists.".into());
+    }
+    g.admit(incoming, clock).map_err(|e| e.message())?;
+    if had_existing {
         let _ = g.take_key(h, key, clock.ms);
         ops.push(WalOp::Del { key: key.to_vec() });
     }
@@ -816,12 +900,8 @@ fn restore_key(
         create: true,
     };
 
-    match tag {
-        1 => {
-            let val = take_bytes(&mut buf)?;
-            if !buf.is_empty() {
-                return Err("ERR DUMP payload version or checksum are wrong".into());
-            }
+    match parsed {
+        ParsedRestore::Str(val) => {
             g.insert(h, Entry::new(key, &val, expire_at, meta), clock.secs);
             ops.push(WalOp::Set {
                 key: key.to_vec(),
@@ -829,20 +909,7 @@ fn restore_key(
                 expire_at,
             });
         }
-        2 => {
-            let n = take_u32(&mut buf)? as usize;
-            let mut fields = Vec::with_capacity(n);
-            for _ in 0..n {
-                let name = take_bytes(&mut buf)?;
-                let value = take_bytes(&mut buf)?;
-                let fexp = take_u64(&mut buf)?;
-                if fexp == 0 || fexp > clock.ms {
-                    fields.push((name, value, fexp));
-                }
-            }
-            if !buf.is_empty() {
-                return Err("ERR DUMP payload version or checksum are wrong".into());
-            }
+        ParsedRestore::Hash(fields) => {
             let _ = g.with_hash(h, key, access, |obj| {
                 for (name, value, fexp) in &fields {
                     obj.restore_field(name, value, *fexp);
@@ -860,15 +927,7 @@ fn restore_key(
                 });
             }
         }
-        3 => {
-            let n = take_u32(&mut buf)? as usize;
-            let mut members = Vec::with_capacity(n);
-            for _ in 0..n {
-                members.push((take_bytes(&mut buf)?, take_u64(&mut buf)?));
-            }
-            if !buf.is_empty() {
-                return Err("ERR DUMP payload version or checksum are wrong".into());
-            }
+        ParsedRestore::ZSet(members) => {
             let _ = g.with_zset(h, key, access, |obj| {
                 for (m, bits) in &members {
                     obj.restore_member(m, *bits);
@@ -886,15 +945,7 @@ fn restore_key(
                 });
             }
         }
-        4 => {
-            let n = take_u32(&mut buf)? as usize;
-            let mut elems = Vec::with_capacity(n);
-            for _ in 0..n {
-                elems.push(take_bytes(&mut buf)?);
-            }
-            if !buf.is_empty() {
-                return Err("ERR DUMP payload version or checksum are wrong".into());
-            }
+        ParsedRestore::List(elems) => {
             let _ = g.with_list(h, key, access, |obj| {
                 obj.restore_list(&elems);
                 obj.expire_at = expire_at;
@@ -911,15 +962,7 @@ fn restore_key(
                 });
             }
         }
-        5 => {
-            let n = take_u32(&mut buf)? as usize;
-            let mut members = Vec::with_capacity(n);
-            for _ in 0..n {
-                members.push(take_bytes(&mut buf)?);
-            }
-            if !buf.is_empty() {
-                return Err("ERR DUMP payload version or checksum are wrong".into());
-            }
+        ParsedRestore::Set(members) => {
             let _ = g.with_set(h, key, access, |obj| {
                 obj.restore_set(&members);
                 obj.expire_at = expire_at;
@@ -935,11 +978,7 @@ fn restore_key(
                 });
             }
         }
-        6 => {
-            let snap = read_stream_dump(&mut buf)?;
-            if !buf.is_empty() {
-                return Err("ERR DUMP payload version or checksum are wrong".into());
-            }
+        ParsedRestore::Stream(snap) => {
             let _ = g.with_stream(h, key, access, |obj| {
                 obj.restore_stream(&snap);
                 obj.expire_at = expire_at;
@@ -967,7 +1006,6 @@ fn restore_key(
                 });
             }
         }
-        _ => return Err("ERR DUMP payload version or checksum are wrong".into()),
     }
     Ok(ops)
 }
@@ -1063,29 +1101,29 @@ fn read_stream_dump(buf: &mut &[u8]) -> Result<StreamSnap, String> {
     let recorded_first_entry_id = (take_u64(buf)?, take_u64(buf)?);
     let entries_added = take_u64(buf)?;
     let num_entries = take_u32(buf)? as usize;
-    let mut entries = Vec::with_capacity(num_entries);
+    let mut entries = bounded_vec(num_entries, buf.len(), 20, "restore stream entries")?;
     for _ in 0..num_entries {
         let id = (take_u64(buf)?, take_u64(buf)?);
         let nf = take_u32(buf)? as usize;
-        let mut fields = Vec::with_capacity(nf);
+        let mut fields = bounded_vec(nf, buf.len(), 8, "restore stream fields")?;
         for _ in 0..nf {
             fields.push((take_bytes(buf)?, take_bytes(buf)?));
         }
         entries.push((id, fields));
     }
     let num_groups = take_u32(buf)? as usize;
-    let mut groups = Vec::with_capacity(num_groups);
+    let mut groups = bounded_vec(num_groups, buf.len(), 36, "restore stream groups")?;
     for _ in 0..num_groups {
         let name = take_bytes(buf)?;
         let last_delivered_id = (take_u64(buf)?, take_u64(buf)?);
         let entries_read = take_u64(buf)?;
         let nc = take_u32(buf)? as usize;
-        let mut consumers = Vec::with_capacity(nc);
+        let mut consumers = bounded_vec(nc, buf.len(), 20, "restore stream consumers")?;
         for _ in 0..nc {
             consumers.push((take_bytes(buf)?, take_u64(buf)?, take_u64(buf)?));
         }
         let np = take_u32(buf)? as usize;
-        let mut pel = Vec::with_capacity(np);
+        let mut pel = bounded_vec(np, buf.len(), 36, "restore stream pel")?;
         for _ in 0..np {
             let id = (take_u64(buf)?, take_u64(buf)?);
             let cname = take_bytes(buf)?;
@@ -1109,4 +1147,41 @@ fn read_stream_dump(buf: &mut &[u8]) -> Result<StreamSnap, String> {
         entries,
         groups,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crc_payload(mut body: Vec<u8>) -> Vec<u8> {
+        let crc = crc32c(&body);
+        body.extend_from_slice(&crc.to_le_bytes());
+        body
+    }
+
+    #[test]
+    fn restore_payload_rejects_crafted_element_counts() {
+        for tag in [2u8, 3, 4, 5] {
+            let mut body = Vec::new();
+            body.extend_from_slice(DUMP_MAGIC);
+            body.push(DUMP_VER);
+            body.push(tag);
+            body.extend_from_slice(&0x7fff_ffffu32.to_le_bytes());
+            let err = parse_restore_payload(&crc_payload(body), 0).err().unwrap();
+            assert!(
+                err.contains("exceeds remaining payload"),
+                "tag={tag} err={err}"
+            );
+        }
+
+        // Tag 6 (stream) with huge num_entries.
+        let mut body = Vec::new();
+        body.extend_from_slice(DUMP_MAGIC);
+        body.push(DUMP_VER);
+        body.push(6);
+        body.extend_from_slice(&[0u8; 56]); // 7 * u64 header fields
+        body.extend_from_slice(&0x7fff_ffffu32.to_le_bytes());
+        let err = parse_restore_payload(&crc_payload(body), 0).err().unwrap();
+        assert!(err.contains("exceeds remaining payload"), "err={err}");
+    }
 }

@@ -175,8 +175,10 @@ impl Parser {
         if let Some(stripped) = line.strip_suffix(b"\r") {
             line = stripped;
         }
-        split_args(line, &mut self.scratch, &mut self.args)
-            .map_err(|_| err("unbalanced quotes in request"))?;
+        split_args(line, &mut self.scratch, &mut self.args).map_err(|msg| {
+            self.reset();
+            err(msg)
+        })?;
         if self.args.is_empty() {
             Ok(Parsed::Empty { consumed: nl + 1 })
         } else {
@@ -232,7 +234,7 @@ fn split_args(
     line: &[u8],
     scratch: &mut Vec<u8>,
     args: &mut Vec<(usize, usize)>,
-) -> Result<(), ()> {
+) -> Result<(), &'static str> {
     scratch.clear();
     args.clear();
     let n = line.len();
@@ -249,7 +251,7 @@ fn split_args(
         loop {
             if in_dq {
                 if i == n {
-                    return Err(());
+                    return Err("unbalanced quotes in request");
                 }
                 let c = line[i];
                 if c == b'\\'
@@ -273,7 +275,7 @@ fn split_args(
                 } else if c == b'"' {
                     // A closing quote must be followed by a space or the end of the line.
                     if i + 1 < n && !is_space(line[i + 1]) {
-                        return Err(());
+                        return Err("unbalanced quotes in request");
                     }
                     i += 1;
                     break;
@@ -283,7 +285,7 @@ fn split_args(
                 }
             } else if in_sq {
                 if i == n {
-                    return Err(());
+                    return Err("unbalanced quotes in request");
                 }
                 let c = line[i];
                 if c == b'\\' && i + 1 < n && line[i + 1] == b'\'' {
@@ -291,7 +293,7 @@ fn split_args(
                     i += 2;
                 } else if c == b'\'' {
                     if i + 1 < n && !is_space(line[i + 1]) {
-                        return Err(());
+                        return Err("unbalanced quotes in request");
                     }
                     i += 1;
                     break;
@@ -304,7 +306,8 @@ fn split_args(
                     break;
                 }
                 match line[i] {
-                    b' ' | b'\n' | b'\r' | b'\t' | 0 => break,
+                    b' ' | b'\n' | b'\r' | b'\t' => break,
+                    0 => return Err("invalid inline request"),
                     b'"' => in_dq = true,
                     b'\'' => in_sq = true,
                     c => scratch.push(c),
@@ -463,5 +466,28 @@ mod tests {
         let buf = b"*2\r\n$3\r\nSET\r\n$1000\r\nab";
         assert_eq!(p.parse(buf, &lim).unwrap(), Parsed::Incomplete);
         assert_eq!(p.needed(), 13 + 7 + 1000 + 2);
+    }
+
+    #[test]
+    fn inline_nul_bytes_do_not_loop_and_quoted_nul_is_preserved() {
+        let lim = Limits::default();
+        let mut p = Parser::new();
+        assert_eq!(
+            p.parse(b"\x00\n", &lim),
+            Err(ProtocolError("invalid inline request".into()))
+        );
+        let mut p = Parser::new();
+        assert_eq!(
+            p.parse(b"PING \x00\r\n", &lim),
+            Err(ProtocolError("invalid inline request".into()))
+        );
+        assert_eq!(
+            parse_all(b"\"a\x00b\"\r\n", 1).unwrap(),
+            vec![vec![b"a\x00b".to_vec()]]
+        );
+        assert_eq!(
+            parse_all(b"SET k \"a\\x00b\"\r\n", 2).unwrap(),
+            vec![vec![b"SET".to_vec(), b"k".to_vec(), b"a\x00b".to_vec()]]
+        );
     }
 }

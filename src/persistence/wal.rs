@@ -5,17 +5,22 @@
 //! warning. A checksum mismatch with more bytes after the frame is corruption and fails the boot.
 
 use super::crc::crc32c;
+use super::{
+    bounded_vec, create_exclusive_temp, ensure_secure_dir, open_append_secure, reject_symlink,
+    unique_tmp_path,
+};
 use crate::config::AppendFsync;
+use crate::store::entry::MAX_KEY_LEN;
 use crate::store::{Db, Entry};
 use parking_lot::{Condvar, Mutex};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use tracing::warn;
+use tracing::{error, warn};
 
 const OP_SET: u8 = 1;
 const OP_DEL: u8 = 2;
@@ -194,7 +199,7 @@ pub enum WalOp {
 enum Req {
     Frame {
         bytes: Vec<u8>,
-        ack: Option<mpsc::Sender<()>>,
+        ack: Option<mpsc::Sender<Result<(), String>>>,
     },
     Rotate {
         ack: mpsc::Sender<Result<Option<(PathBuf, u64)>, String>>,
@@ -218,15 +223,16 @@ pub struct Wal {
     pending: Arc<AtomicU64>,
     size: Arc<AtomicU64>,
     next_pre_seq: Arc<AtomicU64>,
+    io_error: Arc<AtomicBool>,
 }
 
 impl Wal {
-    pub fn open(path: PathBuf, mode: AppendFsync) -> std::io::Result<Self> {
+    pub fn open(path: PathBuf, mode: AppendFsync) -> Result<Self, String> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            ensure_secure_dir(dir)?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
-        let size = file.metadata()?.len();
+        let file = open_append_secure(&path)?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
         let max_pre = find_pre_wal_files(&path)
             .into_iter()
             .map(|(_, seq)| seq)
@@ -236,6 +242,7 @@ impl Wal {
         let pending = Arc::new(AtomicU64::new(0));
         let size_atom = Arc::new(AtomicU64::new(size));
         let mode = Arc::new(AtomicU8::new(mode as u8));
+        let io_error = Arc::new(AtomicBool::new(false));
         let queue = Arc::new(Mutex::new(QueueState {
             reqs: Vec::with_capacity(256),
             waiting: false,
@@ -248,15 +255,16 @@ impl Wal {
         let size_bg = Arc::clone(&size_atom);
         let mode_bg = Arc::clone(&mode);
         let seq_bg = Arc::clone(&next_pre_seq);
+        let err_bg = Arc::clone(&io_error);
         let path_bg = path.clone();
         let thread = std::thread::Builder::new()
             .name("crabcache-wal".into())
             .spawn(move || {
                 writer(
-                    queue_bg, wake_bg, file, path_bg, mode_bg, pending_bg, size_bg, seq_bg,
+                    queue_bg, wake_bg, file, path_bg, mode_bg, pending_bg, size_bg, seq_bg, err_bg,
                 )
             })
-            .map_err(std::io::Error::other)?;
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             path,
             queue,
@@ -266,7 +274,12 @@ impl Wal {
             pending,
             size: size_atom,
             next_pre_seq,
+            io_error,
         })
+    }
+
+    pub fn has_io_error(&self) -> bool {
+        self.io_error.load(Relaxed)
     }
 
     pub fn set_mode(&self, mode: AppendFsync) {
@@ -287,7 +300,12 @@ impl Wal {
 
     /// Enqueues an already-encoded frame without holding any I/O lock.
     /// `always` waits until this batch has been `fsync`ed.
-    pub fn log_frame(&self, frame: Vec<u8>) {
+    #[cfg(test)]
+    pub(crate) fn close_writer_for_test(&self) {
+        self.queue.lock().closed = true;
+    }
+
+    pub fn log_frame(&self, frame: Vec<u8>) -> Result<(), String> {
         let mode = AppendFsync::from_u8(self.mode.load(Relaxed));
         let (ack_tx, ack_rx) = if mode == AppendFsync::Always {
             let (tx, rx) = mpsc::channel();
@@ -299,7 +317,7 @@ impl Wal {
             let mut state = self.queue.lock();
             if state.closed {
                 warn!("wal writer is gone; mutation was not logged");
-                return;
+                return Err("wal writer is gone".to_string());
             }
             state.reqs.push(Req::Frame {
                 bytes: frame,
@@ -315,8 +333,11 @@ impl Wal {
             self.wake.notify_one();
         }
         if let Some(rx) = ack_rx {
-            let _ = rx.recv();
+            return rx
+                .recv()
+                .map_err(|_| "wal writer dropped ack".to_string())?;
         }
+        Ok(())
     }
 
     /// Rotates the active WAL file to an immutable pre-snapshot segment (`*.pre.<seq>`) so the
@@ -401,13 +422,14 @@ fn writer(
     pending: Arc<AtomicU64>,
     size: Arc<AtomicU64>,
     next_pre_seq: Arc<AtomicU64>,
+    io_error: Arc<AtomicBool>,
 ) {
     let mut last_sync = Instant::now();
     let mut unsynced: u64 = 0;
     let mut needs_dir_sync = false;
     let mut batch: Vec<Req> = Vec::with_capacity(256);
     let mut write_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
-    let mut pending_acks: Vec<mpsc::Sender<()>> = Vec::new();
+    let mut pending_acks: Vec<mpsc::Sender<Result<(), String>>> = Vec::new();
     loop {
         {
             let mut state = queue.lock();
@@ -432,13 +454,23 @@ fn writer(
                     && unsynced > 0
                     && last_sync.elapsed() >= Duration::from_secs(1)
                 {
-                    let _ = file.sync_all();
-                    unsynced = 0;
-                    pending.store(0, Relaxed);
-                    last_sync = Instant::now();
+                    match file.sync_all() {
+                        Ok(()) => {
+                            unsynced = 0;
+                            pending.store(0, Relaxed);
+                            last_sync = Instant::now();
+                        }
+                        Err(e) => {
+                            error!(error = %e, "wal periodic fsync failed");
+                            io_error.store(true, Relaxed);
+                        }
+                    }
                 }
                 if closed {
-                    let _ = file.sync_all();
+                    if let Err(e) = file.sync_all() {
+                        error!(error = %e, "wal shutdown fsync failed");
+                        io_error.store(true, Relaxed);
+                    }
                     break;
                 }
                 continue;
@@ -467,6 +499,7 @@ fn writer(
                             &size,
                             &mut last_sync,
                             &mut needs_dir_sync,
+                            &io_error,
                         );
                     }
                 }
@@ -482,6 +515,7 @@ fn writer(
                         &size,
                         &mut last_sync,
                         &mut needs_dir_sync,
+                        &io_error,
                     );
                     let result = rotate_active_file(
                         &mut file,
@@ -509,19 +543,30 @@ fn writer(
             &size,
             &mut last_sync,
             &mut needs_dir_sync,
+            &io_error,
         );
         let mode_now = AppendFsync::from_u8(mode.load(Relaxed));
         if mode_now == AppendFsync::EverySec
             && unsynced > 0
             && last_sync.elapsed() >= Duration::from_secs(1)
         {
-            let _ = file.sync_all();
-            unsynced = 0;
-            pending.store(0, Relaxed);
-            last_sync = Instant::now();
+            match file.sync_all() {
+                Ok(()) => {
+                    unsynced = 0;
+                    pending.store(0, Relaxed);
+                    last_sync = Instant::now();
+                }
+                Err(e) => {
+                    error!(error = %e, "wal periodic fsync failed");
+                    io_error.store(true, Relaxed);
+                }
+            }
         }
         if shutdown {
-            let _ = file.sync_all();
+            if let Err(e) = file.sync_all() {
+                error!(error = %e, "wal shutdown fsync failed");
+                io_error.store(true, Relaxed);
+            }
             break;
         }
     }
@@ -532,39 +577,62 @@ fn flush_writes(
     file: &mut File,
     path: &Path,
     write_buf: &mut Vec<u8>,
-    pending_acks: &mut Vec<mpsc::Sender<()>>,
+    pending_acks: &mut Vec<mpsc::Sender<Result<(), String>>>,
     sync_each: bool,
     unsynced: &mut u64,
     pending: &AtomicU64,
     size: &AtomicU64,
     last_sync: &mut Instant,
     needs_dir_sync: &mut bool,
+    io_error: &AtomicBool,
 ) {
+    let mut err_msg: Option<String> = None;
     if !write_buf.is_empty() {
         let len = write_buf.len() as u64;
-        if file.write_all(write_buf).is_ok() {
-            *unsynced += len;
-            size.fetch_add(len, Relaxed);
-            pending.store(*unsynced, Relaxed);
+        match file.write_all(write_buf) {
+            Ok(()) => {
+                *unsynced += len;
+                size.fetch_add(len, Relaxed);
+                pending.store(*unsynced, Relaxed);
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                error!(error = %msg, "wal write failed");
+                io_error.store(true, Relaxed);
+                err_msg = Some(msg);
+            }
         }
         write_buf.clear();
     }
-    if !pending_acks.is_empty() || (sync_each && *unsynced > 0) {
-        let _ = file.sync_all();
-        if *needs_dir_sync {
-            if let Some(dir) = path.parent()
-                && let Ok(dir_file) = File::open(dir)
-            {
-                let _ = dir_file.sync_all();
+    if err_msg.is_none() && (!pending_acks.is_empty() || (sync_each && *unsynced > 0)) {
+        match file.sync_all() {
+            Ok(()) => {
+                if *needs_dir_sync {
+                    if let Some(dir) = path.parent()
+                        && let Ok(dir_file) = File::open(dir)
+                    {
+                        let _ = dir_file.sync_all();
+                    }
+                    *needs_dir_sync = false;
+                }
+                *unsynced = 0;
+                pending.store(0, Relaxed);
+                *last_sync = Instant::now();
             }
-            *needs_dir_sync = false;
+            Err(e) => {
+                let msg = e.to_string();
+                error!(error = %msg, "wal fsync failed");
+                io_error.store(true, Relaxed);
+                err_msg = Some(msg);
+            }
         }
-        *unsynced = 0;
-        pending.store(0, Relaxed);
-        *last_sync = Instant::now();
     }
+    let ack_result = match err_msg {
+        Some(msg) => Err(msg),
+        None => Ok(()),
+    };
     for ack in pending_acks.drain(..) {
-        let _ = ack.send(());
+        let _ = ack.send(ack_result.clone());
     }
 }
 
@@ -589,11 +657,7 @@ fn rotate_active_file(
     let seq = next_pre_seq.fetch_add(1, Relaxed);
     let pre = pre_wal_path(path, seq);
     std::fs::rename(path, &pre).map_err(|e| e.to_string())?;
-    *file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|e| e.to_string())?;
+    *file = open_append_secure(path)?;
     *needs_dir_sync = true;
     *unsynced = 0;
     pending.store(0, Relaxed);
@@ -639,8 +703,9 @@ fn find_pre_wal_files(wal_path: &Path) -> Vec<(PathBuf, u64)> {
 }
 
 fn compact_pre_file(pre_path: &Path, min_epoch: u64) -> Result<(), String> {
+    reject_symlink(pre_path)?;
     let mut input = File::open(pre_path).map_err(|e| e.to_string())?;
-    let tmp = pre_path.with_extension(format!("tmp.{}", std::process::id()));
+    let tmp = unique_tmp_path(pre_path, "compact");
     let mut out: Option<BufWriter<File>> = None;
     let mut kept_any = false;
     match read_frames(&mut input, |epoch, raw| {
@@ -648,7 +713,7 @@ fn compact_pre_file(pre_path: &Path, min_epoch: u64) -> Result<(), String> {
             let writer = match &mut out {
                 Some(w) => w,
                 None => {
-                    let f = File::create(&tmp).map_err(|e| e.to_string())?;
+                    let f = create_exclusive_temp(&tmp).map_err(|e| e.to_string())?;
                     out.insert(BufWriter::with_capacity(256 * 1024, f))
                 }
             };
@@ -667,11 +732,27 @@ fn compact_pre_file(pre_path: &Path, min_epoch: u64) -> Result<(), String> {
     }
     if kept_any {
         let mut writer = out.expect("writer created when kept_any is true");
-        writer.flush().map_err(|e| e.to_string())?;
-        let file = writer.into_inner().map_err(|e| e.error().to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
+        if let Err(e) = writer.flush() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+        let file = match writer.into_inner() {
+            Ok(f) => f,
+            Err(e) => {
+                let msg = e.error().to_string();
+                let _ = std::fs::remove_file(&tmp);
+                return Err(msg);
+            }
+        };
+        if let Err(e) = file.sync_all() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
         drop(file);
-        std::fs::rename(&tmp, pre_path).map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::rename(&tmp, pre_path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
     } else {
         std::fs::remove_file(pre_path).map_err(|e| e.to_string())?;
     }
@@ -754,6 +835,7 @@ pub fn replay(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
 }
 
 fn replay_one(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
+    reject_symlink(path)?;
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let read = read_frames(&mut file, |epoch, raw| {
         if epoch < min_epoch {
@@ -887,7 +969,7 @@ pub fn apply_op(db: &Db, op: WalOp) {
         }
         WalOp::Flush => db.flush(),
         WalOp::PrefixDel { prefix } => {
-            db.prefixes.bump_generation(&prefix);
+            let _ = db.prefixes.bump_generation(&prefix);
         }
         WalOp::SwSet {
             key,
@@ -1529,7 +1611,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
     body = &body[1..];
     match op {
         OP_SET => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let expire_at = take_u64(&mut body)?;
             let value = take_bytes(&mut body)?;
             Ok(WalOp::Set {
@@ -1539,23 +1621,23 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_DEL => Ok(WalOp::Del {
-            key: take_bytes(&mut body)?,
+            key: take_key(&mut body)?,
         }),
         OP_EXPIRE => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let expire_at = take_u64(&mut body)?;
             Ok(WalOp::Expire { key, expire_at })
         }
         OP_RENAME => {
-            let from = take_bytes(&mut body)?;
-            let to = take_bytes(&mut body)?;
+            let from = take_key(&mut body)?;
+            let to = take_key(&mut body)?;
             Ok(WalOp::Rename { from, to })
         }
         OP_FLUSH => Ok(WalOp::Flush),
         OP_HSET => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut fields = Vec::with_capacity(n);
+            let mut fields = bounded_vec(n, body.len(), 16, "wal hset fields")?;
             for _ in 0..n {
                 let name = take_bytes(&mut body)?;
                 let value = take_bytes(&mut body)?;
@@ -1565,18 +1647,18 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             Ok(WalOp::HashSet { key, fields })
         }
         OP_HDEL => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut fields = Vec::with_capacity(n);
+            let mut fields = bounded_vec(n, body.len(), 4, "wal hdel fields")?;
             for _ in 0..n {
                 fields.push(take_bytes(&mut body)?);
             }
             Ok(WalOp::HashDel { key, fields })
         }
         OP_ZADD => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut members = Vec::with_capacity(n);
+            let mut members = bounded_vec(n, body.len(), 12, "wal zadd members")?;
             for _ in 0..n {
                 let member = take_bytes(&mut body)?;
                 let bits = take_u64(&mut body)?;
@@ -1585,9 +1667,9 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             Ok(WalOp::ZAdd { key, members })
         }
         OP_ZREM => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut members = Vec::with_capacity(n);
+            let mut members = bounded_vec(n, body.len(), 4, "wal zrem members")?;
             for _ in 0..n {
                 members.push(take_bytes(&mut body)?);
             }
@@ -1597,7 +1679,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             prefix: take_bytes(&mut body)?,
         }),
         OP_SW_SET => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let value = take_bytes(&mut body)?;
             let soft_expire_at = take_u64(&mut body)?;
             let hard_expire_at = take_u64(&mut body)?;
@@ -1611,10 +1693,10 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_LPUSH => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let left = take_u8(&mut body)? != 0;
             let n = take_u32(&mut body)? as usize;
-            let mut elements = Vec::with_capacity(n);
+            let mut elements = bounded_vec(n, body.len(), 4, "wal lpush elements")?;
             for _ in 0..n {
                 elements.push(take_bytes(&mut body)?);
             }
@@ -1625,13 +1707,13 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_LPOP => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let left = take_u8(&mut body)? != 0;
             let count = take_u32(&mut body)? as usize;
             Ok(WalOp::ListPop { key, left, count })
         }
         OP_LSET => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let index = take_u64(&mut body)? as i64;
             let element = take_bytes(&mut body)?;
             Ok(WalOp::ListSet {
@@ -1641,7 +1723,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_LREM => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let count = take_u64(&mut body)? as i64;
             let element = take_bytes(&mut body)?;
             Ok(WalOp::ListRem {
@@ -1651,31 +1733,31 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_LTRIM => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let start = take_u64(&mut body)? as i64;
             let stop = take_u64(&mut body)? as i64;
             Ok(WalOp::ListTrim { key, start, stop })
         }
         OP_SADD => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut members = Vec::with_capacity(n);
+            let mut members = bounded_vec(n, body.len(), 4, "wal sadd members")?;
             for _ in 0..n {
                 members.push(take_bytes(&mut body)?);
             }
             Ok(WalOp::SetAdd { key, members })
         }
         OP_SREM => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut members = Vec::with_capacity(n);
+            let mut members = bounded_vec(n, body.len(), 4, "wal srem members")?;
             for _ in 0..n {
                 members.push(take_bytes(&mut body)?);
             }
             Ok(WalOp::SetRem { key, members })
         }
         OP_XADD => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let ms = take_u64(&mut body)?;
             let seq = take_u64(&mut body)?;
             let has_maxlen = take_u8(&mut body)? != 0;
@@ -1685,7 +1767,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
                 None
             };
             let n = take_u32(&mut body)? as usize;
-            let mut fields = Vec::with_capacity(n);
+            let mut fields = bounded_vec(n, body.len(), 8, "wal xadd fields")?;
             for _ in 0..n {
                 let f = take_bytes(&mut body)?;
                 let v = take_bytes(&mut body)?;
@@ -1699,9 +1781,9 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_XDEL => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut ids = Vec::with_capacity(n);
+            let mut ids = bounded_vec(n, body.len(), 16, "wal xdel ids")?;
             for _ in 0..n {
                 let ms = take_u64(&mut body)?;
                 let seq = take_u64(&mut body)?;
@@ -1710,12 +1792,12 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             Ok(WalOp::StreamDel { key, ids })
         }
         OP_XTRIM => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let maxlen = take_u64(&mut body)? as usize;
             Ok(WalOp::StreamTrim { key, maxlen })
         }
         OP_XGROUP_CREATE => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let group = take_bytes(&mut body)?;
             let ms = take_u64(&mut body)?;
             let seq = take_u64(&mut body)?;
@@ -1728,7 +1810,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_XGROUP_SETID => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let group = take_bytes(&mut body)?;
             let ms = take_u64(&mut body)?;
             let seq = take_u64(&mut body)?;
@@ -1739,12 +1821,12 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_XGROUP_DESTROY => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let group = take_bytes(&mut body)?;
             Ok(WalOp::StreamGroupDestroy { key, group })
         }
         OP_XGROUP_CREATECONSUMER => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let group = take_bytes(&mut body)?;
             let consumer = take_bytes(&mut body)?;
             let now_ms = take_u64(&mut body)?;
@@ -1756,7 +1838,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_XGROUP_DELCONSUMER => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let group = take_bytes(&mut body)?;
             let consumer = take_bytes(&mut body)?;
             Ok(WalOp::StreamGroupDelConsumer {
@@ -1766,7 +1848,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_XREADGROUP => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let group = take_bytes(&mut body)?;
             let consumer = take_bytes(&mut body)?;
             let last_ms = take_u64(&mut body)?;
@@ -1774,7 +1856,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             let noack = take_u8(&mut body)? != 0;
             let now_ms = take_u64(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut ids = Vec::with_capacity(n);
+            let mut ids = bounded_vec(n, body.len(), 16, "wal xreadgroup ids")?;
             for _ in 0..n {
                 let ms = take_u64(&mut body)?;
                 let seq = take_u64(&mut body)?;
@@ -1791,10 +1873,10 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             })
         }
         OP_XACK => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let group = take_bytes(&mut body)?;
             let n = take_u32(&mut body)? as usize;
-            let mut ids = Vec::with_capacity(n);
+            let mut ids = bounded_vec(n, body.len(), 16, "wal xack ids")?;
             for _ in 0..n {
                 let ms = take_u64(&mut body)?;
                 let seq = take_u64(&mut body)?;
@@ -1803,12 +1885,12 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
             Ok(WalOp::StreamAck { key, group, ids })
         }
         OP_XCLAIM => {
-            let key = take_bytes(&mut body)?;
+            let key = take_key(&mut body)?;
             let group = take_bytes(&mut body)?;
             let consumer = take_bytes(&mut body)?;
             let now_ms = take_u64(&mut body)?;
             let nu = take_u32(&mut body)? as usize;
-            let mut updates = Vec::with_capacity(nu);
+            let mut updates = bounded_vec(nu, body.len(), 32, "wal xclaim updates")?;
             for _ in 0..nu {
                 let ms = take_u64(&mut body)?;
                 let seq = take_u64(&mut body)?;
@@ -1817,7 +1899,7 @@ fn decode_op(mut body: &[u8]) -> Result<WalOp, String> {
                 updates.push(((ms, seq), dtime, dcount));
             }
             let nd = take_u32(&mut body)? as usize;
-            let mut deletes = Vec::with_capacity(nd);
+            let mut deletes = bounded_vec(nd, body.len(), 16, "wal xclaim deletes")?;
             for _ in 0..nd {
                 let ms = take_u64(&mut body)?;
                 let seq = take_u64(&mut body)?;
@@ -1875,6 +1957,19 @@ fn take_bytes(buf: &mut &[u8]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn take_key(buf: &mut &[u8]) -> Result<Vec<u8>, String> {
+    let n = take_u32(buf)? as usize;
+    if n > MAX_KEY_LEN {
+        return Err(format!("wal key length {n} exceeds maximum"));
+    }
+    if buf.len() < n {
+        return Err("wal frame truncated".into());
+    }
+    let bytes = buf[..n].to_vec();
+    *buf = &buf[n..];
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1913,7 +2008,8 @@ mod tests {
                 value: b"v0".to_vec(),
                 expire_at: 0,
             },
-        ));
+        ))
+        .unwrap();
         let rotated = wal.rotate_for_snapshot().unwrap();
         let (pre_path, seq) = rotated.expect("non-empty WAL should rotate");
         assert!(pre_path.exists());
@@ -1926,7 +2022,8 @@ mod tests {
                 value: b"v1".to_vec(),
                 expire_at: 0,
             },
-        ));
+        ))
+        .unwrap();
         drop(wal);
 
         let db_all = Db::new(4, 0, Policy::NoEviction, 5);
@@ -1959,7 +2056,8 @@ mod tests {
                 value: b"stale".to_vec(),
                 expire_at: 0,
             },
-        ));
+        ))
+        .unwrap();
         wal.log_frame(encode_frame(
             2,
             &WalOp::Set {
@@ -1967,7 +2065,8 @@ mod tests {
                 value: b"kept".to_vec(),
                 expire_at: 0,
             },
-        ));
+        ))
+        .unwrap();
         wal.compact(2).unwrap();
         wal.log_frame(encode_frame(
             3,
@@ -1976,7 +2075,8 @@ mod tests {
                 value: b"fresh".to_vec(),
                 expire_at: 0,
             },
-        ));
+        ))
+        .unwrap();
         drop(wal);
 
         let db = Db::new(4, 0, Policy::NoEviction, 5);
@@ -1984,6 +2084,115 @@ mod tests {
         assert_eq!(read_str(&db, b"k:old"), None);
         assert_eq!(read_str(&db, b"k:keep").as_deref(), Some(&b"kept"[..]));
         assert_eq!(read_str(&db, b"k:new").as_deref(), Some(&b"fresh"[..]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_op_rejects_crafted_vec_counts_and_oversized_key() {
+        // OP_HSET with n = 0x7fff_ffff in tiny buffer.
+        let mut buf = vec![OP_HSET];
+        put_bytes(&mut buf, b"h");
+        buf.extend_from_slice(&0x7fff_ffffu32.to_le_bytes());
+        assert!(decode_op(&buf).is_err());
+
+        // OP_XCLAIM with updates nu = 0x7fff_ffff.
+        let mut buf = vec![OP_XCLAIM];
+        put_bytes(&mut buf, b"s");
+        put_bytes(&mut buf, b"g");
+        put_bytes(&mut buf, b"c");
+        buf.extend_from_slice(&0u64.to_le_bytes());
+        buf.extend_from_slice(&0x7fff_ffffu32.to_le_bytes());
+        assert!(decode_op(&buf).is_err());
+
+        // OP_SET with key length > MAX_KEY_LEN.
+        let mut buf = vec![OP_SET];
+        buf.extend_from_slice(&((MAX_KEY_LEN as u32) + 1).to_le_bytes());
+        buf.extend_from_slice(&[0u8; 16]);
+        let err = decode_op(&buf).unwrap_err();
+        assert!(err.contains("key length"), "err={err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wal_creates_0600_files_and_rejects_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_wal_dir("perm-symlink");
+        let wal_path = dir.join("appendonly.wal");
+        let wal = Wal::open(wal_path.clone(), AppendFsync::EverySec).unwrap();
+        let mode = std::fs::metadata(&wal_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(wal);
+
+        let link_path = dir.join("link.wal");
+        std::os::unix::fs::symlink(&wal_path, &link_path).unwrap();
+        let err = match Wal::open(link_path.clone(), AppendFsync::EverySec) {
+            Ok(_) => panic!("Wal::open unexpectedly succeeded on symlink"),
+            Err(e) => e,
+        };
+        assert!(err.contains("symlink"), "err={err}");
+        let db = Db::new(4, 0, Policy::NoEviction, 5);
+        let err = replay(&link_path, &db, 0).unwrap_err();
+        assert!(err.contains("symlink"), "err={err}");
+
+        // Existing overly-permissive dir (0o755) and WAL file (0o644) are tightened on open.
+        let loose_dir = temp_wal_dir("tighten-perms");
+        std::fs::set_permissions(&loose_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let loose_wal = loose_dir.join("appendonly.wal");
+        std::fs::write(&loose_wal, b"").unwrap();
+        std::fs::set_permissions(&loose_wal, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let wal2 = Wal::open(loose_wal.clone(), AppendFsync::EverySec).unwrap();
+        assert_eq!(
+            std::fs::metadata(&loose_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&loose_wal).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(wal2);
+        let _ = std::fs::remove_dir_all(&loose_dir);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wal_flush_propagates_write_error_and_sets_io_error() {
+        let dir = temp_wal_dir("write-err");
+        let wal_path = dir.join("ro.wal");
+        std::fs::write(&wal_path, b"").unwrap();
+        // Open read-only so write_all fails inside flush_writes.
+        let mut ro_file = std::fs::OpenOptions::new()
+            .read(true)
+            .open(&wal_path)
+            .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut write_buf = b"frame-bytes".to_vec();
+        let mut pending_acks = vec![tx];
+        let mut unsynced = 0u64;
+        let pending = AtomicU64::new(0);
+        let size = AtomicU64::new(0);
+        let mut last_sync = Instant::now();
+        let mut needs_dir_sync = false;
+        let io_error = AtomicBool::new(false);
+
+        flush_writes(
+            &mut ro_file,
+            &wal_path,
+            &mut write_buf,
+            &mut pending_acks,
+            true,
+            &mut unsynced,
+            &pending,
+            &size,
+            &mut last_sync,
+            &mut needs_dir_sync,
+            &io_error,
+        );
+
+        assert!(io_error.load(Relaxed));
+        assert!(rx.recv().unwrap().is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
