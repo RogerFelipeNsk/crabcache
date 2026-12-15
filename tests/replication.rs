@@ -682,3 +682,179 @@ fn slaveof_alias_writable_replica_wait_timeout_and_backlog_overflow() {
         "expected +FULLRESYNC on evicted offset, got {text}"
     );
 }
+
+#[test]
+fn tls_and_masterauth_replication_roundtrip() {
+    use clap::Parser;
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+
+    let dir = std::env::temp_dir().join(format!(
+        "crabcache-repl-tls-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut ca_params = CertificateParams::new(vec!["CrabCache Repl CA".into()]).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_key = KeyPair::generate().unwrap();
+    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+
+    let srv_params = CertificateParams::new(vec!["127.0.0.1".into(), "localhost".into()]).unwrap();
+    let srv_key = KeyPair::generate().unwrap();
+    let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key).unwrap();
+
+    let cli_params = CertificateParams::new(vec!["replica.crabcache.local".into()]).unwrap();
+    let cli_key = KeyPair::generate().unwrap();
+    let cli_cert = cli_params.signed_by(&cli_key, &ca_cert, &ca_key).unwrap();
+
+    let ca_path = dir.join("ca.pem");
+    let srv_cert_path = dir.join("srv.pem");
+    let srv_key_path = dir.join("srv.key");
+    let cli_cert_path = dir.join("cli.pem");
+    let cli_key_path = dir.join("cli.key");
+    std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+    std::fs::write(&srv_cert_path, srv_cert.pem()).unwrap();
+    std::fs::write(&srv_key_path, srv_key.serialize_pem()).unwrap();
+    std::fs::write(&cli_cert_path, cli_cert.pem()).unwrap();
+    std::fs::write(&cli_key_path, cli_key.serialize_pem()).unwrap();
+
+    // Enabling tls-replication without a CA file must fail cleanly during Shared::try_new.
+    let bad_cfg = crabcache::config::Config::parse_from([
+        "crabcache",
+        "--port",
+        "0",
+        "--threads",
+        "2",
+        "--tls-replication",
+        "true",
+    ]);
+    assert!(crabcache::commands::Shared::try_new(bad_cfg).is_err());
+
+    let plain_port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let tls_port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+
+    let primary_cfg = crabcache::config::Config::parse_from([
+        "crabcache",
+        "--port",
+        &plain_port.to_string(),
+        "--threads",
+        "2",
+        "--shards",
+        "16",
+        "--requirepass",
+        "replpass",
+        "--tls-port",
+        &tls_port.to_string(),
+        "--tls-cert-file",
+        srv_cert_path.to_str().unwrap(),
+        "--tls-key-file",
+        srv_key_path.to_str().unwrap(),
+        "--tls-ca-cert-file",
+        ca_path.to_str().unwrap(),
+    ]);
+    let (p_addr_tx, p_addr_rx) = std::sync::mpsc::channel();
+    let (p_stop_tx, p_stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let p_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let server = crabcache::server::Server::bind(primary_cfg)
+                .await
+                .expect("bind primary");
+            p_addr_tx
+                .send((
+                    server.tcp_local_addr().unwrap().unwrap(),
+                    server.tls_local_addr().unwrap().unwrap(),
+                ))
+                .unwrap();
+            server
+                .run(async {
+                    let _ = p_stop_rx.await;
+                })
+                .await;
+        });
+    });
+    let (p_tcp_addr, p_tls_addr) = p_addr_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut p_con = redis::Client::open(format!("redis://:replpass@{p_tcp_addr}/"))
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let _: () = p_con.set("tls:before", "v1").unwrap();
+
+    let replica = TestServer::start(&[
+        "--masterauth",
+        "replpass",
+        "--tls-replication",
+        "true",
+        "--tls-ca-cert-file",
+        ca_path.to_str().unwrap(),
+        "--tls-cert-file",
+        cli_cert_path.to_str().unwrap(),
+        "--tls-key-file",
+        cli_key_path.to_str().unwrap(),
+        "--replicaof",
+        &format!("127.0.0.1:{}", p_tls_addr.port()),
+    ]);
+    let mut r_con = replica.client();
+
+    // Redacted masterauth & active tls-replication via CONFIG GET.
+    let cfg_vals: Vec<String> = redis::cmd("CONFIG")
+        .arg("GET")
+        .arg("masterauth")
+        .query(&mut r_con)
+        .unwrap();
+    assert_eq!(cfg_vals, vec!["masterauth", "********"]);
+    let tls_vals: Vec<String> = redis::cmd("CONFIG")
+        .arg("GET")
+        .arg("tls-replication")
+        .query(&mut r_con)
+        .unwrap();
+    assert_eq!(tls_vals, vec!["tls-replication", "yes"]);
+
+    wait_until(Duration::from_secs(10), || {
+        field_str(&info_repl(&mut r_con), "master_link_status") == "up"
+    });
+    assert_eq!(r_con.get::<_, String>("tls:before").unwrap(), "v1");
+
+    // Live streamed mutation over mTLS replication link.
+    let _: () = p_con.set("tls:streamed", "v2").unwrap();
+    let acked: i64 = redis::cmd("WAIT")
+        .arg(1)
+        .arg(5000)
+        .query(&mut p_con)
+        .unwrap();
+    assert_eq!(acked, 1);
+    assert_eq!(r_con.get::<_, String>("tls:streamed").unwrap(), "v2");
+
+    drop(p_con);
+    drop(r_con);
+    drop(replica);
+    let _ = p_stop_tx.send(());
+    let _ = p_thread.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn read_only_replica_rejects_migrate() {
+    let primary = TestServer::start(&[]);
+    let replica = TestServer::start(&["--replicaof", &primary.addr.to_string()]);
+    let mut raw_r = replica.raw();
+
+    let reply = raw_r.cmd(&[b"MIGRATE", b"127.0.0.1", b"6379", b"k1", b"0", b"1000"]);
+    assert_eq!(
+        reply,
+        b"-READONLY You can't write against a read only replica.\r\n"
+    );
+}

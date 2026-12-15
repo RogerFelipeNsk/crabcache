@@ -1544,3 +1544,355 @@ fn blpop_and_brpop_async_wakeup_and_timeout() {
     got.sort();
     assert_eq!(got, vec!["one", "three", "two"]);
 }
+
+#[test]
+fn inline_nul_rejects_unquoted_and_preserves_quoted() {
+    let srv = TestServer::start(&[]);
+
+    let mut raw = srv.raw();
+    raw.send(b"\x00\n");
+    assert_eq!(
+        raw.read_reply().unwrap(),
+        b"-ERR Protocol error: invalid inline request\r\n"
+    );
+    assert!(raw.is_closed());
+
+    let mut raw = srv.raw();
+    raw.send(b"PING \x00\r\n");
+    assert_eq!(
+        raw.read_reply().unwrap(),
+        b"-ERR Protocol error: invalid inline request\r\n"
+    );
+    assert!(raw.is_closed());
+
+    let mut raw = srv.raw();
+    raw.send(b"SET nulkey \"a\\x00b\"\r\nGET nulkey\r\n");
+    assert_eq!(raw.read_reply().unwrap(), b"+OK\r\n");
+    assert_eq!(raw.read_reply().unwrap(), b"$3\r\na\x00b\r\n");
+}
+
+#[test]
+fn client_idle_timeout_config_and_pubsub_blpop_exemptions() {
+    let srv = TestServer::start(&["--timeout", "1"]);
+    let mut con = srv.client();
+
+    let cfg: Vec<String> = redis::cmd("CONFIG")
+        .arg("GET")
+        .arg("timeout")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(cfg, vec!["timeout", "1"]);
+
+    // Normal idle connection closes after ~1s.
+    let mut idle = srv.raw();
+    assert_eq!(idle.cmd(&[b"PING"]), b"+PONG\r\n");
+    std::thread::sleep(Duration::from_millis(1300));
+    assert!(idle.is_closed(), "idle client should close after timeout=1");
+
+    // Idle subscribed PUBSUB client must NOT be disconnected by timeout=1.
+    let mut sub = srv.raw();
+    let sub_reply = sub.cmd(&[b"SUBSCRIBE", b"keepalive"]);
+    assert!(sub_reply.starts_with(b"*3\r\n$9\r\nsubscribe\r\n"));
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(
+        srv.raw().cmd(&[b"PUBLISH", b"keepalive", b"ping"]),
+        b":1\r\n"
+    );
+    let msg = sub.read_reply().expect("pubsub message after idle period");
+    assert!(msg.contains(&b'p'));
+
+    // Blocking BLPOP must NOT be disconnected by timeout=1 while waiting >1s.
+    let url = srv.url();
+    let waiter = std::thread::spawn(move || {
+        let mut c = redis::Client::open(url).unwrap().get_connection().unwrap();
+        redis::cmd("BLPOP")
+            .arg("timeout:list")
+            .arg(2)
+            .query::<Option<(String, String)>>(&mut c)
+            .unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(1300));
+    let mut con = srv.client();
+    let _: i64 = con.rpush("timeout:list", "ok").unwrap();
+    assert_eq!(
+        waiter.join().unwrap(),
+        Some(("timeout:list".to_string(), "ok".to_string()))
+    );
+
+    // CONFIG SET timeout 0 disables idle timeout dynamically.
+    let _: () = redis::cmd("CONFIG")
+        .arg("SET")
+        .arg("timeout")
+        .arg("0")
+        .query(&mut con)
+        .unwrap();
+    let mut stay = srv.raw();
+    assert_eq!(stay.cmd(&[b"PING"]), b"+PONG\r\n");
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(stay.cmd(&[b"PING"]), b"+PONG\r\n");
+}
+
+#[test]
+fn multi_queue_limit_exec_and_client_output_buffer_limit() {
+    // 1. MULTI queued_bytes bounded by client-query-buffer-limit.
+    let srv = TestServer::start(&[
+        "--client-query-buffer-limit",
+        "64kb",
+        "--client-output-buffer-limit",
+        "16kb",
+    ]);
+    let mut raw = srv.raw();
+    let cfg_out = raw.cmd(&[b"CONFIG", b"GET", b"client-output-buffer-limit"]);
+    assert!(
+        String::from_utf8_lossy(&cfg_out).contains("16384"),
+        "unexpected CONFIG GET output: {:?}",
+        String::from_utf8_lossy(&cfg_out)
+    );
+
+    assert_eq!(raw.cmd(&[b"MULTI"]), b"+OK\r\n");
+    let big_val = vec![b'x'; 40_000];
+    assert_eq!(raw.cmd(&[b"SET", b"k1", &big_val]), b"+QUEUED\r\n");
+    let overflow = raw.cmd(&[b"SET", b"k2", &big_val]);
+    assert!(
+        overflow.starts_with(b"-ERR"),
+        "expected overflow -ERR, got {:?}",
+        String::from_utf8_lossy(&overflow)
+    );
+    let exec_err = raw.cmd(&[b"EXEC"]);
+    assert!(
+        exec_err.starts_with(b"-EXECABORT"),
+        "expected EXECABORT after overflow, got {:?}",
+        String::from_utf8_lossy(&exec_err)
+    );
+
+    // 2. Normal MULTI/EXEC works without double-buffering and preserves reply count.
+    assert_eq!(raw.cmd(&[b"MULTI"]), b"+OK\r\n");
+    assert_eq!(raw.cmd(&[b"SET", b"m1", b"v1"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"GET", b"m1"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"DEL", b"m1"]), b"+QUEUED\r\n");
+    assert_eq!(raw.cmd(&[b"EXEC"]), b"*3\r\n+OK\r\n$2\r\nv1\r\n:1\r\n");
+
+    // 3. Exceeding client-output-buffer-limit (16 KiB) closes the connection cleanly.
+    let big_reply_val = vec![b'z'; 20_000];
+    assert_eq!(raw.cmd(&[b"SET", b"big", &big_reply_val]), b"+OK\r\n");
+    raw.send(&Raw::encode(&[b"GET", b"big"]));
+    assert!(
+        raw.is_closed(),
+        "client exceeding output buffer limit must disconnect"
+    );
+
+    // 4. Exceeding output buffer limit mid-EXEC also closes cleanly.
+    let mut raw2 = srv.raw();
+    let chunk = vec![b'y'; 6_000];
+    assert_eq!(raw2.cmd(&[b"SET", b"c1", &chunk]), b"+OK\r\n");
+    assert_eq!(raw2.cmd(&[b"MULTI"]), b"+OK\r\n");
+    for _ in 0..4 {
+        assert_eq!(raw2.cmd(&[b"GET", b"c1"]), b"+QUEUED\r\n");
+    }
+    raw2.send(&Raw::encode(&[b"EXEC"]));
+    assert!(
+        raw2.is_closed(),
+        "EXEC exceeding output buffer limit must disconnect cleanly"
+    );
+    assert_eq!(srv.raw().cmd(&[b"PING"]), b"+PONG\r\n");
+}
+
+#[test]
+fn oversized_glob_patterns_are_rejected() {
+    let srv = TestServer::start(&[]);
+    let mut raw = srv.raw();
+    let long_pat = vec![b'a'; 4097];
+
+    for cmd in [
+        vec![b"KEYS".as_slice(), &long_pat],
+        vec![b"SCAN".as_slice(), b"0", b"MATCH", &long_pat],
+        vec![b"HSCAN".as_slice(), b"h", b"0", b"MATCH", &long_pat],
+        vec![b"SSCAN".as_slice(), b"s", b"0", b"MATCH", &long_pat],
+        vec![b"PSUBSCRIBE".as_slice(), &long_pat],
+        vec![b"PUBSUB".as_slice(), b"CHANNELS", &long_pat],
+        vec![b"CONFIG".as_slice(), b"GET", &long_pat],
+    ] {
+        let reply = raw.cmd(&cmd);
+        assert!(
+            reply.starts_with(b"-ERR"),
+            "expected -ERR for {:?}, got {:?}",
+            String::from_utf8_lossy(cmd[0]),
+            String::from_utf8_lossy(&reply)
+        );
+    }
+}
+
+#[test]
+fn acl_deluser_revokes_live_session_and_gates_replication_and_info() {
+    let srv = TestServer::start(&[]);
+    let mut admin = srv.raw();
+
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL", b"SETUSER", b"temp_u", b"on", b">pw1", b"~*", b"+@read"
+        ]),
+        b"+OK\r\n"
+    );
+    let mut sess = srv.raw();
+    assert_eq!(sess.cmd(&[b"AUTH", b"temp_u", b"pw1"]), b"+OK\r\n");
+
+    // Replication commands and INFO are denied for +@read users.
+    for cmd in [
+        vec![b"INFO".as_slice()],
+        vec![b"REPLICAOF".as_slice(), b"NO", b"ONE"],
+        vec![b"SLAVEOF".as_slice(), b"NO", b"ONE"],
+        vec![b"REPLCONF".as_slice(), b"listening-port", b"6380"],
+        vec![b"REPLSYNC".as_slice(), b"abc", b"0"],
+        vec![b"WAIT".as_slice(), b"0", b"0"],
+    ] {
+        let rep = sess.cmd(&cmd);
+        assert!(
+            rep.starts_with(b"-NOPERM"),
+            "expected -NOPERM for {:?}, got {:?}",
+            String::from_utf8_lossy(cmd[0]),
+            String::from_utf8_lossy(&rep)
+        );
+    }
+
+    // Deleting temp_u drops ACL registry back to fast_unrestricted, yet live session must be denied.
+    assert_eq!(admin.cmd(&[b"ACL", b"DELUSER", b"temp_u"]), b":1\r\n");
+    let after_del = sess.cmd(&[b"GET", b"anykey"]);
+    assert!(
+        after_del.starts_with(b"-NOPERM"),
+        "live session for deleted user must be denied, got {:?}",
+        String::from_utf8_lossy(&after_del)
+    );
+    assert_eq!(admin.cmd(&[b"GET", b"anykey"]), b"$-1\r\n");
+}
+
+#[test]
+fn acl_channel_isolation_and_pubsub_limits() {
+    let srv = TestServer::start(&[]);
+    let mut admin = srv.raw();
+
+    // Create a subscriber on a restricted channel (tenant_b:secret) via default admin.
+    let mut admin_sub = srv.raw();
+    assert!(
+        admin_sub
+            .cmd(&[b"SUBSCRIBE", b"tenant_b:secret", b"tenant_a:news"])
+            .starts_with(b"*3\r\n$9\r\nsubscribe\r\n")
+    );
+
+    // User with +@pubsub but no channel pattern gets resetchannels by default.
+    assert_eq!(
+        admin.cmd(&[b"ACL", b"SETUSER", b"nochan", b"on", b">pw", b"+@pubsub"]),
+        b"+OK\r\n"
+    );
+    let mut c_nochan = srv.raw();
+    assert_eq!(c_nochan.cmd(&[b"AUTH", b"nochan", b"pw"]), b"+OK\r\n");
+    assert!(
+        c_nochan
+            .cmd(&[b"PUBLISH", b"tenant_a:news", b"hi"])
+            .starts_with(b"-NOPERM")
+    );
+    assert!(
+        c_nochan
+            .cmd(&[b"SUBSCRIBE", b"tenant_a:news"])
+            .starts_with(b"-NOPERM")
+    );
+    assert!(
+        c_nochan
+            .cmd(&[b"PSUBSCRIBE", b"tenant_a:*"])
+            .starts_with(b"-NOPERM")
+    );
+
+    // User scoped to &tenant_a:* can access tenant_a:* and only sees tenant_a:* in introspection.
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL",
+            b"SETUSER",
+            b"chan_a",
+            b"on",
+            b">pw",
+            b"&tenant_a:*",
+            b"+@pubsub",
+        ]),
+        b"+OK\r\n"
+    );
+    let mut ca = srv.raw();
+    assert_eq!(ca.cmd(&[b"AUTH", b"chan_a", b"pw"]), b"+OK\r\n");
+    assert_eq!(ca.cmd(&[b"PUBLISH", b"tenant_a:news", b"hi"]), b":1\r\n");
+    assert!(
+        ca.cmd(&[b"PUBLISH", b"tenant_b:secret", b"hi"])
+            .starts_with(b"-NOPERM")
+    );
+    assert!(
+        ca.cmd(&[b"PSUBSCRIBE", b"tenant_b:*"])
+            .starts_with(b"-NOPERM")
+    );
+
+    let ch_list = ca.cmd(&[b"PUBSUB", b"CHANNELS"]);
+    let ch_text = String::from_utf8_lossy(&ch_list);
+    assert!(ch_text.contains("tenant_a:news"), "{ch_text}");
+    assert!(!ch_text.contains("tenant_b:secret"), "{ch_text}");
+
+    let numsub = ca.cmd(&[b"PUBSUB", b"NUMSUB", b"tenant_a:news", b"tenant_b:secret"]);
+    let numsub_text = String::from_utf8_lossy(&numsub);
+    assert!(numsub_text.contains("tenant_a:news"), "{numsub_text}");
+    assert!(!numsub_text.contains("tenant_b:secret"), "{numsub_text}");
+
+    // Oversized channel name rejected without partial subscription.
+    let huge_ch = vec![b'x'; 4097];
+    let err = admin.cmd(&[b"SUBSCRIBE", b"ok:ch", &huge_ch]);
+    assert!(
+        err.starts_with(b"-ERR"),
+        "{:?}",
+        String::from_utf8_lossy(&err)
+    );
+}
+
+#[test]
+fn acl_migrate_key_permission_enforced() {
+    let srv = TestServer::start(&[]);
+    let mut admin = srv.raw();
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL",
+            b"SETUSER",
+            b"mig_a",
+            b"on",
+            b">pw",
+            b"~tenant_a:*",
+            b"+@all",
+        ]),
+        b"+OK\r\n"
+    );
+    let mut ca = srv.raw();
+    assert_eq!(ca.cmd(&[b"AUTH", b"mig_a", b"pw"]), b"+OK\r\n");
+
+    let r1 = ca.cmd(&[
+        b"MIGRATE",
+        b"127.0.0.1",
+        b"6379",
+        b"tenant_b:k",
+        b"0",
+        b"100",
+    ]);
+    assert!(
+        r1.starts_with(b"-NOPERM"),
+        "{:?}",
+        String::from_utf8_lossy(&r1)
+    );
+
+    let r2 = ca.cmd(&[
+        b"MIGRATE",
+        b"127.0.0.1",
+        b"6379",
+        b"",
+        b"0",
+        b"100",
+        b"KEYS",
+        b"tenant_a:k",
+        b"tenant_b:k",
+    ]);
+    assert!(
+        r2.starts_with(b"-NOPERM"),
+        "{:?}",
+        String::from_utf8_lossy(&r2)
+    );
+}

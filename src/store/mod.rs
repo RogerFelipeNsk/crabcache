@@ -314,6 +314,17 @@ pub struct PackWork {
     pub packed: usize,
 }
 
+/// Single-pass metrics snapshot gathered with one lock acquisition per shard.
+#[derive(Debug, Clone, Default)]
+pub struct MetricsSnapshot {
+    pub keys: usize,
+    pub ttl: usize,
+    pub stats: ShardStats,
+    pub pack: PackStats,
+    pub pack_metadata_bytes: usize,
+    pub prefixes: Vec<PrefixSnapshot>,
+}
+
 impl Db {
     /// `shards` is rounded up to a power of two.
     pub fn new(shards: usize, maxmemory: u64, policy: Policy, samples: usize) -> Self {
@@ -536,6 +547,24 @@ impl Db {
             total += self.lock(i).pack_stats();
         }
         total
+    }
+
+    /// Single-pass metrics snapshot across all shards (one lock acquisition per shard).
+    pub fn metrics_snapshot(&self) -> MetricsSnapshot {
+        let check_stale = self.prefixes.any_invalidated();
+        let mut snap = MetricsSnapshot::default();
+        let mut prefix_agg = self.init_prefix_agg();
+        for i in 0..self.shard_count() {
+            let mut g = self.lock(i);
+            snap.keys += if check_stale { g.live_len() } else { g.len() };
+            snap.ttl += g.ttl_keys();
+            snap.stats += g.stats;
+            snap.pack += g.pack_stats();
+            snap.pack_metadata_bytes += g.pack_metadata_bytes();
+            Self::accumulate_shard_prefixes(&mut prefix_agg, &g);
+        }
+        snap.prefixes = Self::finalize_prefix_agg(prefix_agg);
+        snap
     }
 
     /// Samples up to `n` random values for dictionary training or drift detection. Returns the prefixes
@@ -804,11 +833,21 @@ impl Db {
             .sum()
     }
 
-    /// Real net memory savings from CrabPack across the database, after subtracting per-entry
-    /// `PACKED_BYTES` headers, resident dictionary tables (active + retired), sampler buffers,
-    /// and per-shard CrabPack metadata (`access_secs`, `hot_promoted`, `dict_usage`).
-    pub fn net_compression_savings_bytes(&self) -> i64 {
-        let pack = self.pack_summary();
+    /// Real net memory savings from CrabPack across the database, using an already-collected
+    /// [`PackStats`] summary, after subtracting per-entry `PACKED_BYTES` headers, resident
+    /// dictionary tables (active + retired), sampler buffers, and per-shard CrabPack metadata
+    /// (`access_secs`, `hot_promoted`, `dict_usage`).
+    pub fn net_compression_savings_from(&self, pack: &PackStats) -> i64 {
+        self.net_compression_savings_with_meta(pack, self.pack_metadata_bytes())
+    }
+
+    /// Single-pass variant of [`Self::net_compression_savings_from`] using pre-collected
+    /// per-shard metadata overhead.
+    pub fn net_compression_savings_with_meta(
+        &self,
+        pack: &PackStats,
+        shard_meta_overhead: usize,
+    ) -> i64 {
         let gross_saved = pack.original_bytes as i64 - pack.stored_bytes as i64;
         let header_overhead = (pack.keys as i64) * (entry::PACKED_BYTES as i64);
         let dict_overhead: i64 = self
@@ -818,8 +857,19 @@ impl Db {
             .map(|d| d.prepared_bytes as i64)
             .sum();
         let sampler_overhead = self.codec.sampler_memory().1 as i64;
-        let shard_meta_overhead = self.pack_metadata_bytes() as i64;
-        gross_saved - header_overhead - dict_overhead - sampler_overhead - shard_meta_overhead
+        gross_saved
+            - header_overhead
+            - dict_overhead
+            - sampler_overhead
+            - (shard_meta_overhead as i64)
+    }
+
+    /// Real net memory savings from CrabPack across the database, after subtracting per-entry
+    /// `PACKED_BYTES` headers, resident dictionary tables (active + retired), sampler buffers,
+    /// and per-shard CrabPack metadata (`access_secs`, `hot_promoted`, `dict_usage`).
+    pub fn net_compression_savings_bytes(&self) -> i64 {
+        let pack = self.pack_summary();
+        self.net_compression_savings_from(&pack)
     }
 
     pub fn hot_resident_bytes(&self) -> usize {
@@ -856,8 +906,13 @@ impl Db {
     }
 
     /// Configures a prefix quota and synchronizes existing shard counters for that prefix.
-    pub fn set_prefix_quota(&self, prefix: &[u8], limit: u64, policy: Option<Policy>) {
-        let state = self.prefixes.set_quota(prefix, limit, policy);
+    pub fn set_prefix_quota(
+        &self,
+        prefix: &[u8],
+        limit: u64,
+        policy: Option<Policy>,
+    ) -> Result<(), &'static str> {
+        let state = self.prefixes.set_quota(prefix, limit, policy)?;
         let mut total_keys = 0u64;
         let mut total_bytes = 0u64;
         for i in 0..self.shard_count() {
@@ -867,47 +922,55 @@ impl Db {
         }
         state.keys.store(total_keys, Relaxed);
         state.used_memory_bytes.store(total_bytes, Relaxed);
+        Ok(())
     }
 
-    /// Aggregates per-prefix stats across all shards on demand (cold path for INFO / `/metrics`).
-    pub fn prefix_snapshots(&self) -> Vec<PrefixSnapshot> {
+    fn init_prefix_agg(&self) -> std::collections::HashMap<Box<[u8]>, PrefixSnapshot, RandomState> {
         let mut agg: std::collections::HashMap<Box<[u8]>, PrefixSnapshot, RandomState> =
             std::collections::HashMap::with_hasher(self.hasher.clone());
         for snap in self.prefixes.meta_snapshots() {
             agg.insert(snap.name.clone().into_boxed_slice(), snap);
         }
-        for i in 0..self.shard_count() {
-            let g = self.lock(i);
-            for (name, st) in g.prefix_stats() {
-                let target_key: &[u8] =
-                    if agg.contains_key(name.as_ref()) || agg.len() < MAX_PREFIXES {
-                        name.as_ref()
-                    } else {
-                        OTHER_BUCKET
-                    };
-                let entry = agg
-                    .entry(target_key.into())
-                    .or_insert_with(|| PrefixSnapshot {
-                        name: target_key.to_vec(),
-                        keys: 0,
-                        used_memory_bytes: 0,
-                        hits: 0,
-                        misses: 0,
-                        evicted: 0,
-                        invalidations: 0,
-                        generation: 0,
-                        maxmemory: 0,
-                        policy: Policy::AllKeysLru,
-                    });
-                entry.hits += st.hits;
-                entry.misses += st.misses;
-                entry.evicted += st.evicted;
-                if st.generation >= entry.generation {
-                    entry.keys += st.keys;
-                    entry.used_memory_bytes += st.used_memory_bytes;
-                }
+        agg
+    }
+
+    fn accumulate_shard_prefixes(
+        agg: &mut std::collections::HashMap<Box<[u8]>, PrefixSnapshot, RandomState>,
+        g: &Shard,
+    ) {
+        for (name, st) in g.prefix_stats() {
+            let target_key: &[u8] = if agg.contains_key(name.as_ref()) || agg.len() < MAX_PREFIXES {
+                name.as_ref()
+            } else {
+                OTHER_BUCKET
+            };
+            let entry = agg
+                .entry(target_key.into())
+                .or_insert_with(|| PrefixSnapshot {
+                    name: target_key.to_vec(),
+                    keys: 0,
+                    used_memory_bytes: 0,
+                    hits: 0,
+                    misses: 0,
+                    evicted: 0,
+                    invalidations: 0,
+                    generation: 0,
+                    maxmemory: 0,
+                    policy: Policy::AllKeysLru,
+                });
+            entry.hits += st.hits;
+            entry.misses += st.misses;
+            entry.evicted += st.evicted;
+            if st.generation >= entry.generation {
+                entry.keys += st.keys;
+                entry.used_memory_bytes += st.used_memory_bytes;
             }
         }
+    }
+
+    fn finalize_prefix_agg(
+        agg: std::collections::HashMap<Box<[u8]>, PrefixSnapshot, RandomState>,
+    ) -> Vec<PrefixSnapshot> {
         let mut list: Vec<PrefixSnapshot> = agg.into_values().collect();
         list.sort_by(|a, b| {
             b.used_memory_bytes
@@ -916,6 +979,16 @@ impl Db {
                 .then_with(|| a.name.cmp(&b.name))
         });
         list
+    }
+
+    /// Aggregates per-prefix stats across all shards on demand (cold path for INFO / `/metrics`).
+    pub fn prefix_snapshots(&self) -> Vec<PrefixSnapshot> {
+        let mut agg = self.init_prefix_agg();
+        for i in 0..self.shard_count() {
+            let g = self.lock(i);
+            Self::accumulate_shard_prefixes(&mut agg, &g);
+        }
+        Self::finalize_prefix_agg(agg)
     }
 
     /// Aggregates stats for a single `prefix` across shards.
@@ -1118,9 +1191,10 @@ impl ShardGuard<'_> {
         if max == 0 && max_rss == 0 {
             return Ok(());
         }
+        let incoming_i64 = i64::try_from(incoming).unwrap_or(i64::MAX);
         let policy = self.db.policy();
         if policy == Policy::NoEviction {
-            if max != 0 && self.effective_used() > max as i64 {
+            if max != 0 && self.effective_used().saturating_add(incoming_i64) > max as i64 {
                 return Err(OutOfMemory::MaxMemory);
             }
             if max_rss != 0 && self.db.cached_rss() > max_rss {
@@ -1128,9 +1202,12 @@ impl ShardGuard<'_> {
             }
             return Ok(());
         }
+        if max != 0 && (incoming as u64) > max {
+            return Err(OutOfMemory::MaxMemory);
+        }
         let samples = self.db.samples();
         let mut evicted = 0;
-        while (max != 0 && self.effective_used() + incoming as i64 > max as i64)
+        while (max != 0 && self.effective_used().saturating_add(incoming_i64) > max as i64)
             || (max_rss != 0 && self.db.cached_rss() > max_rss)
         {
             if evicted == 64 || !self.shard.evict_one(policy, samples, clock) {
@@ -1139,6 +1216,12 @@ impl ShardGuard<'_> {
                 break;
             }
             evicted += 1;
+        }
+        if evicted == 64
+            && max != 0
+            && self.effective_used().saturating_add(incoming_i64) > max as i64
+        {
+            return Err(OutOfMemory::MaxMemory);
         }
         Ok(())
     }
@@ -1751,5 +1834,36 @@ mod hot_tests {
             assert_eq!(enqueued, 8);
         }
         assert_eq!(freed_counter.load(Relaxed), 8);
+    }
+
+    #[test]
+    fn metrics_snapshot_matches_individual_sweeps() {
+        let db = Db::new(4, 0, Policy::NoEviction, 5);
+        let clock = db.clock();
+        {
+            let (mut g, h) = db.lock_key(b"k:1");
+            g.insert(
+                h,
+                Entry::new(b"k:1", b"val1", clock.ms + 5000, 8),
+                clock.secs,
+            );
+        }
+        {
+            let (mut g, h) = db.lock_key(b"k:2");
+            g.insert(h, Entry::new(b"k:2", b"val2", 0, 8), clock.secs);
+        }
+        let snap = db.metrics_snapshot();
+        let (keys, ttl, stats) = db.summary();
+        let pack = db.pack_summary();
+        assert_eq!(snap.keys, keys);
+        assert_eq!(snap.ttl, ttl);
+        assert_eq!(snap.stats.hits, stats.hits);
+        assert_eq!(snap.pack.keys, pack.keys);
+        assert_eq!(snap.pack_metadata_bytes, db.pack_metadata_bytes());
+        assert_eq!(
+            db.net_compression_savings_with_meta(&snap.pack, snap.pack_metadata_bytes),
+            db.net_compression_savings_from(&pack)
+        );
+        assert_eq!(snap.prefixes.len(), db.prefix_snapshots().len());
     }
 }

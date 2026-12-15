@@ -11,6 +11,7 @@ use crate::config::{AppendFsync, Config};
 use crate::replication::Replication;
 use crate::store::Db;
 use parking_lot::{Mutex, MutexGuard, RwLock};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU64,
@@ -21,11 +22,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Notify;
 pub use wal::WalOp;
 
+thread_local! {
+    static WAL_CMD_ERR: Cell<bool> = const { Cell::new(false) };
+}
+
 pub struct Persist {
+    initial_dir: PathBuf,
     dir: RwLock<PathBuf>,
     filename: RwLock<String>,
     save_rules: RwLock<Vec<(u64, u64)>>,
     appendonly: AtomicBool,
+    aof_open_error: AtomicBool,
+    aof_write_failed: AtomicBool,
     repl_active: AtomicBool,
     aof_compact_on_save: AtomicBool,
     fsync: AtomicU8,
@@ -52,11 +60,18 @@ pub struct Persist {
 
 impl Persist {
     pub fn from_config(config: &Config) -> Self {
+        Self::try_from_config(config).expect("failed to initialize persistence")
+    }
+
+    pub fn try_from_config(config: &Config) -> Result<Self, String> {
         let persist = Self {
+            initial_dir: PathBuf::from(&config.dir),
             dir: RwLock::new(PathBuf::from(&config.dir)),
             filename: RwLock::new(config.dbfilename.clone()),
             save_rules: RwLock::new(parse_save(&config.save).unwrap_or_default()),
             appendonly: AtomicBool::new(config.appendonly),
+            aof_open_error: AtomicBool::new(false),
+            aof_write_failed: AtomicBool::new(false),
             repl_active: AtomicBool::new(false),
             aof_compact_on_save: AtomicBool::new(config.aof_compact_on_save),
             fsync: AtomicU8::new(config.appendfsync as u8),
@@ -78,9 +93,9 @@ impl Persist {
             worker_shared: OnceLock::new(),
         };
         if config.appendonly {
-            persist.open_wal();
+            persist.open_wal()?;
         }
-        persist
+        Ok(persist)
     }
 
     pub fn should_load(&self) -> bool {
@@ -126,9 +141,26 @@ impl Persist {
         if repl_on && let Some(repl) = self.repl.get() {
             repl.publish_frame(&frame);
         }
-        if aof && let Some(wal) = self.wal_handle() {
-            wal.log_frame(frame);
+        if aof
+            && let Some(wal) = self.wal_handle()
+            && let Err(err) = wal.log_frame(frame)
+        {
+            self.aof_write_failed.store(true, Relaxed);
+            Self::mark_cmd_error();
+            tracing::error!(%err, "wal write failed");
         }
+    }
+
+    pub fn clear_cmd_error() {
+        WAL_CMD_ERR.with(|c| c.set(false));
+    }
+
+    fn mark_cmd_error() {
+        WAL_CMD_ERR.with(|c| c.set(true));
+    }
+
+    pub fn take_cmd_error() -> bool {
+        WAL_CMD_ERR.with(|c| c.replace(false))
     }
 
     pub fn set_replication(&self, repl: Arc<Replication>) {
@@ -256,24 +288,26 @@ impl Persist {
     fn save_with_compaction(&self, db: &Db, compact: bool) -> Result<(), String> {
         let _snap_gate = self.snap_gate.lock();
         let wal = if compact { self.wal_handle() } else { None };
-        let rotated = match &wal {
+        let (rotated, rotate_failed) = match &wal {
             Some(w) => match w.rotate_for_snapshot() {
-                Ok(rot) => rot,
+                Ok(rot) => (rot, false),
                 Err(err) => {
                     tracing::warn!(%err, "wal pre-snapshot rotate failed");
-                    None
+                    (None, true)
                 }
             },
-            None => None,
+            None => (None, false),
         };
         let result = self.write_snapshot_locked(db);
         if result.is_ok() {
             if let Some(w) = &wal {
-                let max_seq = rotated
-                    .as_ref()
-                    .map(|(_, seq)| *seq)
-                    .unwrap_or_else(|| w.current_pre_seq());
-                w.purge_pre_segments(max_seq);
+                if !rotate_failed {
+                    let max_seq = rotated
+                        .as_ref()
+                        .map(|(_, seq)| *seq)
+                        .unwrap_or_else(|| w.current_pre_seq());
+                    w.purge_pre_segments(max_seq);
+                }
             } else if self.should_compact_on_save() {
                 self.compact_wal();
             }
@@ -341,6 +375,34 @@ impl Persist {
         self.appendonly.load(Relaxed)
     }
 
+    pub fn has_write_error(&self) -> bool {
+        self.aof_write_failed.load(Relaxed) || self.wal_handle().is_some_and(|w| w.has_io_error())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_write_error_for_test(&self, val: bool) {
+        self.aof_write_failed.store(val, Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_wal_for_test(&self) {
+        if let Some(wal) = self.wal_handle() {
+            wal.close_writer_for_test();
+        }
+    }
+
+    pub fn aof_last_write_status(&self) -> &'static str {
+        if self.aof_open_error.load(Relaxed) || self.has_write_error() {
+            "err"
+        } else {
+            "ok"
+        }
+    }
+
+    pub fn initial_dir(&self) -> &Path {
+        &self.initial_dir
+    }
+
     pub fn aof_compact_on_save(&self) -> bool {
         self.aof_compact_on_save.load(Relaxed)
     }
@@ -388,11 +450,14 @@ impl Persist {
         Ok(())
     }
 
-    pub fn set_appendonly(&self, on: bool) {
-        self.appendonly.store(on, Relaxed);
+    pub fn set_appendonly(&self, on: bool) -> Result<(), String> {
         if on {
-            self.open_wal();
+            self.open_wal()?;
+            self.aof_open_error.store(false, Relaxed);
+            self.aof_write_failed.store(false, Relaxed);
         }
+        self.appendonly.store(on, Relaxed);
+        Ok(())
     }
 
     pub fn set_aof_compact_on_save(&self, on: bool) {
@@ -432,7 +497,7 @@ impl Persist {
         let epoch = self.epoch.fetch_add(1, AcqRel) + 1;
         let path = self.snapshot_path();
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            ensure_secure_dir(dir)?;
         }
         match snapshot::write_snapshot(db, &path, epoch) {
             Ok(report) => {
@@ -462,20 +527,29 @@ impl Persist {
         self.wal.read().as_ref().map(Arc::clone)
     }
 
-    fn open_wal(&self) {
+    fn open_wal(&self) -> Result<(), String> {
         if self.wal.read().is_some() {
-            return;
+            return Ok(());
         }
         let mut slot = self.wal.write();
         if slot.is_some() {
-            return;
+            return Ok(());
         }
         match wal::Wal::open(
             self.wal_path(),
             AppendFsync::from_u8(self.fsync.load(Relaxed)),
         ) {
-            Ok(wal) => *slot = Some(Arc::new(wal)),
-            Err(err) => tracing::error!(%err, "failed to open wal"),
+            Ok(wal) => {
+                *slot = Some(Arc::new(wal));
+                self.aof_open_error.store(false, Relaxed);
+                self.aof_write_failed.store(false, Relaxed);
+                Ok(())
+            }
+            Err(err) => {
+                tracing::error!(%err, "failed to open wal");
+                self.aof_open_error.store(true, Relaxed);
+                Err(err)
+            }
         }
     }
 
@@ -486,6 +560,166 @@ impl Persist {
     fn wal_path(&self) -> PathBuf {
         self.dir.read().join("appendonly.wal")
     }
+}
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+const fn o_nofollow_flag() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k"
+        )
+    ))]
+    {
+        0x10000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k"
+        ))
+    ))]
+    {
+        0x20000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux"
+    )))]
+    {
+        0
+    }
+}
+
+pub(crate) fn ensure_secure_dir(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn reject_symlink(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(format!("refusing to follow symlink at {}", path.display()))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(crate) fn unique_tmp_path(target: &Path, tag: &str) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Relaxed);
+    let pid = std::process::id();
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("crab");
+    target.with_file_name(format!(".{file_name}.{tag}.{pid}.{seq}.tmp"))
+}
+
+pub(crate) fn create_exclusive_temp(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+pub(crate) fn open_append_secure(path: &Path) -> Result<std::fs::File, String> {
+    reject_symlink(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(o_nofollow_flag());
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let path_meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if path_meta.file_type().is_symlink() {
+            return Err(format!("refusing to follow symlink at {}", path.display()));
+        }
+        let fd_meta = file.metadata().map_err(|e| e.to_string())?;
+        if (path_meta.dev(), path_meta.ino()) != (fd_meta.dev(), fd_meta.ino()) {
+            return Err(format!(
+                "file replaced concurrently while opening {}",
+                path.display()
+            ));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    reject_symlink(path)?;
+    Ok(file)
+}
+
+pub(crate) fn bounded_vec<T>(
+    count: usize,
+    remaining_bytes: usize,
+    min_elem_wire_bytes: usize,
+    label: &str,
+) -> Result<Vec<T>, String> {
+    let max_possible = remaining_bytes
+        .checked_div(min_elem_wire_bytes)
+        .unwrap_or(remaining_bytes);
+    if count > max_possible {
+        return Err(format!(
+            "{label} element count {count} exceeds remaining payload ({remaining_bytes} bytes)"
+        ));
+    }
+    let mut v = Vec::new();
+    v.try_reserve(count)
+        .map_err(|_| format!("allocation failed for {label}"))?;
+    Ok(v)
 }
 
 pub fn parse_save(spec: &str) -> Result<Vec<(u64, u64)>, String> {

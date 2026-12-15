@@ -33,10 +33,11 @@ use crate::protocol::{Args, reply};
 use crate::pubsub::{PubSub, SubHandle};
 use crate::replication::Replication;
 use crate::store::{Clock, Db, SpillStore};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// State shared by all connections.
 pub struct Shared {
@@ -49,6 +50,68 @@ pub struct Shared {
     pub pubsub: PubSub,
     pub acl: AclRegistry,
     pub cluster: Arc<ClusterState>,
+    pub client_timeout_secs: AtomicU64,
+    /// Coordinates Lua script execution atomicity against concurrent top-level commands.
+    pub script_exec_lock: ScriptExecLock,
+}
+
+/// Most slots a [`ScriptExecLock`] uses (bounds the cost of a writer acquiring all of them).
+const MAX_SCRIPT_LOCK_SLOTS: usize = 64;
+
+#[repr(align(128))]
+struct ScriptLockSlot(parking_lot::RwLock<()>);
+
+/// Per-thread "big reader" lock: readers lock only their own cache-line-padded slot, so ordinary
+/// commands on different threads never write a shared cache line; a writer (a non read-only
+/// script) locks every slot in order, keeping the exclusion of a single global `RwLock`.
+pub struct ScriptExecLock {
+    slots: Box<[ScriptLockSlot]>,
+}
+
+/// Exclusive guard over every slot of a [`ScriptExecLock`].
+pub struct ScriptWriteGuard<'a> {
+    _guards: [Option<parking_lot::RwLockWriteGuard<'a, ()>>; MAX_SCRIPT_LOCK_SLOTS],
+}
+
+impl ScriptExecLock {
+    pub fn new(threads: usize) -> Self {
+        let n = threads
+            .saturating_add(2)
+            .next_power_of_two()
+            .clamp(4, MAX_SCRIPT_LOCK_SLOTS);
+        Self {
+            slots: (0..n)
+                .map(|_| ScriptLockSlot(parking_lot::RwLock::new(())))
+                .collect(),
+        }
+    }
+
+    fn thread_slot(&self) -> usize {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        thread_local! {
+            static SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
+        }
+        let idx = SLOT.with(|s| {
+            let mut v = s.get();
+            if v == usize::MAX {
+                v = NEXT.fetch_add(1, Relaxed);
+                s.set(v);
+            }
+            v
+        });
+        idx & (self.slots.len() - 1)
+    }
+
+    pub fn read(&self) -> parking_lot::RwLockReadGuard<'_, ()> {
+        self.slots[self.thread_slot()].0.read()
+    }
+
+    pub fn write(&self) -> ScriptWriteGuard<'_> {
+        // Slots are always acquired in index order, so concurrent writers cannot deadlock.
+        ScriptWriteGuard {
+            _guards: std::array::from_fn(|i| self.slots.get(i).map(|s| s.0.write())),
+        }
+    }
 }
 
 impl Shared {
@@ -57,6 +120,7 @@ impl Shared {
     }
 
     pub fn try_new(config: Config) -> io::Result<Self> {
+        let script_exec_lock = ScriptExecLock::new(config.worker_threads());
         let spill = match config.spill_dir.as_deref() {
             Some(dir) if !dir.trim().is_empty() => Some(Arc::new(SpillStore::open(
                 dir,
@@ -90,19 +154,16 @@ impl Shared {
         db.codec
             .set_latency_target_us(config.compression_latency_target_us);
         let repl = Arc::new(
-            Replication::try_new(
-                config.replicaof.as_deref(),
-                config.replica_read_only,
-                config.repl_backlog_size,
-                config.port,
-            )
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
+            Replication::try_new(&config)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
         );
-        let persist = Persist::from_config(&config);
+        let persist = Persist::try_from_config(&config)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         persist.set_replication(Arc::clone(&repl));
-        let lua = LuaEngine::new(config.lua_time_limit);
+        let lua = LuaEngine::with_max_memory(config.lua_time_limit, config.lua_max_memory);
         let acl = AclRegistry::new(config.requirepass.as_deref());
         let cluster = Arc::new(ClusterState::from_config(&config));
+        let client_timeout_secs = AtomicU64::new(config.timeout);
         Ok(Self {
             db,
             config,
@@ -113,6 +174,8 @@ impl Shared {
             pubsub: PubSub::new(),
             acl,
             cluster,
+            client_timeout_secs,
+            script_exec_lock,
         })
     }
 }
@@ -159,10 +222,15 @@ pub struct Session {
     pub(crate) asking: bool,
     /// Set by `READONLY` on a cluster replica connection to allow reading master slots.
     pub(crate) read_only: bool,
+    /// Consecutive `WRONGPASS` failures on this connection (for throttling & disconnect).
+    pub(crate) auth_failures: u32,
 }
+
+const MAX_TXN_QUEUE_LEN: usize = 100_000;
 
 struct Txn {
     queue: Vec<Vec<Vec<u8>>>,
+    queued_bytes: usize,
     /// A queue-time syntax or unknown-command error. EXEC then returns EXECABORT.
     dirty: bool,
 }
@@ -190,6 +258,7 @@ impl Session {
             pending_replsync: None,
             asking: false,
             read_only: false,
+            auth_failures: 0,
         }
     }
 
@@ -319,6 +388,28 @@ pub fn execute(
     clock: Clock,
     out: &mut Vec<u8>,
 ) -> Option<BlockReq> {
+    execute_inner(shared, session, args, clock, out, true)
+}
+
+/// Dispatches a nested Redis command from inside a Lua script (`script_exec_lock` already held).
+pub(crate) fn execute_in_script(
+    shared: &Shared,
+    session: &mut Session,
+    args: &Args,
+    clock: Clock,
+    out: &mut Vec<u8>,
+) -> Option<BlockReq> {
+    execute_inner(shared, session, args, clock, out, false)
+}
+
+fn execute_inner(
+    shared: &Shared,
+    session: &mut Session,
+    args: &Args,
+    clock: Clock,
+    out: &mut Vec<u8>,
+    acquire_script_lock: bool,
+) -> Option<BlockReq> {
     let name = args.get(0);
     let mut upper = [0u8; 24];
     let cmd: &[u8] = if name.len() <= upper.len() {
@@ -396,6 +487,10 @@ pub fn execute(
         }
     }
 
+    let _script_guard = (acquire_script_lock
+        && !matches!(cmd, b"EVAL" | b"EVALSHA" | b"EVAL_RO" | b"EVALSHA_RO"))
+    .then(|| shared.script_exec_lock.read());
+
     let Some((handler, arity, lname)) = command_spec(cmd) else {
         unknown_command(c.out, args);
         return None;
@@ -427,8 +522,23 @@ pub fn execute(
         );
         return None;
     }
+    if c.shared.persist.aof_enabled()
+        && c.shared.persist.has_write_error()
+        && is_write_command(cmd, args)
+    {
+        c.session.asking = false;
+        reply::error(c.out, "ERR WAL write failed");
+        return None;
+    }
     let _repl_write_guard = c.shared.repl.enter_write();
+    crate::persistence::Persist::clear_cmd_error();
+    let out_mark = c.out.len();
     handler(c, args);
+    if crate::persistence::Persist::take_cmd_error() {
+        c.out.truncate(out_mark);
+        reply::error(c.out, "ERR WAL write failed");
+        c.block = None;
+    }
     if cmd != b"ASKING" {
         c.session.asking = false;
     }
@@ -436,6 +546,9 @@ pub fn execute(
 }
 
 fn check_cluster_route(c: &mut Ctx, cmd: &[u8], args: &Args) -> bool {
+    if cmd == b"MIGRATE" {
+        return true;
+    }
     let mut first_key: Option<&[u8]> = None;
     let mut first_slot: u16 = 0;
     let mut extra_keys: Vec<&[u8]> = Vec::new();
@@ -526,7 +639,7 @@ fn is_write_command(cmd: &[u8], args: &Args) -> bool {
         | b"LPUSH" | b"RPUSH" | b"LPOP" | b"RPOP" | b"LSET" | b"LREM" | b"LTRIM" | b"BLPOP"
         | b"BRPOP" | b"SADD" | b"SREM" | b"SPOP" | b"XADD" | b"XDEL" | b"XTRIM" | b"XGROUP"
         | b"XREADGROUP" | b"XACK" | b"XCLAIM" | b"PREFIX.DEL" | b"PREFIX.BUMP" | b"SW.SET"
-        | b"EVAL" | b"EVALSHA" | b"RESTORE" => true,
+        | b"EVAL" | b"EVALSHA" | b"RESTORE" | b"MIGRATE" => true,
         b"PREFIX.CONFIG" => args
             .len()
             .ge(&2)
@@ -536,10 +649,10 @@ fn is_write_command(cmd: &[u8], args: &Args) -> bool {
     }
 }
 
-type Handler = fn(&mut Ctx, &Args);
-type CommandSpec = (Handler, i32, &'static str);
+pub(crate) type Handler = fn(&mut Ctx, &Args);
+pub(crate) type CommandSpec = (Handler, i32, &'static str);
 
-fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
+pub(crate) fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
     Some(match cmd {
         b"GET" => (strings::get, 2, "get"),
         b"SET" => (strings::set, -3, "set"),
@@ -699,7 +812,7 @@ fn command_spec(cmd: &[u8]) -> Option<CommandSpec> {
 }
 
 fn check_acl(c: &mut Ctx, cmd: &[u8], lname: &str, args: &Args) -> bool {
-    if c.shared.acl.is_fast_unrestricted() {
+    if c.session.username == "default" && c.shared.acl.is_fast_unrestricted() {
         return true;
     }
     match c.shared.acl.check_access(&c.session.username, cmd, args) {
@@ -768,6 +881,7 @@ fn multi(c: &mut Ctx) {
     }
     c.session.txn = Some(Txn {
         queue: Vec::new(),
+        queued_bytes: 0,
         dirty: false,
     });
     reply::ok(c.out);
@@ -789,6 +903,21 @@ fn queue_command(c: &mut Ctx, args: &Args, cmd: &[u8]) {
     if cmd == b"WATCH" {
         return reply::error(c.out, "ERR WATCH inside MULTI is not allowed");
     }
+    if matches!(
+        cmd,
+        b"SUBSCRIBE"
+            | b"UNSUBSCRIBE"
+            | b"PSUBSCRIBE"
+            | b"PUNSUBSCRIBE"
+            | b"REPLSYNC"
+            | b"MIGRATE"
+            | b"SHUTDOWN"
+    ) {
+        if let Some(txn) = c.session.txn.as_mut() {
+            txn.dirty = true;
+        }
+        return reply::error(c.out, "ERR Command not allowed inside a transaction");
+    }
     let Some((_, arity, lname)) = command_spec(cmd) else {
         if let Some(txn) = c.session.txn.as_mut() {
             txn.dirty = true;
@@ -807,7 +936,21 @@ fn queue_command(c: &mut Ctx, args: &Args, cmd: &[u8]) {
         }
         return;
     }
+    let cmd_bytes = args
+        .iter()
+        .map(|a| a.len())
+        .sum::<usize>()
+        .saturating_add(args.len().saturating_mul(std::mem::size_of::<Vec<u8>>()));
+    let max_bytes =
+        usize::try_from(c.shared.config.client_query_buffer_limit).unwrap_or(usize::MAX);
     if let Some(txn) = c.session.txn.as_mut() {
+        if txn.queue.len() >= MAX_TXN_QUEUE_LEN
+            || (max_bytes > 0 && txn.queued_bytes.saturating_add(cmd_bytes) > max_bytes)
+        {
+            txn.dirty = true;
+            return reply::error(c.out, "ERR MULTI queue limit exceeded");
+        }
+        txn.queued_bytes = txn.queued_bytes.saturating_add(cmd_bytes);
         txn.queue.push(args.iter().map(|a| a.to_vec()).collect());
     }
     reply::simple(c.out, b"QUEUED");
@@ -830,15 +973,25 @@ fn exec_txn(c: &mut Ctx, clock: Clock) {
         return reply::null_array(c.out, c.session.resp3);
     }
     let shared = c.shared;
-    let mut parts = Vec::with_capacity(txn.queue.len());
+    let output_limit =
+        usize::try_from(shared.config.client_output_buffer_limit).unwrap_or(usize::MAX);
+    reply::array(c.out, txn.queue.len());
+    let mut arg_buf = Vec::new();
+    let mut arg_ranges = Vec::new();
     for argv in txn.queue {
-        let mut one = Vec::new();
-        run_queued(shared, c.session, &argv, clock, &mut one);
-        parts.push(one);
-    }
-    reply::array(c.out, parts.len());
-    for part in parts {
-        c.out.extend_from_slice(&part);
+        run_queued(
+            shared,
+            c.session,
+            &argv,
+            clock,
+            c.out,
+            &mut arg_buf,
+            &mut arg_ranges,
+        );
+        if output_limit > 0 && c.out.len() > output_limit {
+            c.session.close = true;
+            break;
+        }
     }
 }
 
@@ -848,16 +1001,189 @@ fn run_queued(
     argv: &[Vec<u8>],
     clock: Clock,
     out: &mut Vec<u8>,
+    buf: &mut Vec<u8>,
+    ranges: &mut Vec<(usize, usize)>,
 ) {
-    let mut buf = Vec::new();
-    let mut ranges = Vec::new();
+    buf.clear();
+    ranges.clear();
     for arg in argv {
         let start = buf.len();
         buf.extend_from_slice(arg);
         ranges.push((start, buf.len()));
     }
-    let args = Args::new(&buf, &ranges);
+    let args = Args::new(buf, ranges);
     session.in_exec = true;
     execute(shared, session, &args, clock, out);
     session.in_exec = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn script_exec_lock_writer_excludes_readers_on_every_thread() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let lock = Arc::new(ScriptExecLock::new(8));
+        let n = lock.slots.len();
+        assert!(n.is_power_of_two() && (4..=MAX_SCRIPT_LOCK_SLOTS).contains(&n));
+
+        // Readers on distinct threads (distinct slots) do not block each other.
+        let guards: Vec<_> = (0..4)
+            .map(|_| {
+                let l = Arc::clone(&lock);
+                std::thread::spawn(move || {
+                    let _g = l.read();
+                    std::thread::sleep(Duration::from_millis(20));
+                })
+            })
+            .collect();
+        for g in guards {
+            g.join().unwrap();
+        }
+
+        // While a writer holds the lock, no reader on any thread can enter.
+        let writer = lock.write();
+        let entered = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let readers: Vec<_> = (0..n * 2)
+            .map(|_| {
+                let (l, e, tx) = (Arc::clone(&lock), Arc::clone(&entered), tx.clone());
+                std::thread::spawn(move || {
+                    let _g = l.read();
+                    e.store(true, Relaxed);
+                    let _ = tx.send(());
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !entered.load(Relaxed),
+            "reader entered while writer held the lock"
+        );
+        drop(writer);
+        for _ in 0..n * 2 {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        for r in readers {
+            r.join().unwrap();
+        }
+
+        // Concurrent writers acquire slots in order and never deadlock.
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let l = Arc::clone(&lock);
+                std::thread::spawn(move || {
+                    for _ in 0..200 {
+                        let _w = l.write();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn wal_write_error_fails_closed_for_write_commands_but_allows_reads() {
+        let dir = std::env::temp_dir().join(format!(
+            "crabcache-wal-failclosed-{}-{}",
+            std::process::id(),
+            crate::cluster::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config::parse_from([
+            "crabcache",
+            "--port",
+            "0",
+            "--threads",
+            "2",
+            "--dir",
+            dir.to_str().unwrap(),
+            "--appendonly",
+            "true",
+        ]);
+        let shared = Arc::new(Shared::try_new(cfg).unwrap());
+        let mut session = Session::new(&shared, "127.0.0.1:1234".into());
+
+        let run = |shared: &Arc<Shared>, session: &mut Session, raw: &[u8]| -> Vec<u8> {
+            let mut parser = crate::protocol::Parser::new();
+            let crate::protocol::Parsed::Command { .. } =
+                parser.parse(raw, &shared.config.limits()).unwrap()
+            else {
+                panic!("expected command");
+            };
+            let args = Args::new(raw, &parser.args);
+            let mut out = Vec::new();
+            execute(shared, session, &args, shared.db.clock(), &mut out);
+            out
+        };
+
+        assert_eq!(
+            run(
+                &shared,
+                &mut session,
+                b"*3\r\n$3\r\nSET\r\n$2\r\nk1\r\n$2\r\nv1\r\n"
+            ),
+            b"+OK\r\n"
+        );
+
+        shared.persist.set_write_error_for_test(true);
+
+        // Write commands fail closed.
+        let set_err = run(
+            &shared,
+            &mut session,
+            b"*3\r\n$3\r\nSET\r\n$2\r\nk2\r\n$2\r\nv2\r\n",
+        );
+        assert_eq!(set_err, b"-ERR WAL write failed\r\n");
+
+        // Read commands continue serving existing keys.
+        let get_ok = run(&shared, &mut session, b"*2\r\n$3\r\nGET\r\n$2\r\nk1\r\n");
+        assert_eq!(get_ok, b"$2\r\nv1\r\n");
+        let get_missing = run(&shared, &mut session, b"*2\r\n$3\r\nGET\r\n$2\r\nk2\r\n");
+        assert_eq!(get_missing, b"$-1\r\n");
+
+        // Even the very first SET whose WAL log_frame fails returns -ERR WAL write failed.
+        let dir2 = std::env::temp_dir().join(format!(
+            "crabcache-wal-firsterr-{}-{}",
+            std::process::id(),
+            crate::cluster::now_unix_ms()
+        ));
+        std::fs::create_dir_all(&dir2).unwrap();
+        let cfg2 = Config::parse_from([
+            "crabcache",
+            "--port",
+            "0",
+            "--threads",
+            "2",
+            "--dir",
+            dir2.to_str().unwrap(),
+            "--appendonly",
+            "true",
+        ]);
+        let shared2 = Arc::new(Shared::try_new(cfg2).unwrap());
+        let mut session2 = Session::new(&shared2, "127.0.0.1:1234".into());
+        shared2.persist.close_wal_for_test();
+        let first_err = run(
+            &shared2,
+            &mut session2,
+            b"*3\r\n$3\r\nSET\r\n$2\r\nk1\r\n$2\r\nv1\r\n",
+        );
+        assert_eq!(first_err, b"-ERR WAL write failed\r\n");
+        assert!(shared2.persist.has_write_error());
+
+        drop(session2);
+        drop(shared2);
+        let _ = std::fs::remove_dir_all(&dir2);
+
+        drop(session);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

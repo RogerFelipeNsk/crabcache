@@ -2,11 +2,11 @@
 
 use super::Ctx;
 use crate::acl::AuthError;
-use crate::config::AppendFsync;
+use crate::config::{AppendFsync, ProtectedConfigs};
 use crate::protocol::{Args, reply};
 use crate::store::Policy;
 use crate::store::compress::CompressionAlgo;
-use crate::util::{eq_ic, glob_match, parse_i64, parse_memory};
+use crate::util::{MAX_GLOB_PATTERN_LEN, eq_ic, glob_match, parse_i64, parse_memory};
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -78,16 +78,34 @@ pub fn auth(c: &mut Ctx, args: &Args) {
         Ok(username) => {
             c.session.username = username;
             c.session.authenticated = true;
+            c.session.auth_failures = 0;
             reply::ok(c.out);
         }
         Err(AuthError::NoPasswordConfigured) => reply::error(
             c.out,
             "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?",
         ),
-        Err(AuthError::WrongPass) => reply::error(
-            c.out,
-            "WRONGPASS invalid username-password pair or user is disabled.",
-        ),
+        Err(AuthError::WrongPass) => {
+            c.session.auth_failures = c.session.auth_failures.saturating_add(1);
+            if c.session.auth_failures >= 10 {
+                c.session.close = true;
+            }
+            let user = if args.len() == 3 {
+                String::from_utf8_lossy(args.get(1))
+            } else {
+                std::borrow::Cow::Borrowed("default")
+            };
+            tracing::warn!(
+                addr = %c.session.addr,
+                user = %user,
+                failures = c.session.auth_failures,
+                "authentication failed"
+            );
+            reply::error(
+                c.out,
+                "WRONGPASS invalid username-password pair or user is disabled.",
+            )
+        }
     }
 }
 
@@ -118,7 +136,19 @@ pub fn hello(c: &mut Ctx, args: &Args) {
                 .authenticate_user(args.get(j + 1), args.get(j + 2))
             {
                 Ok(username) => authed_user = Some(username),
-                Err(_) => {
+                Err(e) => {
+                    if matches!(e, AuthError::WrongPass) {
+                        c.session.auth_failures = c.session.auth_failures.saturating_add(1);
+                        if c.session.auth_failures >= 10 {
+                            c.session.close = true;
+                        }
+                    }
+                    tracing::warn!(
+                        addr = %c.session.addr,
+                        user = %String::from_utf8_lossy(args.get(j + 1)),
+                        failures = c.session.auth_failures,
+                        "HELLO authentication failed"
+                    );
                     return reply::error(
                         c.out,
                         "WRONGPASS invalid username-password pair or user is disabled.",
@@ -148,6 +178,7 @@ pub fn hello(c: &mut Ctx, args: &Args) {
     if let Some(username) = authed_user {
         c.session.username = username;
         c.session.authenticated = true;
+        c.session.auth_failures = 0;
     }
     if name.is_some() {
         c.session.name = name;
@@ -255,6 +286,10 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
         ("maxmemory-rss", c.db.maxmemory_rss().to_string()),
         ("maxclients", cfg.maxclients.to_string()),
         (
+            "timeout",
+            c.shared.client_timeout_secs.load(Relaxed).to_string(),
+        ),
+        (
             "compression",
             if c.db.codec.enabled() { "yes" } else { "no" }.to_string(),
         ),
@@ -302,8 +337,12 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
             "compression-latency-target-us",
             c.db.codec.latency_target_us().to_string(),
         ),
-        ("port", cfg.port.to_string()),
+        ("port", cfg.effective_port().to_string()),
         ("bind", cfg.bind.clone()),
+        (
+            "protected-mode",
+            if cfg.protected_mode { "yes" } else { "no" }.to_string(),
+        ),
         ("tcp-backlog", cfg.tcp_backlog.to_string()),
         ("databases", "1".to_string()),
         ("dir", c.shared.persist.dir()),
@@ -334,8 +373,20 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
             cfg.client_query_buffer_limit.to_string(),
         ),
         (
+            "client-output-buffer-limit",
+            cfg.client_output_buffer_limit.to_string(),
+        ),
+        (
+            "enable-protected-configs",
+            cfg.enable_protected_configs.name().to_string(),
+        ),
+        (
             "lua-time-limit",
             c.shared.lua.time_limit_ms.load(Relaxed).to_string(),
+        ),
+        (
+            "lua-max-memory",
+            c.shared.lua.max_memory_bytes().to_string(),
         ),
         (
             "replica-read-only",
@@ -349,6 +400,29 @@ fn config_params(c: &Ctx) -> Vec<(&'static str, String)> {
         (
             "repl-backlog-size",
             c.shared.repl.backlog_size().to_string(),
+        ),
+        (
+            "repl-max-snapshot-bytes",
+            c.shared.repl.max_snapshot_bytes().to_string(),
+        ),
+        (
+            "masterauth",
+            if c.shared.repl.has_masterauth() {
+                "********"
+            } else {
+                ""
+            }
+            .to_string(),
+        ),
+        ("masteruser", c.shared.repl.masteruser().unwrap_or_default()),
+        (
+            "tls-replication",
+            if c.shared.repl.tls_replication() {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
         ),
         (
             "cluster-enabled",
@@ -384,6 +458,9 @@ pub fn config(c: &mut Ctx, args: &Args) {
     let sub = args.get(1).to_ascii_uppercase();
     match sub.as_slice() {
         b"GET" if args.len() >= 3 => {
+            if args.iter().skip(2).any(|p| p.len() > MAX_GLOB_PATTERN_LEN) {
+                return reply::error(c.out, "ERR pattern exceeds maximum length");
+            }
             let params = config_params(c);
             let matched: Vec<_> = params
                 .iter()
@@ -423,8 +500,13 @@ pub fn config(c: &mut Ctx, args: &Args) {
                 AofCompactOnSave(bool),
                 AppendFsync(AppendFsync),
                 LuaTimeLimit(u64),
+                Timeout(u64),
                 ReplicaReadOnly(bool),
                 ReplBacklogSize(usize),
+                ReplMaxSnapshotBytes(u64),
+                MasterAuth(Option<String>),
+                MasterUser(Option<String>),
+                TlsReplication(bool),
                 ClusterNodeTimeout(u64),
                 ClusterRequireFullCoverage(bool),
             }
@@ -519,14 +601,17 @@ pub fn config(c: &mut Ctx, args: &Args) {
                             None => return reply::error(c.out, &bad()),
                         }
                     }
-                    b"dir" => updates.push(Update::Dir(String::from_utf8_lossy(v).into_owned())),
+                    b"dir" => {
+                        let dir_str = String::from_utf8_lossy(v).into_owned();
+                        if let Err(msg) = validate_protected_dir(c, &dir_str) {
+                            return reply::error(c.out, &msg);
+                        }
+                        updates.push(Update::Dir(dir_str));
+                    }
                     b"dbfilename" => {
                         let name = String::from_utf8_lossy(v).into_owned();
-                        if name.is_empty() || name.contains('/') || name.contains('\\') {
-                            return reply::error(
-                                c.out,
-                                "ERR CONFIG SET failed (possibly related to argument 'dbfilename') - argument must be a file name",
-                            );
+                        if let Err(msg) = validate_protected_dbfilename(c, &name) {
+                            return reply::error(c.out, &msg);
                         }
                         updates.push(Update::DbFileName(name));
                     }
@@ -577,6 +662,10 @@ pub fn config(c: &mut Ctx, args: &Args) {
                         Some(n) => updates.push(Update::LuaTimeLimit(n as u64)),
                         None => return reply::error(c.out, &bad()),
                     },
+                    b"timeout" => match parse_i64(v).filter(|&n| n >= 0) {
+                        Some(n) => updates.push(Update::Timeout(n as u64)),
+                        None => return reply::error(c.out, &bad()),
+                    },
                     b"replica-read-only" => match v.to_ascii_lowercase().as_slice() {
                         b"yes" | b"true" | b"1" => updates.push(Update::ReplicaReadOnly(true)),
                         b"no" | b"false" | b"0" => updates.push(Update::ReplicaReadOnly(false)),
@@ -588,6 +677,40 @@ pub fn config(c: &mut Ctx, args: &Args) {
                             updates.push(Update::ReplBacklogSize(sz));
                         }
                         None => return reply::error(c.out, &bad()),
+                    },
+                    b"repl-max-snapshot-bytes" => match parse_memory(v) {
+                        Some(n) => updates.push(Update::ReplMaxSnapshotBytes(n)),
+                        None => return reply::error(c.out, &bad()),
+                    },
+                    b"masterauth" => {
+                        let s = String::from_utf8_lossy(v).into_owned();
+                        updates.push(Update::MasterAuth(if s.is_empty() {
+                            None
+                        } else {
+                            Some(s)
+                        }));
+                    }
+                    b"masteruser" => {
+                        let s = String::from_utf8_lossy(v).into_owned();
+                        updates.push(Update::MasterUser(if s.is_empty() {
+                            None
+                        } else {
+                            Some(s)
+                        }));
+                    }
+                    b"tls-replication" => match v.to_ascii_lowercase().as_slice() {
+                        b"yes" | b"true" | b"1" => {
+                            if let Err(err) = crate::tls::build_tls_connector_from_files(
+                                c.shared.config.tls_ca_cert_file.as_deref(),
+                                c.shared.config.tls_cert_file.as_deref(),
+                                c.shared.config.tls_key_file.as_deref(),
+                            ) {
+                                return reply::error(c.out, &format!("ERR {err}"));
+                            }
+                            updates.push(Update::TlsReplication(true));
+                        }
+                        b"no" | b"false" | b"0" => updates.push(Update::TlsReplication(false)),
+                        _ => return reply::error(c.out, &bad()),
                     },
                     b"cluster-node-timeout" => match parse_i64(v).filter(|&n| n >= 100) {
                         Some(n) => updates.push(Update::ClusterNodeTimeout(n as u64)),
@@ -635,12 +758,25 @@ pub fn config(c: &mut Ctx, args: &Args) {
                     Update::Save(spec) => {
                         let _ = c.shared.persist.set_save(&spec);
                     }
-                    Update::AppendOnly(on) => c.shared.persist.set_appendonly(on),
+                    Update::AppendOnly(on) => {
+                        if let Err(err) = c.shared.persist.set_appendonly(on) {
+                            return reply::error(c.out, &format!("ERR {err}"));
+                        }
+                    }
                     Update::AofCompactOnSave(on) => c.shared.persist.set_aof_compact_on_save(on),
                     Update::AppendFsync(mode) => c.shared.persist.set_fsync(mode),
                     Update::LuaTimeLimit(ms) => c.shared.lua.time_limit_ms.store(ms, Relaxed),
+                    Update::Timeout(secs) => c.shared.client_timeout_secs.store(secs, Relaxed),
                     Update::ReplicaReadOnly(on) => c.shared.repl.set_read_only(on),
                     Update::ReplBacklogSize(sz) => c.shared.repl.set_backlog_size(sz),
+                    Update::ReplMaxSnapshotBytes(n) => c.shared.repl.set_max_snapshot_bytes(n),
+                    Update::MasterAuth(auth) => c.shared.repl.set_masterauth(auth),
+                    Update::MasterUser(user) => c.shared.repl.set_masteruser(user),
+                    Update::TlsReplication(on) => {
+                        if let Err(err) = c.shared.repl.set_tls_replication(on, &c.shared.config) {
+                            return reply::error(c.out, &format!("ERR {err}"));
+                        }
+                    }
                     Update::ClusterNodeTimeout(ms) => c.shared.cluster.set_node_timeout_ms(ms),
                     Update::ClusterRequireFullCoverage(on) => {
                         c.shared.cluster.set_require_full_coverage(on)
@@ -774,7 +910,7 @@ pub fn info(c: &mut Ctx, args: &Args) {
             std::env::consts::OS,
             std::env::consts::ARCH,
             std::process::id(),
-            cfg.port,
+            cfg.effective_port(),
             up / 86400,
             cfg.worker_threads(),
         );
@@ -889,6 +1025,9 @@ pub fn info(c: &mut Ctx, args: &Args) {
             codec.latency_target_us(),
         );
         for d in &dicts {
+            if !c.shared.acl.allows_key(&c.session.username, &d.prefix) {
+                continue;
+            }
             let _ = write!(
                 s,
                 "dict{}:prefix={},trained_ratio={:.2},raw_bytes={},level={},prepared_bytes={},version={},active_keys={},retired={},net_saved_bytes={}\r\n",
@@ -910,7 +1049,7 @@ pub fn info(c: &mut Ctx, args: &Args) {
         let p = &c.shared.persist;
         let _ = write!(
             s,
-            "# Persistence\r\nloading:{}\r\nrdb_changes_since_last_save:{}\r\nrdb_bgsave_in_progress:{}\r\nrdb_last_save_time:{}\r\nrdb_last_bgsave_status:{}\r\nrdb_last_bgsave_duration_ms:{}\r\naof_enabled:{}\r\naof_current_size:{}\r\nwal_pending_bytes:{}\r\n\r\n",
+            "# Persistence\r\nloading:{}\r\nrdb_changes_since_last_save:{}\r\nrdb_bgsave_in_progress:{}\r\nrdb_last_save_time:{}\r\nrdb_last_bgsave_status:{}\r\nrdb_last_bgsave_duration_ms:{}\r\naof_enabled:{}\r\naof_current_size:{}\r\nwal_pending_bytes:{}\r\naof_last_write_status:{}\r\n\r\n",
             u8::from(p.loading()),
             p.changes(),
             u8::from(p.bgsave_in_progress()),
@@ -920,6 +1059,7 @@ pub fn info(c: &mut Ctx, args: &Args) {
             u8::from(p.aof_enabled()),
             p.aof_size(),
             p.wal_pending(),
+            p.aof_last_write_status(),
         );
     }
     if show("prefixes") {
@@ -998,9 +1138,82 @@ pub fn memory(c: &mut Ctx, args: &Args) {
     }
 }
 
+fn is_loopback_addr(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .is_ok_and(|sa| sa.ip().is_loopback())
+}
+
+fn validate_protected_dbfilename(c: &Ctx, name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(
+            "ERR CONFIG SET failed (possibly related to argument 'dbfilename') - argument must be a file name".into(),
+        );
+    }
+    match c.shared.config.enable_protected_configs {
+        ProtectedConfigs::No => {
+            Err("ERR CONFIG SET dbfilename is disabled by enable-protected-configs".into())
+        }
+        ProtectedConfigs::Local => {
+            if !is_loopback_addr(&c.session.addr) {
+                return Err(
+                    "ERR CONFIG SET dbfilename is disabled for non-local clients by enable-protected-configs".into(),
+                );
+            }
+            Ok(())
+        }
+        ProtectedConfigs::Yes => Ok(()),
+    }
+}
+
+fn validate_protected_dir(c: &Ctx, dir_str: &str) -> Result<(), String> {
+    if dir_str.is_empty() || dir_str.contains('\0') {
+        return Err("ERR Changing directory: No such file or directory".into());
+    }
+    match c.shared.config.enable_protected_configs {
+        ProtectedConfigs::No => {
+            Err("ERR CONFIG SET dir is disabled by enable-protected-configs".into())
+        }
+        ProtectedConfigs::Local => {
+            if !is_loopback_addr(&c.session.addr) {
+                return Err(
+                    "ERR CONFIG SET dir is disabled for non-local clients by enable-protected-configs".into(),
+                );
+            }
+            let root = std::fs::canonicalize(c.shared.persist.initial_dir())
+                .map_err(|_| "ERR CONFIG SET failed - initial dir is inaccessible".to_string())?;
+            let target = std::fs::canonicalize(dir_str)
+                .map_err(|_| "ERR Changing directory: No such file or directory".to_string())?;
+            if !target.is_dir() {
+                return Err("ERR Changing directory: Not a directory".into());
+            }
+            if !target.starts_with(&root) {
+                return Err(
+                    "ERR CONFIG SET dir outside initial root is disabled by enable-protected-configs"
+                        .into(),
+                );
+            }
+            Ok(())
+        }
+        ProtectedConfigs::Yes => {
+            let meta = std::fs::metadata(dir_str)
+                .map_err(|_| "ERR Changing directory: No such file or directory".to_string())?;
+            if !meta.is_dir() {
+                return Err("ERR Changing directory: Not a directory".into());
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fragmentation_ratio;
+    use super::{fragmentation_ratio, is_loopback_addr};
 
     #[test]
     fn fragmentation_ratio_is_two_decimals_and_zero_when_unused() {
@@ -1009,5 +1222,13 @@ mod tests {
         assert_eq!(fragmentation_ratio(1500, 1000), "1.50");
         assert_eq!(fragmentation_ratio(1, 3), "0.33");
         assert_eq!(fragmentation_ratio(2, 3), "0.67");
+    }
+
+    #[test]
+    fn loopback_check_handles_v4_v6_and_remote() {
+        assert!(is_loopback_addr("127.0.0.1:5000"));
+        assert!(is_loopback_addr("[::1]:5000"));
+        assert!(!is_loopback_addr("10.0.0.5:5000"));
+        assert!(!is_loopback_addr("lua"));
     }
 }

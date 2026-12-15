@@ -11,17 +11,40 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tracing::debug;
 
 const MAX_REQ_BYTES: usize = 8 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONCURRENT_CONNS: usize = 64;
 
 pub async fn serve(listener: TcpListener, shared: Arc<Shared>) {
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNS));
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
+            Ok((mut stream, _)) => {
+                let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+                    debug!("metrics http connection rejected: concurrency limit reached");
+                    let _ = tokio::time::timeout(Duration::from_millis(50), async {
+                        let mut discard = [0u8; 512];
+                        let _ = stream.try_read(&mut discard);
+                        let _ = write_response(
+                            &mut stream,
+                            "503 Service Unavailable",
+                            "text/plain; charset=utf-8",
+                            "",
+                            b"service unavailable\n",
+                        )
+                        .await;
+                        let _ = stream.shutdown().await;
+                    })
+                    .await;
+                    continue;
+                };
                 let shared = Arc::clone(&shared);
                 tokio::spawn(async move {
+                    let _permit = permit;
                     if let Err(e) = handle_connection(stream, &shared).await {
                         debug!(error = %e, "metrics http connection closed");
                     }
@@ -217,17 +240,25 @@ async fn write_response(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(body).await?;
-    stream.flush().await
+    tokio::time::timeout(WRITE_TIMEOUT, async {
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(body).await?;
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "metrics write timeout"))?
 }
 
 pub fn render_prometheus(shared: &Shared) -> String {
     let st = &shared.stats;
-    let (keys, _, stats) = shared.db.summary();
-    let pack = shared.db.pack_summary();
+    let snap = shared.db.metrics_snapshot();
+    let keys = snap.keys;
+    let stats = snap.stats;
+    let pack = snap.pack;
     let (p95_us, p99_us) = shared.db.codec.latency_percentiles_us();
-    let net_saved = shared.db.net_compression_savings_bytes();
+    let net_saved = shared
+        .db
+        .net_compression_savings_with_meta(&pack, snap.pack_metadata_bytes);
     let used_mem = shared.db.used_memory();
     let rss = memory_os::resident_size();
     let max_mem = shared.db.maxmemory();
@@ -428,7 +459,7 @@ pub fn render_prometheus(shared: &Shared) -> String {
         tiered.promotions,
     );
 
-    let prefixes = shared.db.prefix_snapshots();
+    let prefixes = &snap.prefixes;
     let top = &prefixes[..prefixes.len().min(32)];
     if !top.is_empty() {
         let labels: Vec<String> = top.iter().map(|p| escape_prom_label(&p.name)).collect();
@@ -514,4 +545,74 @@ fn escape_prom_label(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[tokio::test]
+    async fn concurrency_limit_returns_503_and_recovers_when_slots_free() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shared = Arc::new(Shared::new(Config::for_tests()));
+        let task = tokio::spawn(serve(listener, Arc::clone(&shared)));
+
+        // Hold all 64 permits busy with idle open sockets.
+        let mut held = Vec::with_capacity(MAX_CONCURRENT_CONNS);
+        for _ in 0..MAX_CONCURRENT_CONNS {
+            held.push(TcpStream::connect(addr).await.unwrap());
+        }
+        // Let the accept loop acquire all 64 permits.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // 65th connection must receive 503 Service Unavailable.
+        let mut extra = TcpStream::connect(addr).await.unwrap();
+        extra
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = Vec::new();
+        let mut chunk = [0u8; 512];
+        loop {
+            match extra.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    resp.extend_from_slice(&chunk[..n]);
+                    if resp.ends_with(b"service unavailable\n") {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset && !resp.is_empty() => {
+                    break;
+                }
+                Err(e) => panic!("unexpected read error: {e}"),
+            }
+        }
+        let text = String::from_utf8_lossy(&resp);
+        assert!(
+            text.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "expected 503, got: {text}"
+        );
+
+        // Free one slot and confirm a subsequent request succeeds with 200 OK.
+        held.pop();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut ok_conn = TcpStream::connect(addr).await.unwrap();
+        ok_conn
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut ok_resp = Vec::new();
+        ok_conn.read_to_end(&mut ok_resp).await.unwrap();
+        let ok_text = String::from_utf8_lossy(&ok_resp);
+        assert!(
+            ok_text.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 after slot freed, got: {ok_text}"
+        );
+
+        drop(held);
+        task.abort();
+    }
 }

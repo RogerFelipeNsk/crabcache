@@ -2,7 +2,7 @@ use super::{Args, Ctx};
 use crate::persistence::WalOp;
 use crate::protocol::reply;
 use crate::store::Policy;
-use crate::store::prefix::PrefixSnapshot;
+use crate::store::prefix::{OTHER_BUCKET, PrefixSnapshot};
 use crate::util::{eq_ic, parse_memory};
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering::Relaxed;
@@ -15,7 +15,13 @@ const INFO_MAX_PREFIXES: usize = 64;
 /// belonging to `prefix` without scanning shards.
 pub fn del(c: &mut Ctx, args: &Args) {
     let prefix = args.get(1);
-    let gen_id = c.db.prefixes.bump_generation(prefix);
+    if prefix == OTHER_BUCKET {
+        return reply::error(c.out, "ERR reserved prefix '__other__'");
+    }
+    let gen_id = match c.db.prefixes.bump_generation(prefix) {
+        Ok(id) => id,
+        Err(msg) => return reply::error(c.out, msg),
+    };
     c.shared.persist.note(WalOp::PrefixDel {
         prefix: prefix.to_vec(),
     });
@@ -32,6 +38,15 @@ pub fn config(c: &mut Ctx, args: &Args) {
             return reply::wrong_arity(c.out, "prefix.config");
         }
         let prefix = args.get(2);
+        if prefix == OTHER_BUCKET {
+            return reply::error(c.out, "ERR reserved prefix '__other__'");
+        }
+        if !c.shared.acl.allows_key(&c.session.username, prefix) {
+            return reply::error(
+                c.out,
+                "NOPERM this user has no permissions to access one of the keys used as arguments",
+            );
+        }
         let state = c.db.prefixes.get(prefix);
         let maxmem = state
             .as_ref()
@@ -57,7 +72,17 @@ pub fn config(c: &mut Ctx, args: &Args) {
         if args.len() != 3 {
             return reply::wrong_arity(c.out, "prefix.config");
         }
-        c.db.prefixes.clear_quota(args.get(2));
+        let prefix = args.get(2);
+        if prefix == OTHER_BUCKET {
+            return reply::error(c.out, "ERR reserved prefix '__other__'");
+        }
+        if !c.shared.acl.allows_key(&c.session.username, prefix) {
+            return reply::error(
+                c.out,
+                "NOPERM this user has no permissions to access one of the keys used as arguments",
+            );
+        }
+        c.db.prefixes.clear_quota(prefix);
         return reply::ok(c.out);
     }
 
@@ -66,6 +91,15 @@ pub fn config(c: &mut Ctx, args: &Args) {
             return reply::wrong_arity(c.out, "prefix.config");
         }
         let prefix = args.get(2);
+        if prefix == OTHER_BUCKET {
+            return reply::error(c.out, "ERR reserved prefix '__other__'");
+        }
+        if !c.shared.acl.allows_key(&c.session.username, prefix) {
+            return reply::error(
+                c.out,
+                "NOPERM this user has no permissions to access one of the keys used as arguments",
+            );
+        }
         let mut maxmem: Option<u64> = None;
         let mut policy: Option<Policy> = None;
         let mut i = 3;
@@ -92,7 +126,9 @@ pub fn config(c: &mut Ctx, args: &Args) {
         else {
             return reply::syntax_error(c.out);
         };
-        c.db.set_prefix_quota(prefix, limit, policy);
+        if let Err(msg) = c.db.set_prefix_quota(prefix, limit, policy) {
+            return reply::error(c.out, msg);
+        }
         return reply::ok(c.out);
     }
 
@@ -109,7 +145,14 @@ pub fn info(c: &mut Ctx, args: &Args) {
     }
     let mut s = String::new();
     if args.len() == 2 {
-        let snap = c.db.prefix_snapshot(args.get(1));
+        let prefix = args.get(1);
+        if !c.shared.acl.allows_key(&c.session.username, prefix) {
+            return reply::error(
+                c.out,
+                "NOPERM this user has no permissions to access one of the keys used as arguments",
+            );
+        }
+        let snap = c.db.prefix_snapshot(prefix);
         s.push_str("# Prefixes\r\n");
         write_prefix_line(&mut s, 0, &snap);
     } else {
@@ -121,7 +164,12 @@ pub fn info(c: &mut Ctx, args: &Args) {
 pub(crate) fn format_prefixes_section(c: &Ctx, out: &mut String) {
     out.push_str("# Prefixes\r\n");
     let snaps = c.db.prefix_snapshots();
-    for (idx, snap) in snaps.iter().take(INFO_MAX_PREFIXES).enumerate() {
+    for (idx, snap) in snaps
+        .iter()
+        .filter(|snap| c.shared.acl.allows_key(&c.session.username, &snap.name))
+        .take(INFO_MAX_PREFIXES)
+        .enumerate()
+    {
         write_prefix_line(out, idx, snap);
     }
 }

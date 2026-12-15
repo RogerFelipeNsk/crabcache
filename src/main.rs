@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         let server = match Server::bind(config.clone()).await {
             Ok(s) => s,
             Err(e) => {
-                error!(error = %e, bind = %config.bind, port = config.port, "failed to bind");
+                error!(error = %e, bind = %config.bind, port = config.effective_port(), "failed to bind");
                 return ExitCode::FAILURE;
             }
         };

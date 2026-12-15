@@ -144,7 +144,12 @@ fn parse_redirect(err_msg: &str, kind: &str) -> Option<String> {
 
 #[test]
 fn crc16_hash_tags_and_crossslot() {
-    let srv = TestServer::start(&["--cluster-enabled", "true"]);
+    let srv = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+    ]);
     let mut con = srv.client();
 
     let foo_slot: u16 = redis::cmd("CLUSTER")
@@ -214,9 +219,24 @@ fn crc16_hash_tags_and_crossslot() {
 
 #[test]
 fn three_primaries_gossip_moved_and_distributed_types() {
-    let n1 = TestServer::start(&["--cluster-enabled", "true"]);
-    let n2 = TestServer::start(&["--cluster-enabled", "true"]);
-    let n3 = TestServer::start(&["--cluster-enabled", "true"]);
+    let n1 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+    ]);
+    let n2 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+    ]);
+    let n3 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+    ]);
 
     let mut c1 = n1.client();
     let mut c2 = n2.client();
@@ -374,9 +394,24 @@ fn three_primaries_gossip_moved_and_distributed_types() {
 
 #[test]
 fn online_slot_migration_with_ask_asking_and_migrate() {
-    let n1 = TestServer::start(&["--cluster-enabled", "true"]);
-    let n2 = TestServer::start(&["--cluster-enabled", "true"]);
-    let n3 = TestServer::start(&["--cluster-enabled", "true"]);
+    let n1 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+    ]);
+    let n2 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+    ]);
+    let n3 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+    ]);
 
     let mut c1 = n1.client();
     let mut c2 = n2.client();
@@ -577,6 +612,8 @@ fn online_slot_migration_with_ask_asking_and_migrate() {
     let n_comp = TestServer::start(&[
         "--cluster-enabled",
         "true",
+        "--cluster-secret",
+        "test-cluster-secret",
         "--compression",
         "--compression-algorithm",
         "lz4",
@@ -700,10 +737,38 @@ fn online_slot_migration_with_ask_asking_and_migrate() {
 
 #[test]
 fn manual_and_automatic_failover_with_replica() {
-    let p1 = TestServer::start(&["--cluster-enabled", "true", "--cluster-node-timeout", "500"]);
-    let p2 = TestServer::start(&["--cluster-enabled", "true", "--cluster-node-timeout", "500"]);
-    let p3 = TestServer::start(&["--cluster-enabled", "true", "--cluster-node-timeout", "500"]);
-    let r1 = TestServer::start(&["--cluster-enabled", "true", "--cluster-node-timeout", "500"]);
+    let p1 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+        "--cluster-node-timeout",
+        "500",
+    ]);
+    let p2 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+        "--cluster-node-timeout",
+        "500",
+    ]);
+    let p3 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+        "--cluster-node-timeout",
+        "500",
+    ]);
+    let r1 = TestServer::start(&[
+        "--cluster-enabled",
+        "true",
+        "--cluster-secret",
+        "test-cluster-secret",
+        "--cluster-node-timeout",
+        "500",
+    ]);
 
     let mut cp1 = p1.client();
     let mut cp2 = p2.client();
@@ -870,4 +935,138 @@ fn manual_and_automatic_failover_with_replica() {
         let got: String = router.exec(redis::cmd("GET").arg(&k)).unwrap();
         assert_eq!(got, format!("v{i}"), "lost or mismatched key {k}");
     }
+}
+
+#[test]
+fn restore_enforces_maxmemory_noeviction_without_deleting_existing_on_replace() {
+    let srv = TestServer::start(&["--maxmemory", "4kb", "--maxmemory-policy", "noeviction"]);
+    let mut con = srv.client();
+
+    // Generate a valid ~3.4 KB DUMP payload, then delete the temporary key to free space.
+    let big_val = vec![b'B'; 3400];
+    let _: () = con.set("tmp:big", &big_val).unwrap();
+    let big_dump: Vec<u8> = redis::cmd("DUMP").arg("tmp:big").query(&mut con).unwrap();
+    let _: i64 = con.del("tmp:big").unwrap();
+
+    // Occupy 1200 bytes so adding 3400 bytes exceeds maxmemory=4096 under NoEviction.
+    let _: () = con.set("keep:k1", "A".repeat(1200)).unwrap();
+
+    // RESTORE of a new key over maxmemory fails with OOM.
+    let err = redis::cmd("RESTORE")
+        .arg("new:k2")
+        .arg(0)
+        .arg(&big_dump)
+        .query::<String>(&mut con)
+        .unwrap_err();
+    assert!(err.to_string().contains("OOM"), "{err}");
+
+    // RESTORE ... REPLACE onto existing keep:k1 fails with OOM AND preserves keep:k1!
+    let err = redis::cmd("RESTORE")
+        .arg("keep:k1")
+        .arg(0)
+        .arg(&big_dump)
+        .arg("REPLACE")
+        .query::<String>(&mut con)
+        .unwrap_err();
+    assert!(err.to_string().contains("OOM"), "{err}");
+    let got: String = con.get("keep:k1").unwrap();
+    assert_eq!(got.len(), 1200);
+    assert!(got.bytes().all(|b| b == b'A'));
+}
+
+#[test]
+fn cluster_bus_hmac_secret_isolates_nodes_and_meet_rejects_dns() {
+    use clap::Parser;
+
+    // Server::bind must fail closed when --cluster-enabled is set without --cluster-secret.
+    let no_secret_cfg = crabcache::config::Config::parse_from([
+        "crabcache",
+        "--cluster-enabled",
+        "true",
+        "--port",
+        "0",
+    ]);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let bind_err = rt
+        .block_on(crabcache::server::Server::bind(no_secret_cfg))
+        .err()
+        .expect("cluster without secret must fail closed");
+    assert!(
+        bind_err.to_string().contains("--cluster-secret"),
+        "{bind_err}"
+    );
+
+    let n1 = TestServer::start(&["--cluster-enabled", "true", "--cluster-secret", "sec-alpha"]);
+    let n2 = TestServer::start(&["--cluster-enabled", "true", "--cluster-secret", "sec-alpha"]);
+    let rogue = TestServer::start(&["--cluster-enabled", "true", "--cluster-secret", "sec-wrong"]);
+
+    let mut c1 = n1.client();
+    let mut c2 = n2.client();
+    let mut cr = rogue.client();
+
+    // CLUSTER MEET rejects DNS hostnames (anti-SSRF).
+    let err = redis::cmd("CLUSTER")
+        .arg("MEET")
+        .arg("internal.metadata.local")
+        .arg(6379)
+        .query::<String>(&mut c1)
+        .unwrap_err();
+    assert!(err.to_string().contains("Invalid node address"), "{err}");
+
+    // Matching-secret peers converge cleanly.
+    meet_node(&mut c1, &n2, &mut c2);
+    let id2 = cluster_myid(&mut c2);
+    wait_until(Duration::from_secs(5), || {
+        let nodes: String = redis::cmd("CLUSTER").arg("NODES").query(&mut c1).unwrap();
+        nodes.contains(&id2) && nodes.lines().count() == 2
+    });
+
+    // Wrong-secret node attempting MEET onto n1 must be rejected.
+    let id_rogue = cluster_myid(&mut cr);
+    meet_node(&mut cr, &n1, &mut c1);
+    std::thread::sleep(Duration::from_millis(300));
+
+    let nodes_n1: String = redis::cmd("CLUSTER").arg("NODES").query(&mut c1).unwrap();
+    assert!(
+        !nodes_n1.contains(&id_rogue),
+        "rogue node joined:\n{nodes_n1}"
+    );
+    assert_eq!(nodes_n1.lines().count(), 2, "{nodes_n1}");
+}
+
+#[test]
+fn single_large_restore_under_noeviction_is_rejected_at_zero_usage() {
+    let srv = TestServer::start(&["--maxmemory", "2kb", "--maxmemory-policy", "noeviction"]);
+    let mut con = srv.client();
+
+    let big_val = vec![b'X'; 1500];
+    let _: () = con.set("tmp:fit", &big_val).unwrap();
+    let fit_dump: Vec<u8> = redis::cmd("DUMP").arg("tmp:fit").query(&mut con).unwrap();
+    let _: i64 = con.del("tmp:fit").unwrap();
+
+    // Even when used_memory == 0, a single write > maxmemory (via CONFIG SET maxmemory 1kb) must fail OOM.
+    let _: () = redis::cmd("CONFIG")
+        .arg("SET")
+        .arg("maxmemory")
+        .arg("1kb")
+        .query(&mut con)
+        .unwrap();
+
+    let err_set = con
+        .set::<_, _, ()>("big:set", "Z".repeat(1500))
+        .unwrap_err()
+        .to_string();
+    assert!(err_set.contains("OOM"), "{err_set}");
+
+    let err_restore = redis::cmd("RESTORE")
+        .arg("big:restore")
+        .arg(0)
+        .arg(&fit_dump)
+        .query::<String>(&mut con)
+        .unwrap_err()
+        .to_string();
+    assert!(err_restore.contains("OOM"), "{err_restore}");
 }

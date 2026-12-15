@@ -7,6 +7,9 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Alterado (breaking)
+- **`--protected-mode` ligado por padrão** (`CRABCACHE_PROTECTED_MODE`, default `true`): um bind fora do loopback (ex.: `--bind 0.0.0.0`) agora exige `--requirepass` ou TLS-only com mTLS (`--tls-port` + `--tls-ca-cert-file`, sem `--port` em texto plano). Sem isso o servidor não sobe: registra `non-loopback bind requires --requirepass ...` e sai com código `1`. **Isso afeta a imagem Docker**, que usa `CRABCACHE_BIND=0.0.0.0`: `docker run rogerfelipensk/crabcache` sem `CRABCACHE_REQUIREPASS` deixa de funcionar. Para migrar, defina `CRABCACHE_REQUIREPASS=<senha>` (recomendado) ou, só em rede isolada, `CRABCACHE_PROTECTED_MODE=false`. Binds em loopback (`127.0.0.1`, `::1`, `localhost`) não mudam.
+
 ### Corrigido
 - **T10 no CI:** o gate é duração do comando (`UNLINK` ≥ 2× mais rápido que `DEL` num hash de `300k` campos; `DEL` ≥ `10 ms`), não rácio P99/max de GET. O teste corre sozinho no nextest (sem treino CrabPack em paralelo). No macOS do GHA da `v0.14.1` o P99 do GET durante `UNLINK` (`3,8 ms`) perdia para o do `DEL` (`0,35 ms`) com `DEL` `43,6 ms` vs `UNLINK` `0,26 ms`; um gate de 10× no cmd falhou depois com `UNLINK` `5,5 ms` vs `DEL` `51,5 ms`.
 

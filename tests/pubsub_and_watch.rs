@@ -455,3 +455,36 @@ fn watch_unwatch_multi_exec_and_concurrent_mutations() {
     assert_eq!(c1.cmd(&[b"PING"]), b"+QUEUED\r\n");
     assert_eq!(c1.cmd(&[b"EXEC"]), b"_\r\n");
 }
+
+#[test]
+fn pubsub_numpat_filters_by_channel_acl() {
+    let srv = TestServer::start(&["--requirepass", "root"]);
+    let mut admin = srv.raw();
+    assert_eq!(admin.cmd(&[b"AUTH", b"root"]), b"+OK\r\n");
+
+    let mut sub1 = srv.raw();
+    assert_eq!(sub1.cmd(&[b"AUTH", b"root"]), b"+OK\r\n");
+    let _ = sub1.cmd(&[b"PSUBSCRIBE", b"events:*", b"secret:*"]);
+
+    assert_eq!(
+        admin.cmd(&[
+            b"ACL",
+            b"SETUSER",
+            b"ev_user",
+            b"on",
+            b">evpass",
+            b"&events:*",
+            b"+pubsub",
+        ]),
+        b"+OK\r\n"
+    );
+
+    // Admin sees both active patterns; restricted user only sees events:*.
+    assert_eq!(admin.cmd(&[b"PUBSUB", b"NUMPAT"]), b":2\r\n");
+    let mut restricted = srv.raw();
+    assert_eq!(
+        restricted.cmd(&[b"AUTH", b"ev_user", b"evpass"]),
+        b"+OK\r\n"
+    );
+    assert_eq!(restricted.cmd(&[b"PUBSUB", b"NUMPAT"]), b":1\r\n");
+}

@@ -5,6 +5,7 @@ pub mod cluster;
 pub mod commands;
 pub mod config;
 pub mod lua;
+mod lua_pattern;
 pub mod memory_os;
 pub mod metrics_http;
 pub mod persistence;

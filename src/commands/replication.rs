@@ -49,6 +49,9 @@ pub fn replconf(c: &mut Ctx, args: &Args) {
 }
 
 pub fn replsync(c: &mut Ctx, args: &Args) {
+    if c.session.in_exec {
+        return reply::error(c.out, "ERR REPLSYNC is not allowed inside MULTI");
+    }
     let repl_id = String::from_utf8_lossy(args.get(1)).into_owned();
     let Some(offset) = parse_i64(args.get(2)) else {
         return reply::not_integer(c.out);

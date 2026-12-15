@@ -39,12 +39,16 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
 const READ_CHUNK: usize = 16 * 1024;
+/// Cap per-read pre-reservation so an announced huge bulk header cannot pre-allocate hundreds of MiB.
+const MAX_READ_RESERVE: usize = 256 * 1024;
 /// Flush replies mid-batch once this much output is pending, so a pipelined batch of large GETs does
 /// not build an unbounded output buffer.
 const OUT_FLUSH: usize = 64 * 1024;
 /// Buffers that grew past this are released after use instead of being kept per idle connection.
 const SHRINK_ABOVE: usize = 256 * 1024;
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bounded read timeout for unauthenticated clients or partial in-flight requests.
+const PRE_AUTH_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Handoff = (std::net::TcpStream, SocketAddr, bool);
 
@@ -89,6 +93,20 @@ async fn bind_listener(host: &str, port: u16, backlog: u32) -> io::Result<TcpLis
     }))
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim();
+    if h.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let unbracketed = h
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(h);
+    unbracketed
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 pub struct Server {
     listener: Option<TcpListener>,
     tls_listener: Option<TcpListener>,
@@ -100,13 +118,48 @@ pub struct Server {
 
 impl Server {
     pub async fn bind(config: Config) -> io::Result<Self> {
+        let cfg_port = config.effective_port();
+        let bind_tcp = cfg_port > 0 || config.tls_port == 0;
+        let has_requirepass = !config.requirepass.as_deref().unwrap_or("").is_empty();
+        let has_mtls_only = config.tls_port > 0
+            && !bind_tcp
+            && !config.tls_ca_cert_file.as_deref().unwrap_or("").is_empty();
+        if config.protected_mode
+            && !is_loopback_host(&config.bind)
+            && !has_requirepass
+            && !has_mtls_only
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "non-loopback bind requires --requirepass (or TLS-only mTLS via --tls-port + --tls-ca-cert-file without plaintext --port), or set --protected-mode false",
+            ));
+        }
+        if config.cluster_enabled
+            && config
+                .cluster_secret
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--cluster-enabled requires a non-empty --cluster-secret",
+            ));
+        }
         let tls_acceptor = tls::build_tls_acceptor(&config).map_err(io::Error::other)?;
         let shared = Arc::new(Shared::try_new(config.clone())?);
         shared.persist.bind_shared(&shared);
         shared.persist.load(&shared.db).map_err(io::Error::other)?;
-        let bind_tcp = config.port > 0 || config.tls_port == 0;
+        if bind_tcp && config.tls_port > 0 {
+            warn!(
+                port = cfg_port,
+                tls_port = config.tls_port,
+                "both plaintext TCP and TLS ports are enabled"
+            );
+        }
         let listener = if bind_tcp {
-            Some(bind_listener(&config.bind, config.port, config.tcp_backlog).await?)
+            Some(bind_listener(&config.bind, cfg_port, config.tcp_backlog).await?)
         } else {
             None
         };
@@ -138,7 +191,7 @@ impl Server {
             shared.repl.set_listening_port(addr.port());
             addr.port()
         } else {
-            config.port
+            cfg_port
         };
         let bus_listener = if config.cluster_enabled {
             let (bl, bus_port) =
@@ -421,7 +474,15 @@ fn io_thread(
                                 return;
                             };
                             match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-                                Ok(Ok(tls_stream)) => serve(tls_stream, &shared, addr).await,
+                                Ok(Ok(tls_stream)) => {
+                                    let mtls_cn = tls_stream
+                                        .get_ref()
+                                        .1
+                                        .peer_certificates()
+                                        .and_then(|certs| certs.first())
+                                        .and_then(|cert| tls::extract_peer_cn(cert.as_ref()));
+                                    serve(tls_stream, &shared, addr, mtls_cn).await
+                                }
                                 Ok(Err(e)) => {
                                     debug!(%addr, error = %e, "tls handshake failed");
                                     return;
@@ -432,7 +493,7 @@ fn io_thread(
                                 }
                             }
                         } else {
-                            serve(stream, &shared, addr).await
+                            serve(stream, &shared, addr, None).await
                         };
                         if let Err(e) = res {
                             debug!(%addr, error = %e, "connection closed with error");
@@ -456,14 +517,71 @@ impl Drop for PubSubGuard<'_> {
     }
 }
 
+fn compute_read_timeout(
+    authenticated: bool,
+    has_partial: bool,
+    subscribed: bool,
+    idle_timeout_secs: u64,
+    pre_auth_timeout: Duration,
+) -> Option<Duration> {
+    if !authenticated || has_partial {
+        if idle_timeout_secs > 0 {
+            Some(Duration::from_secs(idle_timeout_secs).min(pre_auth_timeout))
+        } else {
+            Some(pre_auth_timeout)
+        }
+    } else if subscribed {
+        None
+    } else if idle_timeout_secs > 0 {
+        Some(Duration::from_secs(idle_timeout_secs))
+    } else {
+        None
+    }
+}
+
+async fn read_with_timeout<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    buf: &mut BytesMut,
+    timeout: Option<Duration>,
+) -> io::Result<Option<usize>> {
+    match timeout {
+        Some(dur) => match tokio::time::timeout(dur, stream.read_buf(buf)).await {
+            Ok(res) => res.map(Some),
+            Err(_) => Ok(None),
+        },
+        None => stream.read_buf(buf).await.map(Some),
+    }
+}
+
 async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    shared: &Arc<Shared>,
+    addr: SocketAddr,
+    mtls_cn: Option<String>,
+) -> io::Result<()> {
+    serve_with_preauth(stream, shared, addr, PRE_AUTH_READ_TIMEOUT, mtls_cn).await
+}
+
+async fn serve_with_preauth<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
     shared: &Arc<Shared>,
     addr: SocketAddr,
+    pre_auth_timeout: Duration,
+    mtls_cn: Option<String>,
 ) -> io::Result<()> {
     let limits = shared.config.limits();
     let query_limit = shared.config.client_query_buffer_limit as usize;
+    let output_limit =
+        usize::try_from(shared.config.client_output_buffer_limit).unwrap_or(usize::MAX);
     let mut session = Session::new(shared, addr.to_string());
+    if let Some(cn) = mtls_cn {
+        if let Ok(username) = shared.acl.authenticate_mtls_user(&cn) {
+            session.username = username;
+            session.authenticated = true;
+        } else if !shared.acl.is_fast_unrestricted() {
+            session.authenticated = false;
+        }
+    }
     let _pubsub_guard = PubSubGuard {
         shared,
         client_id: session.id,
@@ -473,17 +591,40 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     let mut out: Vec<u8> = Vec::with_capacity(READ_CHUNK);
     let mut pubsub_rx: Option<mpsc::Receiver<PubSubMsg>> = None;
     let mut pubsub_evicted: Option<Arc<AtomicBool>> = None;
+    let mut partial_deadline: Option<tokio::time::Instant> = None;
 
     loop {
         if pubsub_evicted.as_ref().is_some_and(|e| e.load(Acquire)) {
             return Ok(());
         }
-        // Reserve for the pending bulk argument in one step (bounded by the query buffer limit).
+        // Reserve incrementally for a pending bulk argument (bounded by MAX_READ_RESERVE).
+        let max_reserve = query_limit.clamp(READ_CHUNK, MAX_READ_RESERVE);
         let want = parser
             .needed()
             .saturating_sub(buf.len())
-            .clamp(READ_CHUNK, query_limit.max(READ_CHUNK));
+            .clamp(READ_CHUNK, max_reserve);
         buf.reserve(want);
+        let has_partial = !buf.is_empty() || parser.needed() > 0;
+        let base_timeout = compute_read_timeout(
+            session.authenticated,
+            has_partial,
+            pubsub_rx.is_some(),
+            shared.client_timeout_secs.load(Relaxed),
+            pre_auth_timeout,
+        );
+        let read_timeout = if has_partial {
+            let dl = *partial_deadline
+                .get_or_insert_with(|| tokio::time::Instant::now() + pre_auth_timeout);
+            let rem = dl.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                debug!(%addr, "closing client over cumulative partial-command deadline");
+                return Ok(());
+            }
+            Some(base_timeout.map_or(rem, |t| t.min(rem)))
+        } else {
+            partial_deadline = None;
+            base_timeout
+        };
         if let Some(rx) = pubsub_rx.as_mut() {
             tokio::select! {
                 biased;
@@ -503,6 +644,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                                     Err(_) => break,
                                 }
                             }
+                            if output_limit > 0 && out.len() > output_limit {
+                                warn!(%addr, buffered = out.len(), "closing client over output buffer limit");
+                                return Ok(());
+                            }
                             stream.write_all(&out).await?;
                             out.clear();
                             if out.capacity() > SHRINK_ABOVE {
@@ -520,14 +665,26 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                     }
                 }
-                read_res = stream.read_buf(&mut buf) => {
-                    if read_res? == 0 {
-                        return Ok(());
+                read_res = read_with_timeout(&mut stream, &mut buf, read_timeout) => {
+                    match read_res? {
+                        Some(0) => return Ok(()),
+                        None => {
+                            debug!(%addr, "closing timed-out pubsub client with partial input");
+                            return Ok(());
+                        }
+                        Some(_) => {}
                     }
                 }
             }
-        } else if stream.read_buf(&mut buf).await? == 0 {
-            return Ok(());
+        } else {
+            match read_with_timeout(&mut stream, &mut buf, read_timeout).await? {
+                Some(0) => return Ok(()),
+                None => {
+                    debug!(%addr, "closing idle or timed-out client");
+                    return Ok(());
+                }
+                Some(_) => {}
+            }
         }
 
         let clock = shared.db.clock();
@@ -574,9 +731,17 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
                                 commands::wait_block_migrate(shared, r, &mut out).await;
                             }
                         }
+                        if output_limit > 0 && out.len() > output_limit {
+                            warn!(%addr, buffered = out.len(), "closing client over output buffer limit");
+                            return Ok(());
+                        }
                         stream.write_all(&out).await?;
                         out.clear();
                         continue;
+                    }
+                    if output_limit > 0 && out.len() > output_limit {
+                        warn!(%addr, buffered = out.len(), "closing client over output buffer limit");
+                        return Ok(());
                     }
                     if session.close || session.has_pending_replsync() {
                         break;
@@ -597,6 +762,11 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
             }
         }
         buf.advance(pos);
+        if buf.is_empty() && parser.needed() == 0 {
+            partial_deadline = None;
+        } else {
+            partial_deadline.get_or_insert_with(|| tokio::time::Instant::now() + pre_auth_timeout);
+        }
         shared.stats.commands_processed.fetch_add(executed, Relaxed);
 
         if let Some((req_id, req_offset)) = session.take_replsync() {
@@ -642,6 +812,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         }
         if buf.is_empty() && buf.capacity() > SHRINK_ABOVE {
             buf = BytesMut::with_capacity(READ_CHUNK);
+        }
+        if session.auth_failures > 0 {
+            let delay_ms = 50 * u64::from(session.auth_failures.min(5));
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         }
     }
 }
@@ -819,7 +993,14 @@ pub fn log_startup(
 
 #[cfg(test)]
 mod tests {
-    use super::pick_worker;
+    use super::{PRE_AUTH_READ_TIMEOUT, compute_read_timeout, pick_worker, serve_with_preauth};
+    use crate::commands::Shared;
+    use crate::config::Config;
+    use clap::Parser as _;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn packs_connections_before_spreading() {
@@ -832,5 +1013,239 @@ mod tests {
         assert_eq!(pick_worker(&[5, 3, 4], 10_000, 32), 1);
         // 0 = spread over every thread.
         assert_eq!(pick_worker(&[1, 1, 0, 1], 3, 0), 2);
+    }
+
+    #[test]
+    fn read_timeout_policy_protects_preauth_partial_and_pubsub() {
+        // Unauthenticated client gets bounded pre-auth timeout even when --timeout is 0.
+        assert_eq!(
+            compute_read_timeout(false, false, false, 0, PRE_AUTH_READ_TIMEOUT),
+            Some(PRE_AUTH_READ_TIMEOUT)
+        );
+        // Shorter --timeout tightens pre-auth timeout too.
+        assert_eq!(
+            compute_read_timeout(false, false, false, 5, PRE_AUTH_READ_TIMEOUT),
+            Some(Duration::from_secs(5))
+        );
+        // Partial buffered command gets bounded timeout even when authenticated and --timeout=0.
+        assert_eq!(
+            compute_read_timeout(true, true, false, 0, PRE_AUTH_READ_TIMEOUT),
+            Some(PRE_AUTH_READ_TIMEOUT)
+        );
+        // Idle authenticated client respects --timeout (0 disables).
+        assert_eq!(
+            compute_read_timeout(true, false, false, 0, PRE_AUTH_READ_TIMEOUT),
+            None
+        );
+        assert_eq!(
+            compute_read_timeout(true, false, false, 10, PRE_AUTH_READ_TIMEOUT),
+            Some(Duration::from_secs(10))
+        );
+        // Idle subscribed PUBSUB client is never disconnected by --timeout.
+        assert_eq!(
+            compute_read_timeout(true, false, true, 10, PRE_AUTH_READ_TIMEOUT),
+            None
+        );
+        // Subscribed client with a stalled partial command still times out.
+        assert_eq!(
+            compute_read_timeout(true, true, true, 0, PRE_AUTH_READ_TIMEOUT),
+            Some(PRE_AUTH_READ_TIMEOUT)
+        );
+    }
+
+    #[tokio::test]
+    async fn preauth_and_partial_command_clients_time_out_without_oom() {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 12345);
+        let short_preauth = Duration::from_millis(50);
+
+        // 1. Pre-auth client with --requirepass closes after pre_auth_timeout.
+        let cfg = Config::parse_from([
+            "crabcache",
+            "--port",
+            "0",
+            "--threads",
+            "1",
+            "--requirepass",
+            "secret",
+        ]);
+        let shared = Arc::new(Shared::new(cfg));
+        let s = Arc::clone(&shared);
+        let (server_io, mut client_io) = tokio::io::duplex(4096);
+        let h = tokio::spawn(async move {
+            serve_with_preauth(server_io, &s, addr, short_preauth, None).await
+        });
+        tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .expect("preauth timeout")
+            .unwrap()
+            .unwrap();
+        let mut tmp = [0u8; 8];
+        assert_eq!(client_io.read(&mut tmp).await.unwrap(), 0);
+
+        // 2. Authenticated client sending partial bulk header + huge length times out without OOM.
+        let cfg = Config::parse_from(["crabcache", "--port", "0", "--threads", "1"]);
+        let shared = Arc::new(Shared::new(cfg));
+        let s = Arc::clone(&shared);
+        let (server_io, mut client_io) = tokio::io::duplex(4096);
+        let h = tokio::spawn(async move {
+            serve_with_preauth(server_io, &s, addr, short_preauth, None).await
+        });
+        client_io
+            .write_all(b"*2\r\n$3\r\nGET\r\n$536870912\r\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .expect("partial bulk timeout")
+            .unwrap()
+            .unwrap();
+
+        // 3. Trickling 1 byte faster than short_preauth cannot extend past cumulative deadline.
+        let (server_io, mut client_io) = tokio::io::duplex(4096);
+        let s = Arc::clone(&shared);
+        let trickle_deadline = Duration::from_millis(80);
+        let h = tokio::spawn(async move {
+            serve_with_preauth(server_io, &s, addr, trickle_deadline, None).await
+        });
+        for _ in 0..5 {
+            if client_io.write_all(b"P").await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        tokio::time::timeout(Duration::from_secs(2), h)
+            .await
+            .expect("cumulative partial deadline")
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn protected_mode_blocks_unauthenticated_non_loopback_bind() {
+        let cfg = Config::parse_from([
+            "crabcache",
+            "--bind",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--threads",
+            "1",
+        ]);
+        let err = match super::Server::bind(cfg).await {
+            Ok(_) => panic!("non-loopback bind without auth must fail under protected-mode"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let cfg_pass = Config::parse_from([
+            "crabcache",
+            "--bind",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--threads",
+            "1",
+            "--requirepass",
+            "pw",
+        ]);
+        assert!(super::Server::bind(cfg_pass).await.is_ok());
+
+        let cfg_off = Config::parse_from([
+            "crabcache",
+            "--bind",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--threads",
+            "1",
+            "--protected-mode",
+            "false",
+        ]);
+        assert!(super::Server::bind(cfg_off).await.is_ok());
+
+        // Generate self-signed CA + server leaf PEMs for mTLS tests.
+        let dir = std::env::temp_dir().join(format!("crabcache-prot-mtls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ca_params =
+            rcgen::CertificateParams::new(vec!["CrabCache Test CA".into()]).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let srv_params = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+        let srv_key = rcgen::KeyPair::generate().unwrap();
+        let srv_cert = srv_params.signed_by(&srv_key, &ca_cert, &ca_key).unwrap();
+        let ca_path = dir.join("ca.pem");
+        let cert_path = dir.join("server.pem");
+        let key_path = dir.join("server-key.pem");
+        std::fs::write(&ca_path, ca_cert.pem()).unwrap();
+        std::fs::write(&cert_path, srv_cert.pem()).unwrap();
+        std::fs::write(&key_path, srv_key.serialize_pem()).unwrap();
+
+        // --tls-ca-cert-file with --tls-port 0 (no TLS listener) still fails closed.
+        let cfg_no_tls = Config::parse_from([
+            "crabcache",
+            "--bind",
+            "0.0.0.0",
+            "--tls-port",
+            "0",
+            "--tls-ca-cert-file",
+            ca_path.to_str().unwrap(),
+            "--threads",
+            "1",
+        ]);
+        let err_no_tls = match super::Server::bind(cfg_no_tls).await {
+            Ok(_) => panic!("non-loopback bind without TLS listener must fail closed"),
+            Err(e) => e,
+        };
+        assert_eq!(err_no_tls.kind(), std::io::ErrorKind::InvalidInput);
+
+        // --tls-ca-cert-file + --tls-port with plaintext --port enabled also fails closed.
+        let cfg_mixed = Config::parse_from([
+            "crabcache",
+            "--bind",
+            "0.0.0.0",
+            "--port",
+            "6379",
+            "--tls-port",
+            "6380",
+            "--tls-ca-cert-file",
+            ca_path.to_str().unwrap(),
+            "--threads",
+            "1",
+        ]);
+        let err_mixed = match super::Server::bind(cfg_mixed).await {
+            Ok(_) => {
+                panic!("non-loopback bind with plaintext port alongside mTLS must fail closed")
+            }
+            Err(e) => e,
+        };
+        assert_eq!(err_mixed.kind(), std::io::ErrorKind::InvalidInput);
+
+        // TLS-only mTLS (--tls-port > 0, no --port, no --requirepass) succeeds.
+        let free_tls_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let tls_port_str = free_tls_port.to_string();
+        let cfg_mtls_only = Config::parse_from([
+            "crabcache",
+            "--bind",
+            "0.0.0.0",
+            "--tls-port",
+            &tls_port_str,
+            "--tls-cert-file",
+            cert_path.to_str().unwrap(),
+            "--tls-key-file",
+            key_path.to_str().unwrap(),
+            "--tls-ca-cert-file",
+            ca_path.to_str().unwrap(),
+            "--threads",
+            "1",
+        ]);
+        assert!(super::Server::bind(cfg_mtls_only).await.is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

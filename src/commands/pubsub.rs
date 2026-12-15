@@ -2,16 +2,49 @@
 
 use super::Ctx;
 use crate::protocol::{Args, reply};
-use crate::util::eq_ic;
+use crate::util::{MAX_GLOB_PATTERN_LEN, eq_ic};
 
 pub fn publish(c: &mut Ctx, args: &Args) {
-    let delivered = c.shared.pubsub.publish(args.get(1), args.get(2));
+    let channel = args.get(1);
+    if !c
+        .shared
+        .acl
+        .check_channel_access(&c.session.username, channel)
+    {
+        return reply::error(
+            c.out,
+            &format!(
+                "NOPERM this user has no permissions to access the '{}' channel",
+                String::from_utf8_lossy(channel)
+            ),
+        );
+    }
+    let delivered = c.shared.pubsub.publish(channel, args.get(2));
     reply::int(c.out, delivered as i64);
 }
 
 pub fn subscribe(c: &mut Ctx, args: &Args) {
     let channels: Vec<&[u8]> = args.iter().skip(1).collect();
-    let (handle, entries) = c.shared.pubsub.subscribe(c.session.id, &channels);
+    for &ch in &channels {
+        if !c.shared.acl.check_channel_access(&c.session.username, ch) {
+            return reply::error(
+                c.out,
+                &format!(
+                    "NOPERM this user has no permissions to access the '{}' channel",
+                    String::from_utf8_lossy(ch)
+                ),
+            );
+        }
+    }
+    let (handle, entries) =
+        match c
+            .shared
+            .pubsub
+            .subscribe_user(c.session.id, &c.session.username, &channels)
+        {
+            Ok(res) => res,
+            Err(msg) => return reply::error(c.out, msg),
+        };
     if let Some(h) = handle {
         c.session.pending_pubsub = Some(h);
     }
@@ -45,7 +78,29 @@ pub fn unsubscribe(c: &mut Ctx, args: &Args) {
 
 pub fn psubscribe(c: &mut Ctx, args: &Args) {
     let patterns: Vec<&[u8]> = args.iter().skip(1).collect();
-    let (handle, entries) = c.shared.pubsub.psubscribe(c.session.id, &patterns);
+    if patterns.iter().any(|p| p.len() > MAX_GLOB_PATTERN_LEN) {
+        return reply::error(c.out, "ERR pattern exceeds maximum length");
+    }
+    for &pat in &patterns {
+        if !c.shared.acl.check_pattern_access(&c.session.username, pat) {
+            return reply::error(
+                c.out,
+                &format!(
+                    "NOPERM this user has no permissions to access the '{}' channel pattern",
+                    String::from_utf8_lossy(pat)
+                ),
+            );
+        }
+    }
+    let (handle, entries) =
+        match c
+            .shared
+            .pubsub
+            .psubscribe_user(c.session.id, &c.session.username, &patterns)
+        {
+            Ok(res) => res,
+            Err(msg) => return reply::error(c.out, msg),
+        };
     if let Some(h) = handle {
         c.session.pending_pubsub = Some(h);
     }
@@ -87,14 +142,29 @@ pub fn pubsub(c: &mut Ctx, args: &Args) {
             );
         }
         let pattern = (args.len() == 3).then(|| args.get(2));
-        let channels = c.shared.pubsub.channels(pattern);
+        if pattern.is_some_and(|p| p.len() > MAX_GLOB_PATTERN_LEN) {
+            return reply::error(c.out, "ERR pattern exceeds maximum length");
+        }
+        let channels: Vec<Vec<u8>> = c
+            .shared
+            .pubsub
+            .channels(pattern)
+            .into_iter()
+            .filter(|ch| c.shared.acl.check_channel_access(&c.session.username, ch))
+            .collect();
         reply::array(c.out, channels.len());
         for ch in channels {
             reply::bulk(c.out, &ch);
         }
     } else if eq_ic(sub, "NUMSUB") {
         let channels: Vec<&[u8]> = args.iter().skip(2).collect();
-        let counts = c.shared.pubsub.numsub(&channels);
+        let counts: Vec<(Vec<u8>, usize)> = c
+            .shared
+            .pubsub
+            .numsub(&channels)
+            .into_iter()
+            .filter(|(ch, _)| c.shared.acl.check_channel_access(&c.session.username, ch))
+            .collect();
         reply::array(c.out, counts.len() * 2);
         for (ch, count) in counts {
             reply::bulk(c.out, &ch);
@@ -104,7 +174,11 @@ pub fn pubsub(c: &mut Ctx, args: &Args) {
         if args.len() != 2 {
             return reply::wrong_arity(c.out, "pubsub|numpat");
         }
-        reply::int(c.out, c.shared.pubsub.numpat() as i64);
+        let count = c
+            .shared
+            .pubsub
+            .numpat_filtered(|pat| c.shared.acl.check_pattern_access(&c.session.username, pat));
+        reply::int(c.out, count as i64);
     } else {
         reply::error(
             c.out,

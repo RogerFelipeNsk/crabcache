@@ -41,6 +41,8 @@ impl ChildGuard {
             cmd.args([
                 "--cluster-enabled",
                 "true",
+                "--cluster-secret",
+                "test-cluster-secret",
                 "--cluster-bus-port",
                 &bus_port.to_string(),
             ]);

@@ -21,7 +21,8 @@ pub const ENTRY_OVERHEAD: usize = 36;
 
 const TTL_FLAG: u32 = 1 << 31;
 const PACKED_FLAG: u32 = 1 << 30;
-const KEY_LEN_MASK: u32 = PACKED_FLAG - 1;
+pub const KEY_LEN_MASK: u32 = PACKED_FLAG - 1;
+pub const MAX_KEY_LEN: usize = 512 * 1024 * 1024;
 const LEN_BYTES: usize = 4;
 const EXPIRE_BYTES: usize = 8;
 pub const PACKED_BYTES: usize = 8;
