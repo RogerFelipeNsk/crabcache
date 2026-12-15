@@ -79,6 +79,8 @@ pub struct ClusterNode {
     pub last_ping_attempt_ms: u64,
     pub last_pong_rcvd_ms: u64,
     pub repl_offset: u64,
+    /// Newest gossip version applied from this node's own (direct) frames.
+    pub gossip_version: Option<GossipVersion>,
 }
 
 impl ClusterNode {
@@ -116,6 +118,25 @@ pub struct AuthRequest {
 
 /// `(slot_ranges, [primary, replicas...])` for `CLUSTER SHARDS`.
 pub type ShardSnapshot = (Vec<(u16, u16)>, Vec<ClusterNode>);
+
+/// Ordering stamp of a gossip snapshot, set by its sender.
+///
+/// Frames between two nodes are not delivered in build order: gossip frames are encoded when the
+/// cron enqueues them (a new link sends a fresh handshake *before* older queued frames), and each
+/// pair of nodes talks over two TCP links. `seq` grows with every snapshot of one process run;
+/// `incarnation` is random per process run, so a restarted node is never mistaken for stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GossipVersion {
+    pub incarnation: u64,
+    pub seq: u64,
+}
+
+impl GossipVersion {
+    /// Whether `self` was built before `latest` by the same process run.
+    fn is_older_than(self, latest: GossipVersion) -> bool {
+        self.incarnation == latest.incarnation && self.seq < latest.seq
+    }
+}
 
 /// Snapshot of cluster node info exchanged over the cluster bus.
 #[derive(Clone, Debug)]
@@ -269,6 +290,7 @@ impl ClusterInner {
             last_ping_attempt_ms: 0,
             last_pong_rcvd_ms: now_ms,
             repl_offset: entry.repl_offset,
+            gossip_version: None,
         });
         self.id_to_idx.insert(entry.id.clone(), idx);
         Some(idx)
@@ -335,6 +357,8 @@ pub struct ClusterState {
     current_epoch: AtomicU64,
     config_epoch: AtomicU64,
     gossip_cursor: AtomicUsize,
+    gossip_incarnation: u64,
+    gossip_seq: AtomicU64,
     pub stats_messages_sent: AtomicU64,
     pub stats_messages_received: AtomicU64,
     pub bus_notify: Notify,
@@ -373,6 +397,8 @@ pub(crate) fn is_valid_cluster_ip(ip: std::net::IpAddr, allow_loopback: bool) ->
 impl ClusterState {
     pub fn from_config(config: &Config) -> Self {
         let node_id = generate_repl_id();
+        let gossip_incarnation =
+            ahash::RandomState::new().hash_one((now_unix_ms(), std::process::id(), &node_id));
         let announce_ip = config
             .cluster_announce_ip
             .as_deref()
@@ -409,6 +435,7 @@ impl ClusterState {
             last_ping_attempt_ms: 0,
             last_pong_rcvd_ms: 0,
             repl_offset: 0,
+            gossip_version: None,
         };
         let bus_secret = config
             .cluster_secret
@@ -427,6 +454,8 @@ impl ClusterState {
             current_epoch: AtomicU64::new(0),
             config_epoch: AtomicU64::new(0),
             gossip_cursor: AtomicUsize::new(0),
+            gossip_incarnation,
+            gossip_seq: AtomicU64::new(0),
             stats_messages_sent: AtomicU64::new(0),
             stats_messages_received: AtomicU64::new(0),
             bus_notify: Notify::new(),
@@ -1078,9 +1107,17 @@ impl ClusterState {
     }
 
     /// Builds a gossip snapshot of `self` and up to `MAX_GOSSIP_OTHERS` known peers.
-    pub fn gossip_snapshot(&self, shared: &Shared) -> (u64, GossipEntry, Vec<GossipEntry>) {
+    pub fn gossip_snapshot(
+        &self,
+        shared: &Shared,
+    ) -> (u64, GossipEntry, Vec<GossipEntry>, GossipVersion) {
         let repl_offset = shared.repl.offset();
         let mut inner = self.inner.write();
+        // Stamped under the write lock: a higher `seq` always describes newer-or-equal state.
+        let version = GossipVersion {
+            incarnation: self.gossip_incarnation,
+            seq: self.gossip_seq.fetch_add(1, Relaxed) + 1,
+        };
         inner.nodes[0].repl_offset = repl_offset;
         inner.nodes[0].port = self.client_port();
         inner.nodes[0].bus_port = self.bus_port();
@@ -1096,7 +1133,7 @@ impl ClusterState {
                 others.push(inner.to_gossip_entry(idx));
             }
         }
-        (cur_epoch, self_entry, others)
+        (cur_epoch, self_entry, others, version)
     }
 
     /// Applies an incoming gossip packet (`MEET`, `PING`, `PONG`, or `UPDATE`) from `sender`.
@@ -1107,6 +1144,30 @@ impl ClusterState {
         sender: &GossipEntry,
         others: &[GossipEntry],
         is_direct_ping_or_pong_or_update: bool,
+    ) {
+        self.apply_gossip_versioned(
+            shared,
+            sender_epoch,
+            sender,
+            others,
+            is_direct_ping_or_pong_or_update,
+            None,
+        );
+    }
+
+    /// Like [`apply_gossip`](Self::apply_gossip), with the sender's snapshot `version`.
+    ///
+    /// A direct frame older than one already applied from the same sender only refreshes
+    /// liveness: its slot, role and failure claims describe a superseded state (e.g. a frame
+    /// built before the sender's `ADDSLOTS`), and applying them would clear valid slots.
+    pub fn apply_gossip_versioned(
+        &self,
+        shared: &Shared,
+        sender_epoch: u64,
+        sender: &GossipEntry,
+        others: &[GossipEntry],
+        is_direct_ping_or_pong_or_update: bool,
+        version: Option<GossipVersion>,
     ) {
         let allow_loopback = self.allow_loopback_peers();
         if !sender
@@ -1150,6 +1211,17 @@ impl ClusterState {
                         node.fail = false;
                         node.fail_reports.clear();
                     }
+                }
+                if let Some(v) = version {
+                    if node
+                        .gossip_version
+                        .is_some_and(|latest| v.is_older_than(latest))
+                    {
+                        // Liveness above may have cleared PFAIL/FAIL; keep health consistent.
+                        inner.recompute_health(self.require_full_coverage());
+                        return;
+                    }
+                    node.gossip_version = Some(v);
                 }
             }
             self.reconcile_node_state_locked(
@@ -1733,6 +1805,92 @@ mod route_slot_tests {
         }
     }
 
+    fn owner_of(cs: &ClusterState, slot: usize) -> Option<String> {
+        let inner = cs.inner.read();
+        let idx = inner.slot_owners[slot];
+        (idx != NO_OWNER).then(|| inner.nodes[idx as usize].id.clone())
+    }
+
+    #[test]
+    fn stale_direct_gossip_does_not_clear_slots() {
+        // B's fresh state (owns 5461-10922) arrives first, then an older direct frame built
+        // before B's ADDSLOTS (no slots, same epoch): the order the bus can deliver when queued
+        // frames follow a fresh link handshake, or across B's two TCP links.
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+        let v = |seq| {
+            Some(GossipVersion {
+                incarnation: 7,
+                seq,
+            })
+        };
+        let owning = dummy_gossip(
+            "node-b",
+            "127.0.0.2",
+            NodeRole::Primary,
+            0,
+            vec![(5461, 10922)],
+        );
+        let empty = dummy_gossip("node-b", "127.0.0.2", NodeRole::Primary, 0, vec![]);
+
+        cs.apply_gossip_versioned(&shared, 0, &owning, &[], true, v(2));
+        cs.apply_gossip_versioned(&shared, 0, &empty, &[], true, v(1));
+        assert_eq!(
+            owner_of(cs, 5461).as_deref(),
+            Some("node-b"),
+            "stale frame cleared slots"
+        );
+        assert_eq!(owner_of(cs, 10922).as_deref(), Some("node-b"));
+
+        // A stale frame still refreshes liveness.
+        cs.inner.write().nodes[1].pfail = true;
+        cs.apply_gossip_versioned(&shared, 0, &empty, &[], true, v(1));
+        assert!(!cs.inner.read().nodes[1].pfail);
+
+        // A newer frame without the slots is a real DELSLOTS and still clears them.
+        cs.apply_gossip_versioned(&shared, 0, &empty, &[], true, v(3));
+        assert_eq!(owner_of(cs, 5461), None);
+
+        // After a restart (new incarnation) a low seq is not mistaken for stale.
+        let reborn = Some(GossipVersion {
+            incarnation: 8,
+            seq: 1,
+        });
+        cs.apply_gossip_versioned(&shared, 0, &owning, &[], true, reborn);
+        assert_eq!(owner_of(cs, 5461).as_deref(), Some("node-b"));
+    }
+
+    #[test]
+    fn stale_direct_gossip_does_not_apply_its_others() {
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+        let v = |seq| {
+            Some(GossipVersion {
+                incarnation: 7,
+                seq,
+            })
+        };
+        let b = dummy_gossip("node-b", "127.0.0.2", NodeRole::Primary, 0, vec![]);
+        let c = dummy_gossip("node-c", "127.0.0.3", NodeRole::Primary, 0, vec![(0, 100)]);
+        cs.apply_gossip_versioned(&shared, 0, &b, &[], true, v(5));
+        cs.apply_gossip_versioned(&shared, 0, &b, &[c], true, v(4));
+        assert!(!cs.inner.read().id_to_idx.contains_key("node-c"));
+        assert_eq!(owner_of(cs, 0), None);
+    }
+
+    #[test]
+    fn snapshots_carry_increasing_versions_of_one_incarnation() {
+        let shared = shared_for_cluster_tests();
+        let cs = &shared.cluster;
+        let (_, _, _, a) = cs.gossip_snapshot(&shared);
+        let (_, _, _, b) = cs.gossip_snapshot(&shared);
+        assert_eq!(a.incarnation, b.incarnation);
+        assert!(a.is_older_than(b) && !b.is_older_than(a));
+        let other = shared_for_cluster_tests();
+        let (_, _, _, c) = other.cluster.gossip_snapshot(&other);
+        assert_ne!(a.incarnation, c.incarnation);
+    }
+
     #[test]
     fn primary_does_not_autodemote_to_unknown_higher_epoch_primary() {
         let shared = shared_for_cluster_tests();
@@ -1861,7 +2019,7 @@ mod route_slot_tests {
         assert_eq!(cs.inner.read().nodes.len(), MAX_CLUSTER_NODES);
 
         // gossip_snapshot must cap `others` at MAX_GOSSIP_OTHERS (64).
-        let (_, _, others) = cs.gossip_snapshot(&shared);
+        let (_, _, others, _) = cs.gossip_snapshot(&shared);
         assert_eq!(others.len(), MAX_GOSSIP_OTHERS);
     }
 
