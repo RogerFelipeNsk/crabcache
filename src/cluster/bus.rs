@@ -1,6 +1,6 @@
 //! Cluster Bus TCP listener and gossip / failover protocol.
 
-use super::{AuthRequest, GossipEntry, NodeRole};
+use super::{AuthRequest, GossipEntry, GossipVersion, NodeRole};
 use crate::acl::{hmac_sha256, secure_eq};
 use crate::commands::Shared;
 use crate::config::Config;
@@ -61,6 +61,8 @@ enum BusPacket {
         epoch: u64,
         sender: GossipEntry,
         others: Vec<GossipEntry>,
+        /// Sender's snapshot stamp, appended after `others` (absent in older frames).
+        version: Option<GossipVersion>,
     },
     Fail {
         failed_id: String,
@@ -93,12 +95,17 @@ fn encode_frame(pkt: &BusPacket, secret: Option<&[u8]>) -> Vec<u8> {
             epoch,
             sender,
             others,
+            version,
         } => {
             put_u64(&mut body, *epoch);
             put_gossip(&mut body, sender);
             put_u32(&mut body, others.len() as u32);
             for g in others {
                 put_gossip(&mut body, g);
+            }
+            if let Some(v) = version {
+                put_u64(&mut body, v.incarnation);
+                put_u64(&mut body, v.seq);
             }
             *kind
         }
@@ -174,11 +181,20 @@ fn decode_packet(kind: MsgKind, mut buf: &[u8]) -> Result<BusPacket, String> {
             for _ in 0..count {
                 others.push(take_gossip(&mut buf)?);
             }
+            let version = if buf.is_empty() {
+                None
+            } else {
+                Some(GossipVersion {
+                    incarnation: take_u64(&mut buf)?,
+                    seq: take_u64(&mut buf)?,
+                })
+            };
             BusPacket::Gossip {
                 kind,
                 epoch,
                 sender,
                 others,
+                version,
             }
         }
         MsgKind::Fail => BusPacket::Fail {
@@ -453,13 +469,14 @@ fn handle_incoming_packet(
             epoch,
             sender,
             others,
+            version,
         } => {
             if let Some(bound) = peer_node_id
                 && bound != sender.id
             {
                 return None;
             }
-            shared.cluster.apply_gossip(
+            shared.cluster.apply_gossip_versioned(
                 shared,
                 epoch,
                 &sender,
@@ -468,15 +485,17 @@ fn handle_incoming_packet(
                     kind,
                     MsgKind::Meet | MsgKind::Ping | MsgKind::Pong | MsgKind::Update
                 ),
+                version,
             );
             if matches!(kind, MsgKind::Meet | MsgKind::Ping) {
-                let (my_epoch, me, peers) = shared.cluster.gossip_snapshot(shared);
+                let (my_epoch, me, peers, my_version) = shared.cluster.gossip_snapshot(shared);
                 Some(encode_frame(
                     &BusPacket::Gossip {
                         kind: MsgKind::Pong,
                         epoch: my_epoch,
                         sender: me,
                         others: peers,
+                        version: Some(my_version),
                     },
                     secret,
                 ))
@@ -618,13 +637,15 @@ fn spawn_peer_client(
                                 let _ = s.set_nodelay(true);
                                 // Always open new outbound peer links with an authenticated Ping handshake
                                 // so the remote listener binds `peer_node_id` before any control frame.
-                                let (epoch, sender, others) = shared.cluster.gossip_snapshot(&shared);
+                                let (epoch, sender, others, version) =
+                                    shared.cluster.gossip_snapshot(&shared);
                                 let handshake = encode_frame(
                                     &BusPacket::Gossip {
                                         kind: MsgKind::Ping,
                                         epoch,
                                         sender,
                                         others,
+                                        version: Some(version),
                                     },
                                     shared.cluster.bus_secret(),
                                 );
@@ -793,7 +814,7 @@ fn run_cron_step(
     let need_gossip =
         !actions.meets.is_empty() || !actions.pings.is_empty() || actions.broadcast_update;
     if need_gossip {
-        let (epoch, me, others) = shared.cluster.gossip_snapshot(shared);
+        let (epoch, me, others, version) = shared.cluster.gossip_snapshot(shared);
         if !actions.meets.is_empty() {
             let frame = encode_frame(
                 &BusPacket::Gossip {
@@ -801,6 +822,7 @@ fn run_cron_step(
                     epoch,
                     sender: me.clone(),
                     others: others.clone(),
+                    version: Some(version),
                 },
                 secret,
             );
@@ -815,6 +837,7 @@ fn run_cron_step(
                     epoch,
                     sender: me.clone(),
                     others: others.clone(),
+                    version: Some(version),
                 },
                 secret,
             );
@@ -829,6 +852,7 @@ fn run_cron_step(
                     epoch,
                     sender: me,
                     others,
+                    version: Some(version),
                 },
                 secret,
             );
@@ -953,6 +977,45 @@ mod tests {
             fail: false,
             repl_offset: 0,
             slot_ranges: vec![(0, 100)],
+        }
+    }
+
+    #[tokio::test]
+    async fn gossip_version_roundtrips_and_unversioned_frames_still_decode() {
+        let secret = b"super-cluster-secret";
+        let version = GossipVersion {
+            incarnation: 0xDEAD_BEEF,
+            seq: 42,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (cli, srv) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let mut cli = cli.unwrap();
+        let (mut srv, _) = srv.unwrap();
+        for sent in [Some(version), None] {
+            let frame = encode_frame(
+                &BusPacket::Gossip {
+                    kind: MsgKind::Ping,
+                    epoch: 3,
+                    sender: sample_gossip("127.0.0.2"),
+                    others: vec![sample_gossip("127.0.0.3")],
+                    version: sent,
+                },
+                Some(secret),
+            );
+            cli.write_all(&frame).await.unwrap();
+            let BusPacket::Gossip {
+                version: got,
+                others,
+                ..
+            } = read_frame(&mut srv, Some(secret), IO_TIMEOUT)
+                .await
+                .unwrap()
+            else {
+                panic!("expected gossip packet");
+            };
+            assert_eq!(got, sent);
+            assert_eq!(others.len(), 1);
         }
     }
 
@@ -1116,6 +1179,7 @@ mod tests {
                 ..sample_gossip("127.0.0.3")
             },
             others: vec![],
+            version: None,
         };
         assert!(handle_incoming_packet(&shared, spoof_gossip, Some("p2")).is_none());
 
