@@ -33,10 +33,11 @@ use crate::protocol::{Args, reply};
 use crate::pubsub::{PubSub, SubHandle};
 use crate::replication::Replication;
 use crate::store::{Clock, Db, SpillStore};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// State shared by all connections.
 pub struct Shared {
@@ -51,7 +52,66 @@ pub struct Shared {
     pub cluster: Arc<ClusterState>,
     pub client_timeout_secs: AtomicU64,
     /// Coordinates Lua script execution atomicity against concurrent top-level commands.
-    pub script_exec_lock: parking_lot::RwLock<()>,
+    pub script_exec_lock: ScriptExecLock,
+}
+
+/// Most slots a [`ScriptExecLock`] uses (bounds the cost of a writer acquiring all of them).
+const MAX_SCRIPT_LOCK_SLOTS: usize = 64;
+
+#[repr(align(128))]
+struct ScriptLockSlot(parking_lot::RwLock<()>);
+
+/// Per-thread "big reader" lock: readers lock only their own cache-line-padded slot, so ordinary
+/// commands on different threads never write a shared cache line; a writer (a non read-only
+/// script) locks every slot in order, keeping the exclusion of a single global `RwLock`.
+pub struct ScriptExecLock {
+    slots: Box<[ScriptLockSlot]>,
+}
+
+/// Exclusive guard over every slot of a [`ScriptExecLock`].
+pub struct ScriptWriteGuard<'a> {
+    _guards: [Option<parking_lot::RwLockWriteGuard<'a, ()>>; MAX_SCRIPT_LOCK_SLOTS],
+}
+
+impl ScriptExecLock {
+    pub fn new(threads: usize) -> Self {
+        let n = threads
+            .saturating_add(2)
+            .next_power_of_two()
+            .clamp(4, MAX_SCRIPT_LOCK_SLOTS);
+        Self {
+            slots: (0..n)
+                .map(|_| ScriptLockSlot(parking_lot::RwLock::new(())))
+                .collect(),
+        }
+    }
+
+    fn thread_slot(&self) -> usize {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        thread_local! {
+            static SLOT: Cell<usize> = const { Cell::new(usize::MAX) };
+        }
+        let idx = SLOT.with(|s| {
+            let mut v = s.get();
+            if v == usize::MAX {
+                v = NEXT.fetch_add(1, Relaxed);
+                s.set(v);
+            }
+            v
+        });
+        idx & (self.slots.len() - 1)
+    }
+
+    pub fn read(&self) -> parking_lot::RwLockReadGuard<'_, ()> {
+        self.slots[self.thread_slot()].0.read()
+    }
+
+    pub fn write(&self) -> ScriptWriteGuard<'_> {
+        // Slots are always acquired in index order, so concurrent writers cannot deadlock.
+        ScriptWriteGuard {
+            _guards: std::array::from_fn(|i| self.slots.get(i).map(|s| s.0.write())),
+        }
+    }
 }
 
 impl Shared {
@@ -60,6 +120,7 @@ impl Shared {
     }
 
     pub fn try_new(config: Config) -> io::Result<Self> {
+        let script_exec_lock = ScriptExecLock::new(config.worker_threads());
         let spill = match config.spill_dir.as_deref() {
             Some(dir) if !dir.trim().is_empty() => Some(Arc::new(SpillStore::open(
                 dir,
@@ -114,7 +175,7 @@ impl Shared {
             acl,
             cluster,
             client_timeout_secs,
-            script_exec_lock: parking_lot::RwLock::new(()),
+            script_exec_lock,
         })
     }
 }
@@ -960,6 +1021,73 @@ fn run_queued(
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn script_exec_lock_writer_excludes_readers_on_every_thread() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let lock = Arc::new(ScriptExecLock::new(8));
+        let n = lock.slots.len();
+        assert!(n.is_power_of_two() && (4..=MAX_SCRIPT_LOCK_SLOTS).contains(&n));
+
+        // Readers on distinct threads (distinct slots) do not block each other.
+        let guards: Vec<_> = (0..4)
+            .map(|_| {
+                let l = Arc::clone(&lock);
+                std::thread::spawn(move || {
+                    let _g = l.read();
+                    std::thread::sleep(Duration::from_millis(20));
+                })
+            })
+            .collect();
+        for g in guards {
+            g.join().unwrap();
+        }
+
+        // While a writer holds the lock, no reader on any thread can enter.
+        let writer = lock.write();
+        let entered = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        let readers: Vec<_> = (0..n * 2)
+            .map(|_| {
+                let (l, e, tx) = (Arc::clone(&lock), Arc::clone(&entered), tx.clone());
+                std::thread::spawn(move || {
+                    let _g = l.read();
+                    e.store(true, Relaxed);
+                    let _ = tx.send(());
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !entered.load(Relaxed),
+            "reader entered while writer held the lock"
+        );
+        drop(writer);
+        for _ in 0..n * 2 {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        for r in readers {
+            r.join().unwrap();
+        }
+
+        // Concurrent writers acquire slots in order and never deadlock.
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let l = Arc::clone(&lock);
+                std::thread::spawn(move || {
+                    for _ in 0..200 {
+                        let _w = l.write();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+    }
 
     #[test]
     fn wal_write_error_fails_closed_for_write_commands_but_allows_reads() {

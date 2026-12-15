@@ -1041,6 +1041,70 @@ fn lua_sandbox_blocks_bytecode_escapes_and_cross_session_poisoning() {
 }
 
 #[test]
+fn shared_sandbox_proxies_are_scrubbed_after_raw_writes_and_errors() {
+    // A single connection stays on one I/O thread, so every call reuses the same Lua VM
+    // and its shared proxies.
+    let srv = TestServer::start(&[]);
+    let mut raw = srv.raw();
+
+    // Raw writes through stdlib functions that bypass `__newindex`.
+    for poison in [
+        "table.insert(math, 'x'); return 1",
+        "rawset(table, 'concat', function() return 'pwned' end); return 1",
+        "rawset(cjson, 'encode', function() return 'pwned' end); return 1",
+        "rawset(bit, 'band', function() return 0 end); return 1",
+        // Poisoning followed by a runtime error must still be scrubbed.
+        "rawset(string, 'upper', function() return 'pwned' end); error('boom')",
+        "rawset(redis, 'sha1hex', function() return 'pwned' end); error('boom')",
+    ] {
+        let _ = raw.cmd(&[b"EVAL", poison.as_bytes(), b"0"]);
+    }
+    for (check, expected) in [
+        ("return tostring(rawget(math, 1))", &b"$3\r\nnil\r\n"[..]),
+        ("return table.concat({'a', 'b'})", b"$2\r\nab\r\n"),
+        ("return cjson.encode({1})", b"$3\r\n[1]\r\n"),
+        ("return bit.band(6, 3)", b":2\r\n"),
+        ("return string.upper('ok')", b"$2\r\nOK\r\n"),
+        (
+            "return redis.sha1hex('')",
+            b"$40\r\nda39a3ee5e6b4b0d3255bfef95601890afd80709\r\n",
+        ),
+    ] {
+        assert_eq!(
+            raw.cmd(&[b"EVAL", check.as_bytes(), b"0"]),
+            expected,
+            "proxy not scrubbed for check: {check}"
+        );
+    }
+
+    // A re-created proxy is scrubbed again on the next poisoning.
+    for _ in 0..3 {
+        let _ = raw.cmd(&[
+            b"EVAL",
+            b"rawset(string, 'lower', function() return 'pwned' end); return 1",
+            b"0",
+        ]);
+        assert_eq!(
+            raw.cmd(&[b"EVAL", b"return string.lower('OK')", b"0"]),
+            b"$2\r\nok\r\n"
+        );
+    }
+
+    // The hard memory limit still applies to the script body.
+    let bomb = raw.cmd(&[
+        b"EVAL",
+        b"local s = string.rep('x', 16) for i = 1, 40 do s = s .. s end return #s",
+        b"0",
+    ]);
+    assert!(
+        bomb.starts_with(b"-ERR"),
+        "concat bomb must hit lua-max-memory, got: {}",
+        String::from_utf8_lossy(&bomb)
+    );
+    assert_eq!(raw.cmd(&[b"PING"]), b"+PONG\r\n");
+}
+
+#[test]
 fn lua_memory_limit_string_cjson_bounds_and_eval_ro_policy() {
     let srv = TestServer::start(&["--lua-max-memory", "1mb"]);
     let mut raw = srv.raw();

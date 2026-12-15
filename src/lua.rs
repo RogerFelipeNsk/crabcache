@@ -255,15 +255,16 @@ impl LuaScratch {
 }
 
 struct SandboxTables {
+    globals: Table,
+    /// Shared read-only stdlib proxies `(name, proxy, mt)`, installed in `globals` once and
+    /// re-created only when a script managed to write into one with raw access.
+    lib_proxies: Vec<(&'static str, Table, Table)>,
+    redis_inner: Table,
+    redis_proxy: Table,
     env_mt: Table,
     dummy_env: Table,
     readonly_err: Function,
     redis_mt: Table,
-    string_mt: Table,
-    table_mt: Table,
-    math_mt: Table,
-    bit_mt: Table,
-    cjson_mt: Table,
 }
 
 struct LuaInner {
@@ -273,8 +274,41 @@ struct LuaInner {
     timeout: Arc<TimeoutState>,
     aux_cap: usize,
     hook_installed: bool,
+    /// Hard allocator limit applied while Lua code runs (`0` = unlimited).
+    mem_limit: usize,
     sandbox: SandboxTables,
     scratch: LuaScratch,
+}
+
+/// Lifts the hard Lua memory limit for bounded Rust-side setup and restores it on drop.
+///
+/// With a limit set, mlua wraps every Rust-side string/table/callback creation in a protected
+/// call (extra C closure + `lua_pcall`). Setup work is bounded by the request (KEYS/ARGV are
+/// already in memory), so it runs unlimited; the script body runs under the hard limit.
+struct MemLimitLift<'a> {
+    lua: &'a Lua,
+    limit: usize,
+}
+
+impl<'a> MemLimitLift<'a> {
+    fn new(lua: &'a Lua, limit: usize) -> Self {
+        if limit > 0 {
+            let _ = lua.set_memory_limit(0);
+        }
+        Self { lua, limit }
+    }
+
+    fn enforce(&self, on: bool) {
+        if self.limit > 0 {
+            let _ = self.lua.set_memory_limit(if on { self.limit } else { 0 });
+        }
+    }
+}
+
+impl Drop for MemLimitLift<'_> {
+    fn drop(&mut self) {
+        self.enforce(true);
+    }
 }
 
 struct ThreadVmSlot {
@@ -511,10 +545,11 @@ impl LuaInner {
         });
         let aux_cap = effective_aux_cap(max_memory as u64);
         let sandbox = configure_sandbox(&lua, &timeout, aux_cap)?;
+        let mut mem_limit = 0;
         if max_memory > 0 {
             let used = lua.used_memory();
-            let limit = max_memory.max(used.saturating_add(64 * 1024));
-            let _ = lua.set_memory_limit(limit)?;
+            mem_limit = max_memory.max(used.saturating_add(64 * 1024));
+            let _ = lua.set_memory_limit(mem_limit)?;
         }
         Ok(Self {
             lua,
@@ -523,6 +558,7 @@ impl LuaInner {
             timeout,
             aux_cap,
             hook_installed: false,
+            mem_limit,
             sandbox,
             scratch: LuaScratch::new(),
         })
@@ -812,10 +848,25 @@ fn configure_sandbox(
 
     let redis_static_tbl = build_redis_lib(lua)?;
     let redis_mt = make_readonly_mt(lua, &redis_static_tbl, &readonly_err)?;
-    globals.raw_set("redis", Value::Nil)?;
+    let redis_inner = make_proxy(lua, &redis_mt)?;
+    let redis_proxy_mt = make_readonly_mt(lua, &redis_inner, &readonly_err)?;
+    let redis_proxy = make_proxy(lua, &redis_proxy_mt)?;
+    globals.raw_set("redis", redis_proxy.clone())?;
+
+    let mut lib_proxies = Vec::with_capacity(5);
+    for (name, mt) in [
+        ("string", &string_mt),
+        ("table", &table_mt),
+        ("math", &math_mt),
+        ("bit", &bit_mt),
+        ("cjson", &cjson_mt),
+    ] {
+        let proxy: Table = globals.raw_get(name)?;
+        lib_proxies.push((name, proxy, mt.clone()));
+    }
 
     let env_mt = lua.create_table_with_capacity(0, 2)?;
-    env_mt.raw_set("__index", globals)?;
+    env_mt.raw_set("__index", globals.clone())?;
     env_mt.raw_set("__metatable", Value::Boolean(false))?;
 
     let dummy_mt = lua.create_table_with_capacity(0, 2)?;
@@ -824,15 +875,14 @@ fn configure_sandbox(
     let dummy_env = make_proxy(lua, &dummy_mt)?;
 
     Ok(SandboxTables {
+        globals,
+        lib_proxies,
+        redis_inner,
+        redis_proxy,
         env_mt,
         dummy_env,
         readonly_err,
         redis_mt,
-        string_mt,
-        table_mt,
-        math_mt,
-        bit_mt,
-        cjson_mt,
     })
 }
 
@@ -855,6 +905,7 @@ fn run_sandboxed(
     limit_ms: u64,
 ) -> Result<(), mlua::Error> {
     let lua = &inner.lua;
+    let mem = MemLimitLift::new(lua, inner.mem_limit);
     inner.timeout.timed_out.store(false, Relaxed);
 
     // Fresh per-invocation environment and stdlib/redis proxies prevent cross-session state poisoning.
@@ -869,18 +920,10 @@ fn run_sandboxed(
     for (i, a) in eval_args.argv.iter().enumerate() {
         argv_tbl.raw_set(i + 1, lua.create_string(a)?)?;
     }
-    let redis_inner = make_proxy(lua, &inner.sandbox.redis_mt)?;
-    let redis_proxy_mt = make_readonly_mt(lua, &redis_inner, &inner.sandbox.readonly_err)?;
-    let redis_tbl = make_proxy(lua, &redis_proxy_mt)?;
+    let redis_inner = inner.sandbox.redis_inner.clone();
 
     env.raw_set("KEYS", keys_tbl)?;
     env.raw_set("ARGV", argv_tbl)?;
-    env.raw_set("redis", redis_tbl)?;
-    env.raw_set("string", make_proxy(lua, &inner.sandbox.string_mt)?)?;
-    env.raw_set("table", make_proxy(lua, &inner.sandbox.table_mt)?)?;
-    env.raw_set("math", make_proxy(lua, &inner.sandbox.math_mt)?)?;
-    env.raw_set("bit", make_proxy(lua, &inner.sandbox.bit_mt)?)?;
-    env.raw_set("cjson", make_proxy(lua, &inner.sandbox.cjson_mt)?)?;
 
     func.set_environment(env)?;
 
@@ -919,7 +962,7 @@ fn run_sandboxed(
     });
     let dummy_env = inner.sandbox.dummy_env.clone();
 
-    lua.scope(|scope| {
+    let res = lua.scope(|scope| {
         let call_fn = scope.create_function_mut(|lua, args: MultiValue| {
             dispatch_redis_call(lua, &exec_ctx, args, false)
         })?;
@@ -929,7 +972,9 @@ fn run_sandboxed(
         redis_inner.raw_set("call", call_fn)?;
         redis_inner.raw_set("pcall", pcall_fn)?;
 
+        mem.enforce(true);
         let result = func.call::<Value>(());
+        mem.enforce(false);
         let _ = redis_inner.raw_set("call", Value::Nil);
         let _ = redis_inner.raw_set("pcall", Value::Nil);
         // Detach per-invocation environment so cached functions do not retain session objects.
@@ -944,7 +989,43 @@ fn run_sandboxed(
             return Err(err);
         }
         Ok(())
-    })
+    });
+    // Shared proxies must stay empty: raw writes (`rawset`, `table.insert`, ...) bypass the
+    // read-only metatable, so a dirtied proxy is replaced before the next invocation.
+    scrub_shared_proxies(lua, &mut inner.sandbox)?;
+    res
+}
+
+fn table_is_empty(t: &Table) -> bool {
+    t.pairs::<Value, Value>().next().is_none()
+}
+
+fn scrub_shared_proxies(lua: &Lua, sb: &mut SandboxTables) -> mlua::Result<()> {
+    let SandboxTables {
+        globals,
+        lib_proxies,
+        redis_inner,
+        redis_proxy,
+        redis_mt,
+        readonly_err,
+        ..
+    } = sb;
+    for (name, proxy, mt) in lib_proxies.iter_mut() {
+        if !table_is_empty(proxy) {
+            let fresh = make_proxy(lua, mt)?;
+            globals.raw_set(*name, fresh.clone())?;
+            *proxy = fresh;
+        }
+    }
+    if !table_is_empty(redis_inner) || !table_is_empty(redis_proxy) {
+        let fresh_inner = make_proxy(lua, redis_mt)?;
+        let fresh_mt = make_readonly_mt(lua, &fresh_inner, readonly_err)?;
+        let fresh_proxy = make_proxy(lua, &fresh_mt)?;
+        globals.raw_set("redis", fresh_proxy.clone())?;
+        *redis_inner = fresh_inner;
+        *redis_proxy = fresh_proxy;
+    }
+    Ok(())
 }
 
 fn dispatch_redis_call(
