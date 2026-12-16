@@ -26,8 +26,10 @@ id_ed25519
 venv/
 .DS_Store
 
-# Graphify local state; keep the portable graph, report and visualization
+# Graphify local state; keep the portable graph and report. The HTML
+# visualization (~4 MB) is regenerated locally by `graphify update`.
 /graphify-out/cache/
+/graphify-out/graph.html
 /graphify-out/manifest.json
 /graphify-out/cost.json
 /graphify-out/GRAPH_HEALTH.json
