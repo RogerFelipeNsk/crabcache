@@ -3,3 +3,5 @@ docs/benchmark-results/**/tests/*.log whitespace=-blank-at-eof
 docs/benchmark-results/*crabpack-adaptive-checks/*.log whitespace=-blank-at-eof
 # Raw benchmark terminal captures retain carriage returns and column padding.
 docs/benchmark-results/*crabpack-latency*/*.log -text -whitespace
+# Generated knowledge graph: keep it out of GitHub language stats and collapse it in diffs.
+graphify-out/** linguist-generated=true
