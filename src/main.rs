@@ -52,7 +52,9 @@ fn main() -> ExitCode {
         let server = match Server::bind(config.clone()).await {
             Ok(s) => s,
             Err(e) => {
-                error!(error = %e, bind = %config.bind, port = config.effective_port(), "failed to bind");
+                // `Server::bind` also validates the config, builds TLS, opens the WAL and loads the
+                // snapshot, so a failure here is not necessarily a socket error.
+                error!(error = %e, bind = %config.bind, port = config.effective_port(), dir = %config.dir, "failed to start server");
                 return ExitCode::FAILURE;
             }
         };

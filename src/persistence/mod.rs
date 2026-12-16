@@ -535,10 +535,8 @@ impl Persist {
         if slot.is_some() {
             return Ok(());
         }
-        match wal::Wal::open(
-            self.wal_path(),
-            AppendFsync::from_u8(self.fsync.load(Relaxed)),
-        ) {
+        let path = self.wal_path();
+        match wal::Wal::open(path.clone(), AppendFsync::from_u8(self.fsync.load(Relaxed))) {
             Ok(wal) => {
                 *slot = Some(Arc::new(wal));
                 self.aof_open_error.store(false, Relaxed);
@@ -546,6 +544,7 @@ impl Persist {
                 Ok(())
             }
             Err(err) => {
+                let err = format!("open WAL {}: {err}", path.display());
                 tracing::error!(%err, "failed to open wal");
                 self.aof_open_error.store(true, Relaxed);
                 Err(err)
@@ -563,59 +562,6 @@ impl Persist {
 }
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(unix)]
-const fn o_nofollow_flag() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "arm",
-            target_arch = "powerpc",
-            target_arch = "powerpc64",
-            target_arch = "m68k"
-        )
-    ))]
-    {
-        0x10000
-    }
-    #[cfg(all(
-        target_os = "linux",
-        not(any(
-            target_arch = "aarch64",
-            target_arch = "arm",
-            target_arch = "powerpc",
-            target_arch = "powerpc64",
-            target_arch = "m68k"
-        ))
-    ))]
-    {
-        0x20000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    )))]
-    {
-        0
-    }
-}
 
 pub(crate) fn ensure_secure_dir(dir: &Path) -> Result<(), String> {
     if dir.as_os_str().is_empty() {
@@ -677,7 +623,9 @@ pub(crate) fn open_append_secure(path: &Path) -> Result<std::fs::File, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(o_nofollow_flag());
+        // `O_NOFOLLOW` differs per OS *and* per Linux architecture (0x20000 on x86_64, 0x8000 on
+        // aarch64, where 0x10000 is `O_DIRECT`), so it must come from libc, never a literal.
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let file = opts.open(path).map_err(|e| e.to_string())?;
     #[cfg(unix)]
