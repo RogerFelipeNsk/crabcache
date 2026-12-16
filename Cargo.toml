@@ -1,6 +1,6 @@
 [package]
 name = "crabcache"
-version = "0.15.0"
+version = "0.15.1"
 edition = "2024"
 rust-version = "1.99"
 authors = ["Roger Felipe <rogerfelipe.nsk@gmail.com>"]
@@ -41,6 +41,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zstd = { version = "0.14.0", default-features = false, features = ["zdict_builder", "experimental"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
 
 [dev-dependencies]
 rand = "0.10.3"

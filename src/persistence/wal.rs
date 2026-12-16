@@ -1995,6 +1995,34 @@ mod tests {
         Some(g.entry(i).stored().to_vec())
     }
 
+    /// Regression for v0.15.0: the hand-coded `O_NOFOLLOW` was `O_DIRECT` on Linux aarch64, so
+    /// every unaligned WAL append failed with `EINVAL` there. Append odd-sized records through the
+    /// same open path the WAL uses and require symlinks to stay rejected.
+    #[cfg(unix)]
+    #[test]
+    fn secure_append_open_takes_unaligned_writes_and_rejects_symlinks() {
+        use std::io::Write;
+        let dir = temp_wal_dir("secure-append");
+        let path = dir.join("appendonly.wal");
+        {
+            let mut f = open_append_secure(&path).unwrap();
+            f.write_all(b"*1\r\n$4\r\nPING\r\n").unwrap();
+            f.write_all(&[7u8; 4099]).unwrap();
+            f.sync_data().unwrap();
+        }
+        let mut f = open_append_secure(&path).unwrap();
+        f.write_all(b"x").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 14 + 4099 + 1);
+
+        let link = dir.join("link.wal");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(
+            open_append_secure(&link).is_err(),
+            "symlinked WAL path must be rejected"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn rotated_pre_segments_replay_in_order_and_purge_cleanly() {
         let dir = temp_wal_dir("rotate-replay");

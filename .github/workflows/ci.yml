@@ -89,8 +89,14 @@ jobs:
       - run: cargo audit
 
   docker:
-    name: docker build + smoke
-    runs-on: ubuntu-latest
+    name: docker build + smoke (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The test suite runs on x86_64 only; arm64 caught nothing before v0.15.1, when a
+        # hand-coded O_NOFOLLOW was O_DIRECT on Linux aarch64 and broke every WAL write.
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: docker build -t crabcache:ci .
@@ -104,3 +110,23 @@ jobs:
           test "$(redis-cli get k 2>&1 | head -c 6)" = "NOAUTH"
           REDISCLI_AUTH=ci-pass python3 scripts/smoke-crabpack.py
           docker logs cc
+      - name: Smoke test persistence on a named volume and metrics
+        run: |
+          r() { redis-cli -p 6390 -a ci-pass --no-auth-warning "$@"; }
+          wait_ready() { for i in $(seq 1 30); do r ping >/dev/null 2>&1 && return 0; sleep 1; done; docker logs ccp; return 1; }
+          docker run -d --name ccp -p 127.0.0.1:6390:6379 -p 127.0.0.1:9091:9090 -v ccdata:/data \
+            -e CRABCACHE_REQUIREPASS=ci-pass -e CRABCACHE_APPENDONLY=true \
+            -e CRABCACHE_METRICS_PORT=9090 -e CRABCACHE_METRICS_BIND=0.0.0.0 crabcache:ci
+          wait_ready
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9091/healthz)" = "200"
+          test "$(r set snap-key s1)" = "OK"
+          test "$(r save)" = "OK"
+          test "$(r set wal-key w1)" = "OK"
+          sleep 2
+          docker stop ccp
+          if docker logs ccp 2>&1 | grep -E 'ERROR'; then echo "server logged errors"; exit 1; fi
+          docker start ccp
+          wait_ready
+          test "$(r get snap-key)" = "s1"
+          test "$(r get wal-key)" = "w1"
+          docker logs ccp

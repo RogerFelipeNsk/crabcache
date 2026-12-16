@@ -19,7 +19,7 @@
 
 CrabCache speaks **RESP2** and **RESP3** natively and works with `redis-cli`, `redis-benchmark`, `memtier_benchmark` and standard Redis clients (`go-redis`, `ioredis`, `redis-py`, `redis-rs`, etc.).
 
-> **Status (`v0.14.1`):** An educational and research project in distributed systems with extensive Redis protocol parity (`String`, `Hash`, `ZSet`, `List`, `Set`, `Stream` + Consumer Groups, `PUB/SUB`, `MULTI`/`EXEC`/`WATCH`, multi-core `Lua 5.1`, multi-user ACLs, *forkless* replication and Cluster Mode), plus native features missing from Redis OSS (CrabPack v2, O(1) `PREFIX.DEL`, anti-stampede `SW.SET`/`SW.GET` and RAM → NVMe Tiered Storage), and **partial** lazy-free `UNLINK`. Not yet recommended for critical production use.
+> **Status (`v0.15.1`):** An educational and research project in distributed systems with extensive Redis protocol parity (`String`, `Hash`, `ZSet`, `List`, `Set`, `Stream` + Consumer Groups, `PUB/SUB`, `MULTI`/`EXEC`/`WATCH`, multi-core `Lua 5.1`, multi-user ACLs, *forkless* replication and Cluster Mode), plus native features missing from Redis OSS (CrabPack v2, O(1) `PREFIX.DEL`, anti-stampede `SW.SET`/`SW.GET` and RAM → NVMe Tiered Storage), and **partial** lazy-free `UNLINK`. Since `v0.15.0` it starts with secure defaults (protected mode, authenticated cluster bus, idle timeout); see the [migration table](docs/releases/v0.15.0.md#guia-de-migração). Not yet recommended for critical production use.
 > The legacy 0.1 version lives in the [`legacy-v1`](https://github.com/RogerFelipeNsk/crabcache/tree/legacy-v1) tag; see the errata in the [CHANGELOG](CHANGELOG.md) and the [migration guide](#migrating-from-01).
 
 **Start exploring** (the guides below are currently in Portuguese):
@@ -31,7 +31,7 @@ CrabCache speaks **RESP2** and **RESP3** natively and works with `redis-cli`, `r
 
 ## Architectural Differences (vs Redis)
 
-| Dimension | Redis OSS | CrabCache `v0.14.1` |
+| Dimension | Redis OSS | CrabCache `v0.15.1` |
 |---|---|---|
 | **Execution model** | 1 main command thread | Multi-threaded (*thread-per-core*) + `64 × threads` independent shards |
 | **Snapshot / Replication** | `fork()` with *Copy-on-Write* (up to 2× RAM peak) | **100% *forkless*** (per-shard pre-image + `.crab` streaming) |
@@ -39,7 +39,7 @@ CrabCache speaks **RESP2** and **RESP3** natively and works with `redis-cli`, `r
 | **Mass invalidation** | `SCAN` + `UNLINK` — **O(N)** | Generation-based `PREFIX.DEL` — **O(1)** (`~211 µs` for 100k keys) |
 | **Stampede protection** | Hand-rolled in the application | Native: `SW.SET` / `SW.GET` (atomic single lease, **-98.7%** database queries) |
 | **Tiered Storage (RAM → Disk)** | Commercial feature | Native: `--spill-dir` (RAM → CrabPack → NVMe with CRC-32C) |
-| **Lua 5.1 (`EVALSHA`)** | 1 VM on the single thread | Per-thread VM pool + `KeyLockStripes` (per-key atomicity, **1.91×** Redis) |
+| **Lua 5.1 (`EVALSHA`)** | 1 VM on the single thread | Per-thread VM pool; write scripts run exclusively (atomic against every command, as in Redis) and read-only scripts (`EVAL_RO`) run in parallel with per-key locks |
 | **TLS & Observability** | OpenSSL + external exporter | Native TLS/mTLS (`rustls`, zero OpenSSL) + Prometheus `/metrics` + `/healthz` |
 
 ---
@@ -60,6 +60,8 @@ CrabCache speaks **RESP2** and **RESP3** natively and works with `redis-cli`, `r
 | **v0.13.0** | **Multi-Core Lua & Chaos Suite** | Lua VM pool (`3.32×` faster, `1.91×` Redis), TCP chaos proxy + 5-minute soak, Cluster quorum fix and Interactive Guide ([release](docs/releases/v0.13.0.md)) |
 | **v0.14.0** | **Partial UNLINK, WAL & Cluster ASK** | Lazy-free `UNLINK` only for composite objects `> 64` elements; `BGSAVE`+WAL tail **reduced, not eliminated**; local `IMPORTING`+`ASKING` while the cluster is down ([release](docs/releases/v0.14.0.md)) |
 | **v0.14.1** | **Forkless point-in-time BGSAVE** | `BGSAVE` only replies “started” after `arm_snapshot`, so Hashes/ZSets no longer vanish from the `.crab` under concurrent mutation ([release](docs/releases/v0.14.1.md)) |
+| **v0.15.0** | **Security audit & secure defaults** | Full white-box audit remediation: HMAC-authenticated cluster bus, hardened Lua sandbox, ACL fail-closed, protected mode, 300 s idle timeout and 3 other changed defaults ([release](docs/releases/v0.15.0.md)) |
+| **v0.15.1** | **Linux arm64 WAL & Docker persistence** | Fixes every WAL write failing on Linux arm64 (`EINVAL`), a writable `/data` in the image, and adds arm64 Docker smoke to CI ([release](docs/releases/v0.15.1.md)) |
 
 ---
 
@@ -112,6 +114,8 @@ Apple Silicon (`Darwin arm64`), 50 connections, 50k keys, alternating repetition
 | `LUA_EVALSHA_P64` *(v0.13.0)* | **865,801** | **`3.58 / 5.38 ms`** | 471,698 | `6.62 / 8.86 ms` | **1.84×** |
 | `LUA_EVALSHA_P16` *(v0.13.0)* | **696,864** | **`1.12 / 1.67 ms`** | 364,964 | `2.14 / 2.91 ms` | **1.91×** |
 | `LUA_EVALSHA_HOTKEY_P16` *(same key)* | 389,105 | `1.99 / 3.18 ms` | **422,833** | `1.83 / 2.34 ms` | `0.92×` |
+
+> **Lua since `v0.15.0`:** write scripts are atomic against every command, so multi-threaded `EVALSHA` is no longer faster than Redis (~`237k ops/s`, about `0.6×` Redis 8.10.2 on the M1 Pro). The `LUA_*` rows above are historical `v0.13.0` numbers.
 
 > Client and server share the same machine in local tests; use the [AWS Experiment](docs/experimento-aws.md) as the reference with client and server on separate machines.
 
@@ -174,13 +178,14 @@ Auditable campaign from **2026-12-03** on `v0.13.0` (`--threads 1`, TCP loopback
 # Local binary
 target/release/crabcache --compression --compression-algorithm auto
 
-# Or with Docker (v0.14.1)
+# Or with Docker (v0.15.1)
 docker run -d --name crabcache-pack -p 127.0.0.1:6379:6379 -p 127.0.0.1:9090:9090 \
   -e CRABCACHE_REQUIREPASS=change-this-password \
   -e CRABCACHE_COMPRESSION=true \
   -e CRABCACHE_COMPRESSION_ALGORITHM=auto \
   -e CRABCACHE_METRICS_PORT=9090 \
-  rogerfelipensk/crabcache:v0.14.1
+  -e CRABCACHE_METRICS_BIND=0.0.0.0 \
+  rogerfelipensk/crabcache:v0.15.1
 ```
 
 At runtime through the Redis protocol:
@@ -194,15 +199,26 @@ redis-cli INFO compression
 
 ## Quick Start
 
-**Docker** (multi-arch `amd64` and `arm64` distroless image, non-root, ~36 MB):
+**Docker** (multi-arch `amd64` and `arm64` distroless image, non-root, ~40 MB):
 
 ```bash
 docker run -d --name crabcache -p 127.0.0.1:6379:6379 \
   -e CRABCACHE_REQUIREPASS=change-this-password \
-  rogerfelipensk/crabcache:v0.14.1
+  rogerfelipensk/crabcache:v0.15.1
 
 redis-cli -a change-this-password --no-auth-warning ping
 ```
+
+**Persistence in Docker:** the image keeps its data in `/data` (owned by the non-root user), so a named volume works as is:
+
+```bash
+docker run -d --name crabcache -p 127.0.0.1:6379:6379 -v crabcache-data:/data \
+  -e CRABCACHE_REQUIREPASS=change-this-password \
+  -e CRABCACHE_APPENDONLY=true \
+  rogerfelipensk/crabcache:v0.15.1
+```
+
+A bind-mounted host directory must be writable by UID `65532`.
 
 **From source** (Rust 1.99+):
 
@@ -272,25 +288,28 @@ Every option can come from the command line or from an environment variable (`cr
 | Flag | Variable | Default | Description |
 |---|---|---|---|
 | `--bind` | `CRABCACHE_BIND` | `127.0.0.1` | Use `0.0.0.0` only with `--requirepass`/ACL or a firewall |
-| `--port` | `CRABCACHE_PORT` | `6379` | RESP TCP port (`0` with `--tls-port > 0` runs TLS only) |
+| `--protected-mode` | `CRABCACHE_PROTECTED_MODE` | `true` | Refuse to start on a non-loopback bind without `--requirepass` (or TLS-only mTLS) |
+| `--port` | `CRABCACHE_PORT` | `6379` | RESP TCP port. With `--tls-port > 0` and no explicit `--port`, only TLS opens |
 | `--tcp-backlog` | `CRABCACHE_TCP_BACKLOG` | `4096` | `listen()` backlog for TCP, TLS and metrics (min. `128`) |
 | `--tls-port` | `CRABCACHE_TLS_PORT` | `0` | Native TLS port (`rustls`, zero OpenSSL) |
 | `--tls-cert-file` / `--tls-key-file` / `--tls-ca-cert-file` | `CRABCACHE_TLS_*` | — | PEM certificate, private key and optional CA (mTLS) |
-| `--metrics-port` / `--metrics-bind` | `CRABCACHE_METRICS_*` | `0` / `127.0.0.1` | HTTP endpoint for `/metrics` (Prometheus) and `/healthz` |
+| `--metrics-port` / `--metrics-bind` | `CRABCACHE_METRICS_*` | `0` / `127.0.0.1` | HTTP endpoint for `/metrics` (Prometheus) and `/healthz`. In Docker, set `--metrics-bind 0.0.0.0` to publish it |
 | `--threads` / `--io-conns-per-thread` | `CRABCACHE_THREADS` / `...` | # of CPUs / `32` | I/O threads with adaptive activation |
 | `--shards` | `CRABCACHE_SHARDS` | `64 × threads` | Independent in-memory shards |
 | `--maxmemory` / `--maxmemory-rss` | `CRABCACHE_MAXMEMORY*` | `0` (no limit) | Accounted memory limit and real OS RSS guard |
 | `--maxmemory-policy` / `--maxmemory-samples` | `CRABCACHE_MAXMEMORY_*` | `noeviction` / `5` | `allkeys-lru`, `allkeys-lfu`, `allkeys-random` |
 | `--requirepass` / `--maxclients` | `CRABCACHE_*` | — / `10000` | Password for the `default` user and connection limit |
+| `--timeout` | `CRABCACHE_TIMEOUT` | `300` | Close idle connections after N seconds (`0` disables; `SUBSCRIBE` clients are exempt) |
 | `--compression` / `--compression-algorithm` | `CRABCACHE_COMPRESSION*` | off / `auto` | CrabPack v2 (`auto`, `zstd` or `lz4`) |
 | `--compression-min-idle` / `--compression-min-size` | `CRABCACHE_COMPRESSION_*` | `60` / `64` | Eligibility criteria for compression |
 | `--compression-latency-target-us` | `CRABCACHE_COMPRESSION_LATENCY_TARGET_US` | `500` | Target latency (µs) for adaptive back-off |
-| `--dir` / `--dbfilename` / `--save` | `CRABCACHE_*` | `.` / `dump.crab` / empty | Directory, snapshot file name and auto-save rules |
+| `--dir` / `--dbfilename` / `--save` | `CRABCACHE_*` | `.` (`/data` in Docker) / `dump.crab` / empty | Directory, snapshot file name and auto-save rules |
+| `--enable-protected-configs` | `CRABCACHE_ENABLE_PROTECTED_CONFIGS` | `no` | Allow `CONFIG SET dir`/`dbfilename` at runtime: `no`, `local` or `yes` |
 | `--appendonly` / `--appendfsync` / `--aof-compact-on-save` | `CRABCACHE_*` | `false` / `everysec` / `true` | *Forkless* WAL and automatic post-snapshot compaction |
 | `--spill-dir` / `--spill-max-bytes` / `--spill-min-size` | `CRABCACHE_SPILL_*` | empty / `0` / `256` | Tiered Storage RAM → CrabPack → NVMe/disk |
 | `--lua-time-limit` | `CRABCACHE_LUA_TIME_LIMIT` | `5000` | Cooperative timeout (ms) for Lua scripts |
 | `--replicaof` / `--replica-read-only` / `--repl-backlog-size` | `CRABCACHE_*` | — / `true` / `1mb` | 100% *forkless* Primary → Replica replication |
-| `--cluster-enabled` / `--cluster-node-timeout` | `CRABCACHE_CLUSTER_*` | `false` / `15000` | Cluster Mode (16,384 slots, gossip and failover) |
+| `--cluster-enabled` / `--cluster-secret` / `--cluster-node-timeout` | `CRABCACHE_CLUSTER_*` | `false` / — / `15000` | Cluster Mode (16,384 slots, gossip and failover). The secret is required and must match on every node |
 
 ---
 

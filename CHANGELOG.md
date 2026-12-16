@@ -7,6 +7,21 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-16
+
+Corrige a persistência no Linux arm64 e na imagem Docker. **Quem usa `appendonly` em Linux arm64 (AWS Graviton, Docker em Apple Silicon, Raspberry Pi) deve atualizar.** Notas em [docs/releases/v0.15.1.md](docs/releases/v0.15.1.md).
+
+### Corrigido
+- **WAL não gravava nada no Linux arm64** (`src/persistence/mod.rs`): a `v0.15.0` passou a abrir o WAL com `O_NOFOLLOW`, mas o valor era escrito à mão por arquitetura e, no Linux arm64/arm/powerpc/m68k, usava `0x10000`, que nessas arquiteturas é **`O_DIRECT`** (o `O_NOFOLLOW` certo é `0x8000`). Com `O_DIRECT`, toda escrita desalinhada falha com `EINVAL`, então cada `SET` registrava `wal write failed: Invalid argument` e nada chegava ao disco. O valor agora vem de `libc::O_NOFOLLOW`. x86_64 e macOS não eram afetados. Teste de regressão: append desalinhado pelo mesmo caminho do WAL e symlink recusado.
+- **Persistência com volume na imagem Docker** (`Dockerfile`): o servidor roda como `nonroot`, mas o diretório de dados era a raiz do container, sem permissão de escrita, e um volume em `/data` nascia com dono root. Na `v0.15.0` isso fazia o container sair com código `1` ao ligar `appendonly`. A imagem agora cria `/data` com dono `nonroot` e define `CRABCACHE_DIR=/data`: um volume nomeado em `/data` funciona sem configuração extra.
+- **Mensagem de erro na inicialização** (`src/main.rs`, `src/persistence/mod.rs`): qualquer falha ao subir (config, TLS, WAL, snapshot ou porta) aparecia como `failed to bind`. Agora é `failed to start server`, com o diretório de dados, e o erro do WAL inclui o caminho do arquivo.
+
+### CI
+- O smoke da imagem Docker roda também num runner **Linux arm64** e testa persistência com volume nomeado (snapshot e WAL sobrevivendo a `docker stop`/`start`) e o `/healthz` publicado.
+
+### Documentação
+- README (inglês e português): status `v0.15.1`, linha do Lua corrigida (scripts de escrita exclusivos desde a `v0.15.0`, o `1,91×` era da `v0.13.0`), exemplo de persistência com volume, `CRABCACHE_METRICS_BIND=0.0.0.0` no exemplo com métricas (sem ele a porta mapeada não respondia) e os novos defaults na tabela de configuração.
+
 ## [0.15.0] - 2026-12-15
 
 Release de segurança: corrige os achados da auditoria white-box com o Strix (PR #10) e **muda 5 defaults**, então leia "Alterado (breaking)" antes de atualizar. Guia de migração em [docs/releases/v0.15.0.md](docs/releases/v0.15.0.md).

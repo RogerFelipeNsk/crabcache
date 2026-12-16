@@ -216,13 +216,14 @@ dependencies = [
 
 [[package]]
 name = "crabcache"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "ahash",
  "bytes",
  "clap",
  "hashbrown",
  "itoa",
+ "libc",
  "libmimalloc-sys",
  "lz4_flex",
  "memchr",
