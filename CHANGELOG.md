@@ -7,6 +7,18 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+Release de segurança: corrige os achados da auditoria white-box com o Strix (PR #10) e **muda 5 defaults**, então leia "Alterado (breaking)" antes de atualizar. Guia de migração em [docs/releases/v0.15.0.md](docs/releases/v0.15.0.md).
+
+### Segurança
+- **Bus do cluster:** frames autenticados com HMAC-SHA256 (`--cluster-secret` obrigatório), handshake de gossip exigido antes de frames de controle, ID do peer amarrado à conexão, rebaixamento automático só com réplica verificada, saltos de epoch limitados, quorum para `FAIL`/failover, limite de 1024 nós e bloqueio de faixas de IP (anti-SSRF).
+- **Auth e ACL:** busca de comando fail-closed, paridade total de `command_spec`, padrões de chave aplicados em `MIGRATE`/`KEYS`/`SCAN`/`RANDOMKEY`/`PREFIX.CONFIG`, ACL de canais Pub/Sub, `ACL DELUSER` desconecta sessões ativas, senhas guardadas em SHA-256, comparação em tempo constante, throttling de `AUTH` e `INFO` filtrado.
+- **Sandbox Lua 5.1:** loaders, bytecode e reflexão bloqueados; stdlib exposta só por proxies somente-leitura; limites de memória e de cache de scripts; motor de patterns próprio em Rust e preemptível (`src/lua_pattern.rs`); scripts de escrita atômicos contra todos os comandos; `EVAL_RO` classificado pela ACL.
+- **Protocolo e DoS:** loop com `NUL` em comando inline corrigido, reserva de bulk limitada, prazo cumulativo para comandos parciais, `MULTI`/`EXEC` e buffers de saída limitados, limite de passos no glob, endpoint de métricas com limites de concorrência e escrita.
+- **Persistência, replicação e spill:** desserialização limitada (`try_reserve`), limites de chave e de valor compactado, `O_NOFOLLOW` e permissões `0600`/`0700`, erros do WAL propagados (fail-closed), correção da cota de spill, `AUTH`/TLS na replicação e filas limitadas.
+- **Higiene:** mTLS com CN amarrado a usuário ACL, `Dockerfile` com imagens fixadas por digest e GitHub Actions fixadas por SHA.
+
 ### Alterado (breaking)
 - **`--protected-mode` ligado por padrão** (`CRABCACHE_PROTECTED_MODE`, default `true`): um bind fora do loopback (ex.: `--bind 0.0.0.0`) agora exige `--requirepass` ou TLS-only com mTLS (`--tls-port` + `--tls-ca-cert-file`, sem `--port` em texto plano). Sem isso o servidor não sobe: registra `non-loopback bind requires --requirepass ...` e sai com código `1`. **Isso afeta a imagem Docker**, que usa `CRABCACHE_BIND=0.0.0.0`: `docker run rogerfelipensk/crabcache` sem `CRABCACHE_REQUIREPASS` deixa de funcionar. Para migrar, defina `CRABCACHE_REQUIREPASS=<senha>` (recomendado) ou, só em rede isolada, `CRABCACHE_PROTECTED_MODE=false`. Binds em loopback (`127.0.0.1`, `::1`, `localhost`) não mudam.
 - **`--cluster-enabled` exige `--cluster-secret`** (`CRABCACHE_CLUSTER_SECRET`): os frames do bus do cluster agora são autenticados com HMAC-SHA256, e o servidor não sobe com cluster ligado sem um segredo não vazio (`--cluster-enabled requires a non-empty --cluster-secret`). **Um cluster existente não volta depois do upgrade sem o segredo**, e todos os nós precisam do mesmo valor. Nós da versão anterior não conversam com os novos, então o upgrade precisa trocar o cluster inteiro de uma vez, não nó por nó.
@@ -17,6 +29,14 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Corrigido
 - **Gossip do cluster aplicava frames diretos desatualizados** (`src/cluster/mod.rs`, `src/cluster/bus.rs`): frames de gossip são codificados quando o cron os enfileira, e um link novo envia o handshake (snapshot atual) **antes** dos frames antigos da fila. Além disso, cada par de nós conversa por dois links TCP sem ordem entre si. Um frame anterior ao `ADDSLOTS` do remetente, com o mesmo `configEpoch`, chegava depois do estado novo e zerava slots válidos até o próximo ping. Isso causava falha intermitente em `three_primaries_gossip_moved_and_distributed_types` no macOS do CI (`CLUSTER SLOTS` com 2 faixas logo após `CLUSTER INFO` mostrar 16384 slots ok). Cada snapshot agora leva `(incarnation, seq)`: `seq` é monotônico por processo e `incarnation` é aleatória a cada inicialização. Um frame direto mais antigo que o último aplicado do mesmo nó só atualiza liveness e não altera slots, papel nem relatos de falha. A propagação de `DELSLOTS` continua valendo para frames mais novos. O par vai anexado ao fim do frame, e frames sem ele continuam sendo aceitos. Nós da versão anterior recusam o frame novo, mas eles já não conversavam com esta versão por causa do HMAC obrigatório do bus.
 - **T10 no CI:** o gate é duração do comando (`UNLINK` ≥ 2× mais rápido que `DEL` num hash de `300k` campos; `DEL` ≥ `10 ms`), não rácio P99/max de GET. O teste corre sozinho no nextest (sem treino CrabPack em paralelo). No macOS do GHA da `v0.14.1` o P99 do GET durante `UNLINK` (`3,8 ms`) perdia para o do `DEL` (`0,35 ms`) com `DEL` `43,6 ms` vs `UNLINK` `0,26 ms`; um gate de 10× no cmd falhou depois com `UNLINK` `5,5 ms` vs `DEL` `51,5 ms`.
+
+### Desempenho
+- **Overhead do hardening removido do caminho quente** (`src/commands/mod.rs`, `src/lua.rs`): o lock de atomicidade dos scripts virou um lock "big reader" por thread, e os proxies da sandbox Lua passaram a ser criados uma vez e limpos após cada script. Pipeline (`P=64`) fica a `-1,3%`/`-0,5%` da `v0.14.1` em `SET`/`GET`.
+- **Lua multi-thread caiu de propósito:** scripts de escrita agora são atômicos contra **todos** os comandos (como no Redis), então `EVALSHA` com várias threads mede ~`237k ops/s` contra ~`673k` da `v0.14.1` (cerca de `0,6×` o Redis no M1 Pro). Single-thread fica em ~`319k ops/s`.
+
+### Documentação
+- README em inglês (o português segue em `README.pt-BR.md`), `CONTRIBUTING.md` e `SECURITY.md`; `LICENSE` passa a ser o texto MIT puro.
+- `graphify-out/graph.html` (~4 MB, gerado) deixou de ser versionado; o GitHub voltava a mostrar HTML como linguagem principal.
 
 ## [0.14.1] - 2026-12-04
 
