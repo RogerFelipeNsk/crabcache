@@ -165,13 +165,18 @@ impl Drop for RunningServer {
     }
 }
 
+/// The same *ring* provider the server uses (`src/tls.rs`); see there for why the deprecation is silenced.
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 fn client_tls_config(ca_path: &Path, client_auth: Option<(&Path, &Path)>) -> ClientConfig {
     let mut roots = RootCertStore::empty();
     for item in CertificateDer::pem_file_iter(ca_path).unwrap() {
         roots.add(item.unwrap()).unwrap();
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = ClientConfig::builder_with_provider(provider)
+    let builder = ClientConfig::builder_with_provider(ring_provider())
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots);
@@ -688,14 +693,12 @@ fn tls_port_only_disables_tcp_and_mtls_cn_binds_acl_user() {
                 .map(|c| c.unwrap())
                 .collect();
             let key = PrivateKeyDer::from_pem_file(key_p).unwrap();
-            let cfg = ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_client_auth_cert(certs, key)
-            .unwrap();
+            let cfg = ClientConfig::builder_with_provider(ring_provider())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_client_auth_cert(certs, key)
+                .unwrap();
             let connector = TlsConnector::from(Arc::new(cfg));
             let tcp = tokio::net::TcpStream::connect(tls_addr).await.unwrap();
             let mut tls = connector

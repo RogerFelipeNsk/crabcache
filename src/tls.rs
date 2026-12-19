@@ -9,6 +9,18 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+/// The `ring` crypto provider, with the cipher suites, key exchange groups and signature algorithms it ships.
+///
+/// rustls 0.23.48 deprecated `ring::default_provider()` because *ring* has no post-quantum key exchange, and
+/// offers no replacement for *ring*: building a provider by hand is not possible (its signature algorithms and
+/// key provider are private), and the alternative, the `aws-lc-rs` provider, would add a C/CMake build and
+/// negotiate `X25519MLKEM768`, which is a behavior change this project has not decided on. Until it does, the
+/// deprecation is silenced here, in the only place the provider is built.
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// Builds a `TlsAcceptor` from `config` when `tls_port > 0`, validating all PEM files upfront.
 pub fn build_tls_acceptor(config: &Config) -> Result<Option<TlsAcceptor>, String> {
     if config.tls_port == 0 {
@@ -27,7 +39,7 @@ pub fn build_tls_acceptor(config: &Config) -> Result<Option<TlsAcceptor>, String
 
     let certs = load_certs(Path::new(cert_path), "certificate")?;
     let key = load_key(Path::new(key_path))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = ring_provider();
 
     let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
@@ -89,7 +101,7 @@ pub fn build_tls_connector_from_files(
             .map_err(|e| format!("invalid CA certificate in {ca_path}: {e}"))?;
     }
 
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = ring_provider();
     let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("TLS client protocol configuration failed: {e}"))?
