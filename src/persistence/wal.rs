@@ -290,6 +290,13 @@ impl Wal {
         self.pending.load(Relaxed)
     }
 
+    /// Re-reads the file length after the boot-time replay may have cut a torn tail off the file.
+    pub fn resync_size(&self) {
+        if let Ok(meta) = std::fs::metadata(&self.path) {
+            self.size.store(meta.len(), Relaxed);
+        }
+    }
+
     pub fn current_size(&self) -> u64 {
         self.size.load(Relaxed)
     }
@@ -722,7 +729,7 @@ fn compact_pre_file(pre_path: &Path, min_epoch: u64) -> Result<(), String> {
         }
         Ok(())
     }) {
-        Ok(()) | Err(ReadStop::TornTail) => {}
+        Ok(()) | Err(ReadStop::TornTail(_)) => {}
         Err(ReadStop::Corrupt(msg)) => {
             if out.is_some() {
                 let _ = std::fs::remove_file(&tmp);
@@ -765,7 +772,8 @@ fn compact_pre_file(pre_path: &Path, min_epoch: u64) -> Result<(), String> {
 }
 
 enum ReadStop {
-    TornTail,
+    /// Incomplete last frame; carries the byte offset where the last complete frame ends.
+    TornTail(u64),
     Corrupt(String),
 }
 
@@ -777,6 +785,7 @@ fn read_frames(
     let mut buf = Vec::with_capacity(256 * 1024);
     let mut chunk = vec![0u8; 256 * 1024];
     let mut eof = false;
+    let mut consumed = 0u64;
     loop {
         if !eof {
             match file.read(&mut chunk) {
@@ -812,12 +821,13 @@ fn read_frames(
             pos += total;
         }
         if pos > 0 {
+            consumed += pos as u64;
             buf.drain(..pos);
         }
         if eof {
             if !buf.is_empty() {
                 warn!(remaining = buf.len(), "wal torn tail discarded");
-                return Err(ReadStop::TornTail);
+                return Err(ReadStop::TornTail(consumed));
             }
             return Ok(());
         }
@@ -826,15 +836,65 @@ fn read_frames(
 
 pub fn replay(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
     for (pre_path, _seq) in find_pre_wal_files(path) {
-        replay_one(&pre_path, db, min_epoch)?;
+        replay_one(&pre_path, db, min_epoch, false)?;
     }
     if path.exists() {
-        replay_one(path, db, min_epoch)?;
+        replay_one(path, db, min_epoch, true)?;
     }
     Ok(())
 }
 
-fn replay_one(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
+/// Removes an incomplete last record from the active WAL so the next append starts at a frame boundary.
+///
+/// A torn tail is only an incomplete frame that runs to the end of the file (`read_frames` reports it when the
+/// length prefix asks for more bytes than are left). A complete frame with a bad checksum, or a bad frame with
+/// more data after it, is `ReadStop::Corrupt` and never reaches this function: boot fails and the file is
+/// left untouched. The removed bytes are first copied to `<wal>.torn-<unix-ms>` so nothing is lost without a
+/// chance to inspect it, and that copy is synced before the file is shortened.
+fn cut_torn_tail(path: &Path, valid_end: u64) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom};
+    let fail = |e: std::io::Error| format!("cannot repair wal torn tail: {e}");
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(fail)?;
+    let end = file.metadata().map_err(fail)?.len();
+    if valid_end >= end {
+        return Ok(());
+    }
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let mut saved = path.as_os_str().to_owned();
+    saved.push(format!(".torn-{unix_ms}"));
+    let saved = PathBuf::from(saved);
+    let mut out = super::create_exclusive_temp(&saved).map_err(fail)?;
+    file.seek(SeekFrom::Start(valid_end)).map_err(fail)?;
+    let copied = std::io::copy(&mut (&mut file).take(end - valid_end), &mut out).map_err(fail)?;
+    out.sync_all().map_err(fail)?;
+    drop(out);
+    file.set_len(valid_end)
+        .and_then(|()| file.sync_all())
+        .map_err(fail)?;
+    if let Some(dir) = path.parent()
+        && let Ok(dir_file) = File::open(dir)
+    {
+        let _ = dir_file.sync_all();
+    }
+    warn!(
+        valid_end,
+        removed_bytes = copied,
+        saved = %saved.display(),
+        "wal torn tail cut off the file; the removed bytes were saved"
+    );
+    Ok(())
+}
+
+/// Replays one segment. With `repair_tail`, a torn tail is also cut off the file: the active WAL is opened
+/// for append, so leaving the partial record in place would put every later frame behind garbage and the
+/// next replay would discard it as part of the "torn tail".
+fn replay_one(path: &Path, db: &Db, min_epoch: u64, repair_tail: bool) -> Result<(), String> {
     reject_symlink(path)?;
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     let read = read_frames(&mut file, |epoch, raw| {
@@ -851,7 +911,13 @@ fn replay_one(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
         }
     });
     match read {
-        Ok(()) | Err(ReadStop::TornTail) => Ok(()),
+        Ok(()) => Ok(()),
+        Err(ReadStop::TornTail(valid_end)) => {
+            if repair_tail {
+                cut_torn_tail(path, valid_end)?;
+            }
+            Ok(())
+        }
         Err(ReadStop::Corrupt(msg)) => Err(msg),
     }
 }
@@ -2113,6 +2179,71 @@ mod tests {
         assert_eq!(read_str(&db, b"k:keep").as_deref(), Some(&b"kept"[..]));
         assert_eq!(read_str(&db, b"k:new").as_deref(), Some(&b"fresh"[..]));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_cuts_a_torn_tail_so_later_frames_are_not_swallowed() {
+        // Found by tests/crash_recovery.rs: the partial record stayed in the file, the reopened WAL appended
+        // after it, and the next replay discarded the new (acknowledged) frames as part of the torn tail.
+        let dir = temp_wal_dir("torn-repair");
+        let wal_path = dir.join("appendonly.wal");
+        let set = |k: &[u8], v: &[u8]| {
+            encode_frame(
+                1,
+                &WalOp::Set {
+                    key: k.to_vec(),
+                    value: v.to_vec(),
+                    expire_at: 0,
+                },
+            )
+        };
+        let first = set(b"k:1", b"one");
+        let second = set(b"k:2", b"two");
+        let mut bytes = first.clone();
+        bytes.extend_from_slice(&second[..second.len() - 3]); // second record cut 3 bytes short
+        std::fs::write(&wal_path, &bytes).unwrap();
+
+        let db = Db::new(4, 0, Policy::NoEviction, 5);
+        replay(&wal_path, &db, 0).unwrap();
+        assert_eq!(read_str(&db, b"k:1").as_deref(), Some(&b"one"[..]));
+        assert_eq!(read_str(&db, b"k:2"), None);
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            first.len() as u64,
+            "the partial record must be cut off the file"
+        );
+
+        let saved: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("appendonly.wal.torn-")
+            })
+            .collect();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            std::fs::read(saved[0].path()).unwrap(),
+            second[..second.len() - 3].to_vec(),
+            "the removed bytes must be saved"
+        );
+        // A second replay has nothing left to cut.
+        replay(&wal_path, &Db::new(4, 0, Policy::NoEviction, 5), 0).unwrap();
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            first.len() as u64
+        );
+
+        // The reopened WAL appends after the repaired end; both frames must replay.
+        let wal = Wal::open(wal_path.clone(), AppendFsync::Always).unwrap();
+        wal.log_frame(set(b"k:3", b"three")).unwrap();
+        drop(wal);
+        let db = Db::new(4, 0, Policy::NoEviction, 5);
+        replay(&wal_path, &db, 0).unwrap();
+        assert_eq!(read_str(&db, b"k:1").as_deref(), Some(&b"one"[..]));
+        assert_eq!(read_str(&db, b"k:3").as_deref(), Some(&b"three"[..]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
