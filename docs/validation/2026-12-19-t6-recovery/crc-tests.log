@@ -1,0 +1,8 @@
+test cluster::slot::tests::crc16_and_key_slot_vectors ... ok
+test persistence::crc::tests::known_vector_and_split_matches ... ok
+test persistence::crc::tests::rfc3720_vectors ... ok
+test persistence::crc::tests::split_updates_at_any_point_match_a_single_update ... ok
+test persistence::crc::tests::matches_the_reference_at_every_alignment_and_length_near_the_chunk_size ... ok
+test store::spill::tests::write_read_and_crc_verification ... ok
+test persistence::crc::tests::matches_the_byte_at_a_time_reference_on_10k_random_inputs ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 132 filtered out; finished in 0.11s

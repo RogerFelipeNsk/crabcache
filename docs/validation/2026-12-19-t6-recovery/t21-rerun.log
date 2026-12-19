@@ -1,0 +1,12 @@
+
+=== T21: Hot-Path Persistence (80/20 GET/SET + WAL everysec + BGSAVE) ===
+  [rep 1/3] crabcache  ops/s=704,270 overall_p99=1.34ms | probe_during_bg p99=3.953ms (n=398) | snap=77.71MiB wal=264.08MiB | peak_rss=232.0MiB rec=1342.9ms
+  [rep 1/3] redis      ops/s=547,335 overall_p99=1.55ms | probe_during_bg p99=3.276ms (n=355) | snap=3.90MiB wal=16.91MiB | peak_rss=216.5MiB rec=289.0ms
+  [rep 2/3] redis      ops/s=516,941 overall_p99=2.48ms | probe_during_bg p99=6.659ms (n=311) | snap=3.90MiB wal=39.39MiB | peak_rss=215.0MiB rec=365.1ms
+  [rep 2/3] crabcache  ops/s=694,747 overall_p99=1.38ms | probe_during_bg p99=5.217ms (n=389) | snap=77.71MiB wal=260.84MiB | peak_rss=231.4MiB rec=1300.3ms
+  [rep 3/3] crabcache  ops/s=674,188 overall_p99=1.53ms | probe_during_bg p99=6.152ms (n=374) | snap=77.71MiB wal=255.14MiB | peak_rss=227.8MiB rec=1257.5ms
+  [rep 3/3] redis      ops/s=519,288 overall_p99=2.27ms | probe_during_bg p99=4.188ms (n=378) | snap=3.90MiB wal=48.71MiB | peak_rss=216.3MiB rec=391.6ms
+REPORT.md: OK
+summary.json: OK
+
+Artifacts written and verified in: /private/tmp/t6-t21

@@ -1,0 +1,11 @@
+set_always_P1 before 221
+set_always_P1 after 214
+set_always_P1 after 229
+set_always_P1 before 230
+set_always_P1 before 231
+set_always_P1 after 212
+set_always_P1 after 226
+set_always_P1 before 223
+set_always_P1 before 229
+set_always_P1 after 232
+{"reps": 5, "before": "t6a-before-crabcache", "after": "t6a-after-crabcache", "set_always_P1_ops_s": {"before": {"runs": [220.8, 230.0, 231.4, 223.4, 228.6], "median": 228.6}, "after": {"runs": [214.5, 229.3, 211.9, 226.4, 232.4], "median": 226.4}}}

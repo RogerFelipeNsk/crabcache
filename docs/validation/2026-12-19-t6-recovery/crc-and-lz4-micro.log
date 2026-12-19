@@ -1,0 +1,8 @@
+== CRC-32C over /tmp/t6-state/dump.crab ==
+bytewise          376 MB/s  (216.9 ms for 77.7 MiB)  crc=48674bc7
+slice-by-8       2149 MB/s  (37.9 ms for 77.7 MiB)  crc=48674bc7
+hw crc32c        8061 MB/s  (10.1 ms for 77.7 MiB)  crc=48674bc7
+
+== LZ4 block compression of the same file ==
+pattern data: 77.71 MiB -> 1.40 MiB (55.6x), compress 9 ms, decompress 26 ms
+random data : 77.71 MiB -> 78.02 MiB (1.00x), compress 17 ms

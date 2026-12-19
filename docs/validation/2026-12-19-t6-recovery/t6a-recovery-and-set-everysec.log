@@ -1,0 +1,21 @@
+recovery before 1289.9
+recovery after 703.0
+recovery after 581.6
+recovery before 1293.4
+recovery before 1323.6
+recovery after 525.5
+recovery after 531.7
+recovery before 1306.9
+recovery before 1301.4
+recovery after 525.8
+set_everysec_P16 before 794281
+set_everysec_P16 after 799360
+set_everysec_P16 after 818331
+set_everysec_P16 before 794913
+set_everysec_P16 before 784929
+set_everysec_P16 after 809717
+set_everysec_P16 after 811030
+set_everysec_P16 before 784929
+set_everysec_P16 before 819672
+set_everysec_P16 after 794913
+{"reps": 5, "before": "t6a-before-crabcache", "after": "t6a-after-crabcache", "recovery_ms": {"before": {"runs": [1289.9, 1293.4, 1323.6, 1306.9, 1301.4], "median": 1301.4}, "after": {"runs": [703.0, 581.6, 525.5, 531.7, 525.8], "median": 531.7}}, "set_everysec_P16_ops_s": {"before": {"runs": [794281.2, 794912.6, 784929.3, 784929.3, 819672.1], "median": 794281.2}, "after": {"runs": [799360.5, 818330.6, 809716.6, 811030.0, 794912.6], "median": 809716.6}}}
