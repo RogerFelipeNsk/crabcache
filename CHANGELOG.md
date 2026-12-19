@@ -7,11 +7,15 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Adicionado
+- **Testes de crash recovery** (`tests/crash_recovery.rs`): sobem o binário real com `--appendonly true`, matam com SIGKILL e reiniciam: `always` sem perda de escrita confirmada, janela do `everysec` medida, SIGKILL durante o BGSAVE, cauda do WAL truncada em 4 pontos, bit flip no snapshot (o servidor se recusa a subir, com erro claro) e todos os tipos com TTL.
+
 ### Alterado
 - **CI:** o `redis-server` de referência dos testes diferenciais no Linux vem da imagem oficial `redis` 8.10.2 fixada por digest, em vez de `packages.redis.io` (o endpoint da chave GPG passou a devolver 403). O passo imprime a versão, exige a major 8 e falha se faltar alguma biblioteca.
 - **CI:** `actions/checkout` (v7), `actions/configure-pages` (v6), `actions/deploy-pages` (v5), `actions/upload-pages-artifact` (v5), `docker/setup-qemu-action` (v4), `docker/setup-buildx-action` (v4), `docker/login-action` (v4) e `docker/build-push-action` (v7) atualizadas para versões que rodam em Node 24, mantendo o pin por SHA completo.
 
 ### Corrigido
+- **WAL: escritas confirmadas depois de recuperar de uma cauda truncada eram perdidas no crash seguinte** (`src/persistence/wal.rs`, `replay_one`): o replay descartava o registro parcial só em memória e deixava os bytes no arquivo; o WAL reaberto em append gravava os frames novos depois do lixo, e o replay seguinte os descartava junto com a "cauda truncada". Agora, no boot, o replay do WAL ativo corta o arquivo no fim do último frame completo (`WARN wal torn tail removed from the file`). Achado por `tests/crash_recovery.rs`. Regressão: `replay_cuts_a_torn_tail_so_later_frames_are_not_swallowed`.
 - **Tiered Storage: chave perdida quando a compressão em background rodava antes do despejo** (`src/store/spill.rs`, `Shard::evict_one`): `--spill-min-size` era comparado com o tamanho já comprimido, então um valor muito compressível (ex.: 1,6 KB → 13 bytes) deixava de ser elegível ao spill e era despejado de verdade, dependendo só do timing do CrabPack. Agora o limite usa o tamanho lógico (original, para entradas CrabPack). Regressão: `min_size_uses_logical_size_for_packed_entries`; também corrige o teste instável `tiered_storage_ram_crabpack_nvme_and_cleanup`.
 
 ## [0.15.1] - 2026-12-16
