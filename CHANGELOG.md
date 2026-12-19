@@ -7,6 +7,9 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Alterado
+- **CI:** o `redis-server` de referência dos testes diferenciais no Linux vem da imagem oficial `redis` 8.10.2 fixada por digest, em vez de `packages.redis.io` (o endpoint da chave GPG passou a devolver 403). O passo imprime a versão, exige a major 8 e falha se faltar alguma biblioteca.
+
 ## [0.15.1] - 2026-12-16
 
 Corrige a persistência no Linux arm64 e na imagem Docker. **Quem usa `appendonly` em Linux arm64 (AWS Graviton, Docker em Apple Silicon, Raspberry Pi) deve atualizar.** Notas em [docs/releases/v0.15.1.md](docs/releases/v0.15.1.md).

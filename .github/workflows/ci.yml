@@ -63,13 +63,26 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Install Redis (reference for differential tests)
+        env:
+          # Official image (Redis 8.10.2), pinned by multi-arch index digest. Linux copies the binary out of it
+          # instead of using packages.redis.io, whose key endpoint returned 403 on 2026-12-19.
+          REDIS_IMAGE: redis@sha256:97ec88159e6d7cfb5ddef9015386087d58a912de80112f06ebdfa78fa5989901
+          REDIS_MAJOR: "8"
         run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then brew install redis; else
-            curl -fsSL https://packages.redis.io/gpg | sudo gpg --dearmor -o /usr/share/keyrings/redis-archive-keyring.gpg
-            echo "deb [signed-by=/usr/share/keyrings/redis-archive-keyring.gpg] https://packages.redis.io/deb $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/redis.list
-            sudo apt-get update && sudo apt-get install -y redis-server
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            brew install redis
+          else
+            docker pull "$REDIS_IMAGE"
+            cid=$(docker create "$REDIS_IMAGE")
+            sudo docker cp "$cid:/usr/local/bin/redis-server" /usr/local/bin/redis-server
+            docker rm "$cid"
+            if ldd /usr/local/bin/redis-server | grep "not found"; then
+              echo "::error::redis-server is missing shared libraries"
+              exit 1
+            fi
           fi
           redis-server --version
+          redis-server --version | grep -q "v=${REDIS_MAJOR}\." || { echo "::error::expected Redis ${REDIS_MAJOR}.x"; exit 1; }
       - name: Unit, integration and differential tests
         env:
           # Differential tests must run in CI; skipping silently would be a false positive.
