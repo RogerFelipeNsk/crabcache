@@ -710,6 +710,64 @@ fn corrupt_length_prefix_in_the_middle_looks_like_a_torn_tail_and_is_saved() {
     assert!(log.contains("torn tail"), "{log}");
 }
 
+/// FLUSHALL ASYNC, then SIGKILL: a snapshot and a WAL both still hold the old keys, and neither may bring them back.
+fn flushall_async_then_sigkill(fsync: &str, settle: Duration) {
+    let dir = Dir::new("flush-async");
+    let node = Node::start(&dir, fsync);
+    let mut con = node.con();
+    for i in 0..300 {
+        let _: () = con.set(format!("old:{i}"), value_of(5, i)).unwrap();
+    }
+    let _: i64 = con.hset("old:hash", "f", "v").unwrap();
+    let _: i64 = con.rpush("old:list", vec!["a", "b", "c"]).unwrap();
+    let _: String = redis::cmd("SAVE").query(&mut con).unwrap(); // the snapshot holds all of the above
+    for i in 300..400 {
+        let _: () = con.set(format!("old:{i}"), value_of(5, i)).unwrap();
+    }
+    let _: i64 = con.sadd("old:set", vec!["x", "y"]).unwrap(); // only in the WAL
+    let reply: String = redis::cmd("FLUSHALL").arg("ASYNC").query(&mut con).unwrap();
+    assert_eq!(reply, "OK");
+    let _: () = con.set("after", "flush").unwrap();
+    // `everysec` does not wait for the log before replying, so give the writer its second.
+    std::thread::sleep(settle);
+    drop(con);
+    let log = node.kill9();
+    assert!(!log.contains("panicked"), "{log}");
+
+    let node = Node::start(&dir, fsync);
+    let mut con = node.con();
+    let dbsize: usize = redis::cmd("DBSIZE").query(&mut con).unwrap();
+    assert_eq!(
+        dbsize, 1,
+        "only the key written after FLUSHALL ASYNC may exist"
+    );
+    let after: Option<String> = con.get("after").unwrap();
+    assert_eq!(after.as_deref(), Some("flush"));
+    for k in [
+        "old:0", "old:299", "old:300", "old:399", "old:hash", "old:list", "old:set",
+    ] {
+        let n: i64 = con.exists(k).unwrap();
+        assert_eq!(n, 0, "{k} came back after FLUSHALL ASYNC and SIGKILL");
+    }
+    // And a second crash right after the recovery keeps it that way.
+    drop(con);
+    node.kill9();
+    let node = Node::start(&dir, fsync);
+    let dbsize: usize = redis::cmd("DBSIZE").query(&mut node.con()).unwrap();
+    assert_eq!(dbsize, 1);
+}
+
+// 7. FLUSHALL ASYNC followed by SIGKILL, with a snapshot plus WAL behind it.
+#[test]
+fn flushall_async_then_sigkill_does_not_resurrect_keys_everysec() {
+    flushall_async_then_sigkill("everysec", Duration::from_millis(1300));
+}
+
+#[test]
+fn flushall_async_then_sigkill_does_not_resurrect_keys_always() {
+    flushall_async_then_sigkill("always", Duration::ZERO);
+}
+
 fn observe(con: &mut redis::Connection) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     fn put(m: &mut BTreeMap<String, String>, name: &str, v: redis::Value) {
