@@ -100,6 +100,21 @@ const LFU_INIT_VAL: u32 = 5;
 const LFU_LOG_FACTOR: f64 = 10.0;
 const LFU_DECAY_MINUTES: u32 = 1;
 
+/// What `Shard::clear_deferred` takes out of a shard. It only exists to be dropped, which frees the memory:
+/// one `free` per entry and object, so for a big keyspace that is the part of a flush worth moving off the lock.
+pub struct ShardGarbage {
+    #[allow(dead_code)]
+    entries: Chunked<Entry>,
+    #[allow(dead_code)]
+    objects: Vec<Object>,
+    #[allow(dead_code)]
+    index: HashTable<u32>,
+    #[allow(dead_code)]
+    object_index: HashTable<u32>,
+    #[allow(dead_code)]
+    expiries: BinaryHeap<Reverse<(u64, u64)>>,
+}
+
 #[derive(Default, Clone, Copy, Debug)]
 pub struct ShardStats {
     pub hits: u64,
@@ -1548,6 +1563,13 @@ impl Shard {
     }
 
     pub fn clear(&mut self) {
+        drop(self.clear_deferred());
+    }
+
+    /// Empties the shard under the caller's lock and hands back the big allocations (entries, objects and the
+    /// index tables) instead of freeing them here, so the caller can free them after unlocking, or on another thread.
+    /// Every counter is reset before returning.
+    pub fn clear_deferred(&mut self) -> ShardGarbage {
         if self.snap.is_some() {
             let n = self.entries.len();
             for i in 0..n {
@@ -1578,17 +1600,19 @@ impl Shard {
         self.swr_meta.clear();
         self.spilled_expiries = BinaryHeap::new();
         self.hot_promoted = Vec::new();
-        self.entries.clear();
-        self.objects.clear();
+        let garbage = ShardGarbage {
+            entries: std::mem::take(&mut self.entries),
+            objects: std::mem::take(&mut self.objects),
+            index: std::mem::take(&mut self.index),
+            object_index: std::mem::take(&mut self.object_index),
+            expiries: std::mem::take(&mut self.expiries),
+        };
         if let Some(clocks) = &mut self.access_secs {
             clocks.clear();
         }
         if let Some(gens) = &mut self.entry_gen {
             gens.clear();
         }
-        self.index = HashTable::new();
-        self.object_index = HashTable::new();
-        self.expiries = BinaryHeap::new();
         self.ttl_keys = 0;
         self.used = 0;
         self.sweep_cursor = 0;
@@ -1596,6 +1620,7 @@ impl Shard {
         self.pack = PackStats::default();
         self.version_epoch = self.version_epoch.wrapping_add(1);
         self.key_versions.clear();
+        garbage
     }
 
     /// Replaces entry `i` with its compressed form if it still holds `key` with the expected value/packed state.

@@ -211,8 +211,16 @@ impl ListWaiters {
     }
 }
 
+/// Something the `crab-lazyfree` worker frees off the command path. The payloads are only ever dropped.
+#[allow(dead_code)]
+enum Garbage {
+    Object(Object),
+    Entry(Entry),
+    Shard(shard::ShardGarbage),
+}
+
 struct LazyFree {
-    tx: Option<mpsc::UnboundedSender<Object>>,
+    tx: Option<mpsc::UnboundedSender<Garbage>>,
     handle: Option<std::thread::JoinHandle<()>>,
     enqueued: AtomicU64,
     freed: Arc<AtomicU64>,
@@ -220,14 +228,14 @@ struct LazyFree {
 
 impl LazyFree {
     fn new() -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<Object>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<Garbage>();
         let freed = Arc::new(AtomicU64::new(0));
         let freed_worker = Arc::clone(&freed);
         let handle = std::thread::Builder::new()
             .name("crab-lazyfree".into())
             .spawn(move || {
-                while let Some(obj) = rx.blocking_recv() {
-                    drop(obj);
+                while let Some(garbage) = rx.blocking_recv() {
+                    drop(garbage);
                     freed_worker.fetch_add(1, Relaxed);
                 }
             })
@@ -240,7 +248,7 @@ impl LazyFree {
         }
     }
 
-    fn enqueue(&self, obj: Object) {
+    fn enqueue(&self, obj: Garbage) {
         if let Some(tx) = &self.tx {
             self.enqueued.fetch_add(1, Relaxed);
             if let Err(err) = tx.send(obj) {
@@ -385,7 +393,12 @@ impl Db {
 
     /// Offloads `obj` destruction to the background `crab-lazyfree` worker thread.
     pub fn lazy_free(&self, obj: Object) {
-        self.lazy_free.enqueue(obj);
+        self.lazy_free.enqueue(Garbage::Object(obj));
+    }
+
+    /// Same for a large string entry: freeing a multi-megabyte value is not instant.
+    pub fn lazy_free_entry(&self, entry: Entry) {
+        self.lazy_free.enqueue(Garbage::Entry(entry));
     }
 
     /// Returns `(enqueued, freed)` counts for background lazy-free operations.
@@ -898,6 +911,21 @@ impl Db {
     pub fn flush(&self) {
         for i in 0..self.shard_count() {
             self.lock(i).clear();
+        }
+        self.prefixes.reset_live_counts();
+        if let Some(spill) = &self.spill {
+            spill.truncate_all();
+        }
+    }
+
+    /// `FLUSHALL ASYNC` / `FLUSHDB ASYNC`: the keyspace is empty and every counter (`used_memory`, `DBSIZE`, prefix
+    /// counts) is reset when this returns, but the entries and objects are freed by the `crab-lazyfree` thread, so a
+    /// shard lock is held only for the swap and not for one `free` per key. With tiered storage the spill files are
+    /// still removed here.
+    pub fn flush_async(&self) {
+        for i in 0..self.shard_count() {
+            let garbage = self.lock(i).clear_deferred();
+            self.lazy_free.enqueue(Garbage::Shard(garbage));
         }
         self.prefixes.reset_live_counts();
         if let Some(spill) = &self.spill {
