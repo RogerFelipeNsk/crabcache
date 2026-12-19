@@ -581,3 +581,395 @@ fn t10_unlink_vs_del_huge_hash_same_shard_hot_get_latency() {
         g.used() as u64
     });
 }
+
+// --- FLUSHALL / FLUSHDB [ASYNC|SYNC] ---
+
+fn rss_kb() -> u64 {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0)
+}
+
+fn populate_strings(con: &mut redis::Connection, prefix: &str, count: usize) {
+    const BATCH: usize = 20_000;
+    let mut start = 0;
+    while start < count {
+        let end = (start + BATCH).min(count);
+        let mut pipe = redis::pipe();
+        for i in start..end {
+            pipe.cmd("SET")
+                .arg(format!("{prefix}:{i:07}"))
+                .arg(format!(
+                    "value:{i:07}:payload-0123456789abcdef-0123456789abcdef"
+                ))
+                .ignore();
+        }
+        let _: () = pipe.query(con).unwrap();
+        start = end;
+    }
+}
+
+/// One hot key per shard, so the sampled GETs see the stall of every shard that the flush walks through.
+fn hot_keys_per_shard(srv: &SharedServer, con: &mut redis::Connection) -> Vec<String> {
+    let shards = srv.shared.db.shard_count();
+    let mut keys: Vec<Option<String>> = vec![None; shards];
+    for i in 0..100_000 {
+        let k = format!("hot:{i}");
+        let s = srv.shared.db.shard_index(srv.shared.db.hash(k.as_bytes()));
+        if keys[s].is_none() {
+            keys[s] = Some(k);
+        }
+        if keys.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let keys: Vec<String> = keys
+        .into_iter()
+        .map(|k| k.expect("a key per shard"))
+        .collect();
+    for k in &keys {
+        let _: () = con.set(k, "hot_val").unwrap();
+    }
+    keys
+}
+
+struct FlushRun {
+    cmd: Duration,
+    used_after_cmd: u64,
+    drained: Duration,
+    samples: Vec<u64>,
+    rss_before_kb: u64,
+    rss_after_cmd_kb: u64,
+    rss_drained_kb: u64,
+}
+
+fn flush_under_get_load(
+    srv: &SharedServer,
+    hot: &[String],
+    flush: &[&[u8]],
+    keys: usize,
+) -> FlushRun {
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(AtomicBool::new(false));
+    let warm = Arc::new(AtomicU64::new(0));
+    let mut handles = Vec::new();
+    for t in 0..2 {
+        let mut raw = srv.raw();
+        let (stop, active, warm) = (stop.clone(), active.clone(), warm.clone());
+        let reqs: Vec<Vec<u8>> = hot
+            .iter()
+            .map(|k| Raw::encode(&[b"GET", k.as_bytes()]))
+            .collect();
+        handles.push(std::thread::spawn(move || {
+            let mut local = Vec::with_capacity(65_536);
+            for r in reqs.iter().cycle().take(300) {
+                raw.send(r);
+                raw.read_reply().expect("warmup");
+            }
+            warm.fetch_add(1, Relaxed);
+            let mut n = t;
+            while !stop.load(Relaxed) {
+                n += 1;
+                let req = &reqs[n % reqs.len()];
+                let t0 = Instant::now();
+                raw.send(req);
+                let reply = raw.read_reply().expect("get reply");
+                let dt = t0.elapsed().as_nanos() as u64;
+                // The hot key is gone once its shard has been flushed.
+                assert!(
+                    reply == b"$7\r\nhot_val\r\n" || reply == b"$-1\r\n",
+                    "{reply:?}"
+                );
+                if active.load(Relaxed) {
+                    local.push(dt);
+                }
+            }
+            local
+        }));
+    }
+    while warm.load(Relaxed) < 2 {
+        std::thread::yield_now();
+    }
+    let rss_before_kb = rss_kb();
+    let mut admin = srv.raw();
+    let enq_before = srv.shared.db.lazy_free_counts().0;
+    active.store(true, Relaxed);
+    let t = Instant::now();
+    let reply = admin.cmd(flush);
+    let cmd = t.elapsed();
+    assert_eq!(reply, b"+OK\r\n");
+    let used_after_cmd = srv.shared.db.used_memory();
+    let rss_after_cmd_kb = rss_kb();
+    // Wait for the background worker, if this flush used it.
+    let enq = srv.shared.db.lazy_free_counts().0;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while srv.shared.db.lazy_free_counts().1 < enq && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        srv.shared.db.lazy_free_counts().1,
+        enq,
+        "lazy-free did not drain"
+    );
+    let _ = (enq_before, keys);
+    let drained = t.elapsed();
+    std::thread::sleep(Duration::from_millis(300));
+    let rss_drained_kb = rss_kb();
+    stop.store(true, Relaxed);
+    let mut samples = Vec::new();
+    for h in handles {
+        samples.extend(h.join().unwrap());
+    }
+    samples.sort_unstable();
+    FlushRun {
+        cmd,
+        used_after_cmd,
+        drained,
+        samples,
+        rss_before_kb,
+        rss_after_cmd_kb,
+        rss_drained_kb,
+    }
+}
+
+#[test]
+fn t5_flushall_async_vs_sync_get_latency_with_one_million_keys() {
+    const KEYS: usize = 1_000_000;
+    let srv = SharedServer::start(&[]);
+    let mut con = srv.client();
+    let hot = hot_keys_per_shard(&srv, &mut con);
+
+    populate_strings(&mut con, "bulk:sync", KEYS);
+    let used_full = srv.shared.db.used_memory();
+    let sync = flush_under_get_load(&srv, &hot, &[b"FLUSHALL", b"SYNC"], KEYS);
+
+    let hot = hot_keys_per_shard(&srv, &mut con);
+    populate_strings(&mut con, "bulk:async", KEYS);
+    let asy = flush_under_get_load(&srv, &hot, &[b"FLUSHALL", b"ASYNC"], KEYS);
+
+    for (name, r) in [("FLUSHALL SYNC ", &sync), ("FLUSHALL ASYNC", &asy)] {
+        eprintln!(
+            "T5 ({KEYS} keys, used_memory {used_full} B): {name}: cmd={:.2} ms | drained after {:.1} ms | used_memory right after cmd={} | GET samples={} P50={:.1} us P99={:.1} us max={:.1} us | RSS before={} MB, right after cmd={} MB, drained+300ms={} MB",
+            r.cmd.as_secs_f64() * 1e3,
+            r.drained.as_secs_f64() * 1e3,
+            r.used_after_cmd,
+            r.samples.len(),
+            percentile_us(&r.samples, 0.50),
+            percentile_us(&r.samples, 0.99),
+            *r.samples.last().unwrap() as f64 / 1e3,
+            r.rss_before_kb / 1024,
+            r.rss_after_cmd_kb / 1024,
+            r.rss_drained_kb / 1024,
+        );
+    }
+
+    assert!(!sync.samples.is_empty() && !asy.samples.is_empty());
+    assert!(
+        sync.cmd >= Duration::from_millis(10),
+        "the synchronous flush of {KEYS} keys took only {:?}; the comparison is meaningless",
+        sync.cmd
+    );
+    assert!(
+        asy.cmd < sync.cmd / 2,
+        "FLUSHALL ASYNC ({:?}) must return at least 2x faster than FLUSHALL SYNC ({:?})",
+        asy.cmd,
+        sync.cmd
+    );
+    assert_eq!(
+        asy.used_after_cmd, 0,
+        "used_memory must drop as soon as the command returns"
+    );
+    assert_eq!(srv.shared.db.dbsize(), 0);
+}
+
+fn lazy_drained(srv: &SharedServer) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (enq, freed) = srv.shared.db.lazy_free_counts();
+        if freed == enq {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "lazy-free did not drain: {enq} enqueued, {freed} freed"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn flush_async_empties_at_once_and_frees_every_type_in_the_background() {
+    let srv = SharedServer::start(&[]);
+    let mut con = srv.client();
+    populate_large_objects(&mut con, "t5", 200);
+    populate_strings(&mut con, "t5s", 20_000);
+    let before: i64 = redis::cmd("DBSIZE").query(&mut con).unwrap();
+    assert_eq!(before, 20_006);
+    assert!(srv.shared.db.used_memory() > 1_000_000);
+
+    for (cmd, _) in [("FLUSHALL", 0), ("FLUSHDB", 1)] {
+        let _: () = redis::cmd(cmd).arg("ASYNC").query(&mut con).unwrap();
+        // Everything the client can observe is already gone when the reply arrives.
+        let dbsize: i64 = redis::cmd("DBSIZE").query(&mut con).unwrap();
+        assert_eq!(dbsize, 0, "{cmd} ASYNC");
+        assert_eq!(srv.shared.db.used_memory(), 0, "{cmd} ASYNC");
+        let keys: Vec<String> = redis::cmd("KEYS").arg("*").query(&mut con).unwrap();
+        assert!(keys.is_empty());
+        let exists: i64 = redis::cmd("EXISTS")
+            .arg("t5:hash")
+            .arg("t5s:0000001")
+            .query(&mut con)
+            .unwrap();
+        assert_eq!(exists, 0);
+        // The keyspace is immediately writable again, and SCAN sees only the new key.
+        let _: () = con.set("fresh", "1").unwrap();
+        let dbsize: i64 = redis::cmd("DBSIZE").query(&mut con).unwrap();
+        assert_eq!(dbsize, 1);
+        let _: i64 = con.del("fresh").unwrap();
+        populate_large_objects(&mut con, "t5", 200);
+        populate_strings(&mut con, "t5s", 20_000);
+    }
+    // The 16 shards' contents of the first flush went to the worker; the second flush's too.
+    lazy_drained(&srv);
+    let (enq, freed) = srv.shared.db.lazy_free_counts();
+    assert!(enq >= 32, "expected one job per shard per flush, got {enq}");
+    assert_eq!(enq, freed);
+    // The default and SYNC flushes keep freeing inline: no new background jobs.
+    let _: () = redis::cmd("FLUSHALL").query(&mut con).unwrap();
+    let _: () = redis::cmd("FLUSHDB").arg("SYNC").query(&mut con).unwrap();
+    assert_eq!(srv.shared.db.lazy_free_counts().0, enq);
+}
+
+#[test]
+fn unlink_hands_large_strings_to_the_background_but_not_small_ones() {
+    let srv = SharedServer::start(&[]);
+    let mut con = srv.client();
+    let _: () = con.set("big", vec![b'x'; 100 * 1024]).unwrap();
+    let _: () = con.set("edge", vec![b'y'; 64 * 1024]).unwrap();
+    let _: () = con.set("small", vec![b'z'; 1024]).unwrap();
+    let used = srv.shared.db.used_memory();
+    assert!(used > 160 * 1024);
+
+    let n: i64 = redis::cmd("UNLINK").arg("small").query(&mut con).unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(
+        srv.shared.db.lazy_free_counts().0,
+        0,
+        "a small string is freed inline"
+    );
+
+    let n: i64 = redis::cmd("UNLINK")
+        .arg("big")
+        .arg("edge")
+        .arg("missing")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(
+        srv.shared.db.lazy_free_counts().0,
+        2,
+        "100 KiB and 64 KiB strings go to the worker"
+    );
+    // Accounting is immediate even though the free is not.
+    assert_eq!(srv.shared.db.used_memory(), 0);
+    let exists: i64 = redis::cmd("EXISTS")
+        .arg("big")
+        .arg("edge")
+        .arg("small")
+        .query(&mut con)
+        .unwrap();
+    assert_eq!(exists, 0);
+    lazy_drained(&srv);
+
+    // DEL is unchanged: synchronous, never queued.
+    let _: () = con.set("big2", vec![b'x'; 100 * 1024]).unwrap();
+    let _: i64 = con.del("big2").unwrap();
+    assert_eq!(srv.shared.db.lazy_free_counts().0, 2);
+}
+
+#[test]
+fn flushall_async_is_not_resurrected_by_wal_replay_or_by_an_older_snapshot() {
+    let dir = TempDir::new("flush-wal");
+    let flags = [
+        "--dir",
+        dir.path_str(),
+        "--appendonly",
+        "true",
+        "--appendfsync",
+        "always",
+    ];
+    {
+        let srv = SharedServer::start(&flags);
+        let mut con = srv.client();
+        for i in 0..500 {
+            let _: () = con.set(format!("old:{i}"), format!("v{i}")).unwrap();
+        }
+        let _: () = redis::cmd("SAVE").query(&mut con).unwrap(); // the snapshot still holds all 500
+        for i in 500..600 {
+            let _: () = con.set(format!("old:{i}"), format!("v{i}")).unwrap();
+        }
+        let _: () = redis::cmd("FLUSHALL").arg("ASYNC").query(&mut con).unwrap();
+        let _: () = con.set("after", "flush").unwrap();
+        lazy_drained(&srv);
+    }
+    let srv = SharedServer::start(&flags);
+    let mut con = srv.client();
+    let dbsize: i64 = redis::cmd("DBSIZE").query(&mut con).unwrap();
+    assert_eq!(dbsize, 1, "only the key written after the flush may exist");
+    let after: Option<String> = con.get("after").unwrap();
+    assert_eq!(after.as_deref(), Some("flush"));
+    for i in [0, 499, 500, 599] {
+        let v: Option<String> = con.get(format!("old:{i}")).unwrap();
+        assert!(
+            v.is_none(),
+            "old:{i} came back after FLUSHALL ASYNC and a restart"
+        );
+    }
+}
+
+#[test]
+fn flushall_async_during_bgsave_keeps_the_point_in_time_snapshot() {
+    let dir = TempDir::new("flush-bgsave");
+    let flags = ["--dir", dir.path_str(), "--save", "3600 1"];
+    {
+        let srv = SharedServer::start(&flags);
+        let mut con = srv.client();
+        populate_strings(&mut con, "snap", 30_000);
+        let _: () = con.set("snap:str", "kept").unwrap();
+        let started: String = redis::cmd("BGSAVE").query(&mut con).unwrap();
+        assert_eq!(started, "Background saving started");
+        let arm = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < arm && !srv.shared.db.snapshot_active() {
+            std::thread::yield_now();
+        }
+        let _: () = redis::cmd("FLUSHALL").arg("ASYNC").query(&mut con).unwrap();
+        let live: i64 = redis::cmd("DBSIZE").query(&mut con).unwrap();
+        assert_eq!(live, 0, "the live keyspace is empty immediately");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let info = info_section(&mut con, "persistence");
+            if field_u64(&info, "rdb_bgsave_in_progress") == 0
+                && field_str(&info, "rdb_last_bgsave_status") == "ok"
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "BGSAVE did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        lazy_drained(&srv);
+    }
+    let srv = TestServer::start(&flags);
+    let mut con = srv.client();
+    let restored: i64 = redis::cmd("DBSIZE").query(&mut con).unwrap();
+    assert_eq!(
+        restored, 30_001,
+        "the snapshot is the keyspace as it was when BGSAVE started"
+    );
+    let v: Option<String> = con.get("snap:str").unwrap();
+    assert_eq!(v.as_deref(), Some("kept"));
+}

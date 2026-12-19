@@ -7,6 +7,8 @@ use crate::store::{Clock, ObjKind, Shard};
 use crate::util::{MAX_GLOB_PATTERN_LEN, eq_ic, glob_match, parse_i64};
 
 const LAZY_FREE_THRESHOLD: usize = 64;
+/// `UNLINK` hands a String to the lazy-free thread when its stored value is at least this large.
+const LAZY_FREE_STRING_BYTES: usize = 64 * 1024;
 
 fn delete_keys(c: &mut Ctx, args: &Args, lazy: bool) {
     let mut n = 0;
@@ -15,7 +17,11 @@ fn delete_keys(c: &mut Ctx, args: &Args, lazy: bool) {
         if let Some(i) = g.lookup(h, key, c.clock.ms) {
             let entry = g.remove_at(i, h);
             drop(g);
-            drop(entry);
+            if lazy && entry.stored().len() >= LAZY_FREE_STRING_BYTES {
+                c.db.lazy_free_entry(entry);
+            } else {
+                drop(entry);
+            }
             c.shared.persist.note(WalOp::Del { key: key.to_vec() });
             n += 1;
         } else if g.lookup_spilled(key, c.clock.ms) {
@@ -715,13 +721,20 @@ pub fn dbsize(c: &mut Ctx, _args: &Args) {
     reply::int(c.out, c.db.dbsize() as i64);
 }
 
+/// `FLUSHALL`/`FLUSHDB [ASYNC|SYNC]`. As in Redis, the default is SYNC. With ASYNC the keyspace is empty (and
+/// `used_memory` is zero) when the reply is sent, and the memory is released by the `crab-lazyfree` thread.
 pub fn flush(c: &mut Ctx, args: &Args) {
-    match args.len() {
-        1 => {}
-        2 if eq_ic(args.get(1), "ASYNC") || eq_ic(args.get(1), "SYNC") => {}
+    let asynchronous = match args.len() {
+        1 => false,
+        2 if eq_ic(args.get(1), "ASYNC") => true,
+        2 if eq_ic(args.get(1), "SYNC") => false,
         _ => return reply::syntax_error(c.out),
+    };
+    if asynchronous {
+        c.db.flush_async();
+    } else {
+        c.db.flush();
     }
-    c.db.flush();
     c.shared.persist.note(WalOp::Flush);
     reply::ok(c.out);
 }

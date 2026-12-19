@@ -503,7 +503,77 @@ fn commands_match_redis() {
         packed_values_match(redis_addr, resp3);
         hash_zset_and_multi_match(redis_addr, resp3);
         list_set_and_multi_match(redis_addr, resp3);
+        flush_variants_match(redis_addr, resp3);
     }
+}
+
+/// `FLUSHALL`/`FLUSHDB` with and without `ASYNC|SYNC`, including the option errors, must reply like Redis, and
+/// the keyspace must be empty right after, whichever way the memory is released.
+fn flush_variants_match(redis_addr: SocketAddr, resp3: bool) {
+    let srv = TestServer::start(&[]);
+    let (mut redis, mut crab) = connect_pair(redis_addr, &srv, resp3);
+    let fill = |redis: &mut Raw, crab: &mut Raw| {
+        for (k, v) in [("fa", "1"), ("fb", "2"), ("fc", "3")] {
+            send_and_assert_same(redis, crab, &[b"SET", k.as_bytes(), v.as_bytes()], "fill");
+        }
+        send_and_assert_same(redis, crab, &[b"HSET", b"fh", b"f", b"v"], "fill hash");
+        send_and_assert_same(redis, crab, &[b"RPUSH", b"fl", b"a", b"b"], "fill list");
+    };
+    let variants: &[&[&[u8]]] = &[
+        &[b"FLUSHALL"],
+        &[b"FLUSHDB"],
+        &[b"FLUSHALL", b"ASYNC"],
+        &[b"FLUSHALL", b"SYNC"],
+        &[b"FLUSHDB", b"ASYNC"],
+        &[b"FLUSHDB", b"SYNC"],
+        &[b"flushall", b"async"],
+        &[b"flushdb", b"Sync"],
+    ];
+    for args in variants {
+        fill(&mut redis, &mut crab);
+        send_and_assert_same(&mut redis, &mut crab, args, "flush variant");
+        send_and_assert_same(&mut redis, &mut crab, &[b"DBSIZE"], "dbsize after flush");
+        send_and_assert_same(
+            &mut redis,
+            &mut crab,
+            &[b"EXISTS", b"fa", b"fh", b"fl"],
+            "exists after flush",
+        );
+    }
+    let bad: &[&[&[u8]]] = &[
+        &[b"FLUSHALL", b"FOO"],
+        &[b"FLUSHDB", b"FOO"],
+        &[b"FLUSHALL", b"ASYNC", b"SYNC"],
+        &[b"FLUSHDB", b"SYNC", b"SYNC"],
+        &[b"FLUSHALL", b"ASYNC", b"EXTRA"],
+        &[b"FLUSHALL", b""],
+    ];
+    for args in bad {
+        fill(&mut redis, &mut crab);
+        send_and_assert_same(&mut redis, &mut crab, args, "flush bad option");
+        // A rejected command must not flush anything.
+        send_and_assert_same(
+            &mut redis,
+            &mut crab,
+            &[b"DBSIZE"],
+            "dbsize after rejected flush",
+        );
+    }
+    // Writes right after an ASYNC flush land in the fresh keyspace and are visible.
+    send_and_assert_same(&mut redis, &mut crab, &[b"FLUSHALL", b"ASYNC"], "flush");
+    send_and_assert_same(
+        &mut redis,
+        &mut crab,
+        &[b"SET", b"after", b"1"],
+        "set after flush",
+    );
+    send_and_assert_same(
+        &mut redis,
+        &mut crab,
+        &[b"GET", b"after"],
+        "get after flush",
+    );
+    send_and_assert_same(&mut redis, &mut crab, &[b"DBSIZE"], "dbsize");
 }
 
 fn send_and_assert_same(redis: &mut Raw, crab: &mut Raw, args: &[&[u8]], label: &str) {
