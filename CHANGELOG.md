@@ -9,7 +9,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Alterado
 - **CI:** o `redis-server` de referência dos testes diferenciais no Linux vem da imagem oficial `redis` 8.10.2 fixada por digest, em vez de `packages.redis.io` (o endpoint da chave GPG passou a devolver 403). O passo imprime a versão, exige a major 8 e falha se faltar alguma biblioteca.
-- **CI:** `actions/checkout` (v7), `actions/configure-pages` (v6), `actions/deploy-pages` (v5) e `actions/upload-pages-artifact` (v5) atualizadas para versões que rodam em Node 24, mantendo o pin por SHA completo.
+- **CI:** `actions/checkout` (v7), `actions/configure-pages` (v6), `actions/deploy-pages` (v5), `actions/upload-pages-artifact` (v5), `docker/setup-qemu-action` (v4), `docker/setup-buildx-action` (v4), `docker/login-action` (v4) e `docker/build-push-action` (v7) atualizadas para versões que rodam em Node 24, mantendo o pin por SHA completo.
 
 ## [0.15.1] - 2026-12-16
 
