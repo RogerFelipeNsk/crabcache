@@ -35,6 +35,13 @@ use zstd::zstd_safe::{CCtx, CDict, CParameter, DCtx, DDict, DParameter, FrameFor
 pub const DICT_SIZE: usize = 16 * 1024;
 /// Maximum uncompressed value length accepted when decompressing a `Packed` entry (512 MiB).
 pub const MAX_PACKED_ORIGINAL_LEN: usize = 512 * 1024 * 1024;
+
+/// An LZ4 block cannot expand by more than ~255x (each extra match-length byte adds 255 output bytes), so a
+/// declared original length beyond this bound is corrupt. Checking it first stops a few bytes of damaged or
+/// hostile snapshot/WAL data from forcing a zero-filled allocation of up to `MAX_PACKED_ORIGINAL_LEN`.
+fn lz4_len_is_plausible(stored_len: usize, original_len: usize) -> bool {
+    original_len <= stored_len.saturating_mul(256).saturating_add(1024)
+}
 /// Maximum dictionary ID accepted when restoring a snapshot.
 pub const MAX_RESTORE_DICT_ID: u32 = 65_536;
 /// Samples gathered per prefix before training.
@@ -837,6 +844,9 @@ impl Codec {
             return Err(Corrupt);
         }
         let start_inst = Instant::now();
+        if p.is_lz4() && !lz4_len_is_plausible(stored.len(), len) {
+            return Err(Corrupt);
+        }
         let res = if p.is_lz4() {
             SCRATCH.with(|scratch| {
                 let mut buf = scratch.borrow_mut();
@@ -889,6 +899,9 @@ impl Codec {
         let start_inst = Instant::now();
         let start = out.len();
         if p.is_lz4() {
+            if !lz4_len_is_plausible(stored.len(), orig_len) {
+                return Err(Corrupt);
+            }
             out.try_reserve(orig_len).map_err(|_| Corrupt)?;
             out.resize(start + orig_len, 0);
             match lz4_flex::block::decompress_into(stored, &mut out[start..start + orig_len]) {
@@ -1953,6 +1966,37 @@ mod adaptive_tests {
         assert!(codec.dict_for_key(b"good:1").is_none());
         assert!(codec.dict(0).is_none());
         assert!(codec.dict(1).is_none());
+    }
+
+    #[test]
+    fn lz4_decompress_rejects_implausible_original_len_without_allocating() {
+        // Found by the packed_decompress fuzz target: 12 bytes declaring a 256 MiB original made the decoder
+        // zero-fill 256 MiB before noticing the block could never expand that far.
+        let codec = Codec::new(true, 0, 64);
+        let stored = [
+            0xc0u8, b'h', b'e', b'l', b'l', b'o', b' ', b'h', b'e', b'l', b'l', b'o',
+        ];
+        let p = Packed {
+            dict: LZ4_DICT_ID,
+            original_len: 1 << 28,
+        };
+        let mut out = Vec::new();
+        assert!(codec.append_packed(p, &stored, &mut out).is_err());
+        assert!(
+            out.capacity() < 1 << 20,
+            "must not reserve the declared size"
+        );
+        assert!(codec.with_packed_value(p, &stored, |_| ()).is_err());
+        // A legitimate maximal-ratio block is still accepted: 1 MiB of zeros compresses to ~4 KiB.
+        let zeros = vec![0u8; 1 << 20];
+        let block = lz4_flex::block::compress(&zeros);
+        let ok = Packed {
+            dict: LZ4_DICT_ID,
+            original_len: zeros.len() as u32,
+        };
+        let mut out = Vec::new();
+        codec.append_packed(ok, &block, &mut out).unwrap();
+        assert_eq!(out, zeros);
     }
 
     #[test]

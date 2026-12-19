@@ -1,0 +1,43 @@
+[package]
+name = "crabcache-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+crabcache = { path = "..", features = ["fuzzing"] }
+
+# Detached from the main crate: the fuzz build needs nightly and must not affect `cargo build` or CI.
+[workspace]
+
+[[bin]]
+name = "resp_parser"
+path = "fuzz_targets/resp_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_load"
+path = "fuzz_targets/snapshot_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wal_replay"
+path = "fuzz_targets/wal_replay.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "packed_decompress"
+path = "fuzz_targets/packed_decompress.rs"
+test = false
+doc = false
+bench = false
