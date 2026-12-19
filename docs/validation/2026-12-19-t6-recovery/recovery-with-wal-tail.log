@@ -1,0 +1,2 @@
+{"engine": "crab", "tail_sets": 480000, "dir_MiB": 331.43, "full_recovery_ms_runs": [1269.5, 1254.1, 1272.6], "full_recovery_ms_median": 1269.5, "wal_MiB": 253.72, "snapshot_only_recovery_ms_median": 289.0, "snapshot_only_recovery_ms_runs": [293.0, 286.8, 289.0]}
+{"engine": "redis", "tail_sets": 480000, "dir_MiB": 255.03, "full_recovery_ms_runs": [1239.2, 1082.9, 995.2], "full_recovery_ms_median": 1082.9}
