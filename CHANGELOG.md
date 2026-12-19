@@ -11,6 +11,7 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Testes de crash recovery** (`tests/crash_recovery.rs`): sobem o binário real com `--appendonly true`, matam com SIGKILL e reiniciam: `always` sem perda de escrita confirmada, janela do `everysec` medida, SIGKILL durante o BGSAVE, cauda do WAL truncada em 4 pontos, bit flip no snapshot (o servidor se recusa a subir, com erro claro) e todos os tipos com TTL.
 
 ### Alterado
+- **CI:** o job `test` também roda em `ubuntu-24.04-arm` (Linux arm64), onde a v0.15.0 quebrou o WAL; a suíte completa, incluindo `tests/crash_recovery.rs`, passa a ser exercitada nessa arquitetura a cada PR.
 - **CI:** o `redis-server` de referência dos testes diferenciais no Linux vem da imagem oficial `redis` 8.10.2 fixada por digest, em vez de `packages.redis.io` (o endpoint da chave GPG passou a devolver 403). O passo imprime a versão, exige a major 8 e falha se faltar alguma biblioteca.
 - **CI:** `actions/checkout` (v7), `actions/configure-pages` (v6), `actions/deploy-pages` (v5), `actions/upload-pages-artifact` (v5), `docker/setup-qemu-action` (v4), `docker/setup-buildx-action` (v4), `docker/login-action` (v4) e `docker/build-push-action` (v7) atualizadas para versões que rodam em Node 24, mantendo o pin por SHA completo.
 
