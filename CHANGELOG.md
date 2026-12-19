@@ -7,6 +7,12 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Adicionado
+- **Fuzzing** (`fuzz/`, cargo-fuzz): alvos para o parser RESP, o carregamento do snapshot `.crab`, o replay do WAL e a descompressão CrabPack, com corpus semente e o workflow semanal `fuzz.yml` (nightly, 120 s por alvo, nunca em PR). As funções ficam atrás da feature `fuzzing` (`src/fuzz_api.rs`, `#[doc(hidden)]`); a API pública não muda. Como rodar: `CONTRIBUTING.md`.
+
+### Corrigido
+- **Amplificação de memória ao descomprimir valores CrabPack LZ4 corrompidos** (`src/store/compress.rs`, `append_packed` e `with_packed_value`): achada pelo fuzzing. Um `original_len` declarado de até 512 MiB com poucos bytes comprimidos fazia o decoder alocar e zerar o buffer inteiro antes de perceber que o bloco não podia expandir tanto. Agora um bloco LZ4 com `original_len` acima de ~255x o tamanho armazenado é rejeitado como corrompido antes de alocar. Regressão: `lz4_decompress_rejects_implausible_original_len_without_allocating`.
+
 ### Alterado
 - **CI:** o `redis-server` de referência dos testes diferenciais no Linux vem da imagem oficial `redis` 8.10.2 fixada por digest, em vez de `packages.redis.io` (o endpoint da chave GPG passou a devolver 403). O passo imprime a versão, exige a major 8 e falha se faltar alguma biblioteca.
 - **CI:** `actions/checkout` (v7), `actions/configure-pages` (v6), `actions/deploy-pages` (v5), `actions/upload-pages-artifact` (v5), `docker/setup-qemu-action` (v4), `docker/setup-buildx-action` (v4), `docker/login-action` (v4) e `docker/build-push-action` (v7) atualizadas para versões que rodam em Node 24, mantendo o pin por SHA completo.
