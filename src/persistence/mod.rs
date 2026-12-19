@@ -119,6 +119,9 @@ impl Persist {
             }
             if self.appendonly.load(Relaxed) {
                 wal::replay(&self.wal_path(), db, min_epoch)?;
+                if let Some(wal) = self.wal_handle() {
+                    wal.resync_size();
+                }
             }
             Ok(())
         })();

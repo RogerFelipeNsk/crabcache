@@ -455,6 +455,21 @@ fn wal_frame_starts(bytes: &[u8]) -> Vec<(usize, usize)> {
     out
 }
 
+fn torn_files(dir: &Dir) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("appendonly.wal.torn-"))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
 // 4. A WAL cut in the middle of the last record: drop only that record, warn, and stay usable.
 #[test]
 fn torn_wal_tail_drops_only_the_partial_record_and_warns() {
@@ -506,6 +521,44 @@ fn torn_wal_tail_drops_only_the_partial_record_and_warns() {
             log.contains("WARN") && log.contains("torn tail"),
             "cut {what}: expected a WARN about the torn tail, log was:\n{log}"
         );
+
+        // The removed bytes are kept, byte for byte, next to the WAL, and the log names the file.
+        let saved = torn_files(&case);
+        assert_eq!(
+            saved.len(),
+            1,
+            "cut {what}: expected exactly one .torn file"
+        );
+        assert_eq!(
+            fs::read(&saved[0]).unwrap(),
+            wal[last_start..cut].to_vec(),
+            "cut {what}: the .torn file must hold exactly the removed bytes"
+        );
+        assert!(
+            log.contains(saved[0].file_name().unwrap().to_str().unwrap()),
+            "cut {what}: the WARN must name the saved file:\n{log}"
+        );
+        assert_eq!(
+            fs::metadata(case.wal()).unwrap().len() as usize,
+            last_start,
+            "cut {what}: WAL length after the cut"
+        );
+
+        // Two recoveries in a row: the second one has nothing left to cut.
+        drop(con);
+        node.kill9();
+        let node = Node::start(&case, "always");
+        assert_eq!(
+            torn_files(&case),
+            saved,
+            "cut {what}: a second recovery must not cut or save anything"
+        );
+        assert_eq!(
+            fs::metadata(case.wal()).unwrap().len() as usize,
+            last_start,
+            "cut {what}: second recovery changed the WAL"
+        );
+        let mut con = node.con();
 
         // The log must stay usable: a write after recovery must survive the next crash.
         let _: () = con.set("after-recovery", "ok").unwrap();
@@ -574,6 +627,87 @@ fn corrupt_snapshot_refuses_to_start_with_a_clear_error() {
             "{what}: the WAL was modified"
         );
     }
+}
+
+// 4b. A complete frame whose checksum is wrong, with valid frames after it, is corruption, not a torn tail:
+// boot fails, and nothing is cut or saved, so the valid frames behind it are not destroyed.
+#[test]
+fn corrupt_frame_in_the_middle_of_the_wal_fails_closed_and_cuts_nothing() {
+    let dir = Dir::new("midflip");
+    let node = Node::start(&dir, "always");
+    let mut con = node.con();
+    for i in 0..30 {
+        let _: () = con.set(format!("m:{i}"), value_of(2, i)).unwrap();
+    }
+    drop(con);
+    node.kill9();
+    let wal = fs::read(dir.wal()).unwrap();
+    let frames = wal_frame_starts(&wal);
+    assert_eq!(frames.len(), 30);
+    let (start, len) = frames[10];
+    let mut bad = wal.clone();
+    bad[start + len / 2] ^= 0x01; // a payload bit of frame 10; its length prefix stays intact
+    fs::write(dir.wal(), &bad).unwrap();
+    match Node::spawn(&dir, "always") {
+        Boot::Up(_) => panic!("started on a WAL with a corrupt frame in the middle"),
+        Boot::Failed { status, log } => {
+            assert!(!status.success());
+            assert!(!log.contains("panicked"), "{log}");
+            assert!(
+                log.contains("wal checksum mismatch"),
+                "unclear error:\n{log}"
+            );
+        }
+    }
+    assert_eq!(
+        fs::read(dir.wal()).unwrap(),
+        bad,
+        "the WAL must be left untouched"
+    );
+    assert!(torn_files(&dir).is_empty(), "nothing must be saved or cut");
+}
+
+// 4c. Known limit, pinned so a change is noticed: a flipped bit in the *length prefix* of a middle frame makes it
+// claim more bytes than the file has, which is indistinguishable from a torn tail. The WAL is cut there, but the
+// cut bytes (including the valid frames after it) are saved in the .torn file and the WARN names it.
+#[test]
+fn corrupt_length_prefix_in_the_middle_looks_like_a_torn_tail_and_is_saved() {
+    let dir = Dir::new("lenflip");
+    let node = Node::start(&dir, "always");
+    let mut con = node.con();
+    for i in 0..30 {
+        let _: () = con.set(format!("l:{i}"), value_of(3, i)).unwrap();
+    }
+    drop(con);
+    node.kill9();
+    let wal = fs::read(dir.wal()).unwrap();
+    let frames = wal_frame_starts(&wal);
+    let (start, _) = frames[10];
+    let mut bad = wal.clone();
+    bad[start + 3] ^= 0x40; // top byte of the u32 length: now it claims ~1 GiB
+    fs::write(dir.wal(), &bad).unwrap();
+    let node = Node::start(&dir, "always");
+    let log = node.log_text();
+    let mut con = node.con();
+    let present = (0..30)
+        .filter(|i| {
+            con.get::<_, Option<String>>(format!("l:{i}"))
+                .unwrap()
+                .is_some()
+        })
+        .count();
+    assert_eq!(
+        present, 10,
+        "only the frames before the damaged one are replayed"
+    );
+    let saved = torn_files(&dir);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        fs::read(&saved[0]).unwrap(),
+        bad[start..].to_vec(),
+        "frames 10..30 must be recoverable from the .torn file"
+    );
+    assert!(log.contains("torn tail"), "{log}");
 }
 
 fn observe(con: &mut redis::Connection) -> BTreeMap<String, String> {

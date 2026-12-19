@@ -290,6 +290,13 @@ impl Wal {
         self.pending.load(Relaxed)
     }
 
+    /// Re-reads the file length after the boot-time replay may have cut a torn tail off the file.
+    pub fn resync_size(&self) {
+        if let Ok(meta) = std::fs::metadata(&self.path) {
+            self.size.store(meta.len(), Relaxed);
+        }
+    }
+
     pub fn current_size(&self) -> u64 {
         self.size.load(Relaxed)
     }
@@ -837,6 +844,53 @@ pub fn replay(path: &Path, db: &Db, min_epoch: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes an incomplete last record from the active WAL so the next append starts at a frame boundary.
+///
+/// A torn tail is only an incomplete frame that runs to the end of the file (`read_frames` reports it when the
+/// length prefix asks for more bytes than are left). A complete frame with a bad checksum, or a bad frame with
+/// more data after it, is `ReadStop::Corrupt` and never reaches this function: boot fails and the file is
+/// left untouched. The removed bytes are first copied to `<wal>.torn-<unix-ms>` so nothing is lost without a
+/// chance to inspect it, and that copy is synced before the file is shortened.
+fn cut_torn_tail(path: &Path, valid_end: u64) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom};
+    let fail = |e: std::io::Error| format!("cannot repair wal torn tail: {e}");
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(fail)?;
+    let end = file.metadata().map_err(fail)?.len();
+    if valid_end >= end {
+        return Ok(());
+    }
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let mut saved = path.as_os_str().to_owned();
+    saved.push(format!(".torn-{unix_ms}"));
+    let saved = PathBuf::from(saved);
+    let mut out = super::create_exclusive_temp(&saved).map_err(fail)?;
+    file.seek(SeekFrom::Start(valid_end)).map_err(fail)?;
+    let copied = std::io::copy(&mut (&mut file).take(end - valid_end), &mut out).map_err(fail)?;
+    out.sync_all().map_err(fail)?;
+    drop(out);
+    file.set_len(valid_end)
+        .and_then(|()| file.sync_all())
+        .map_err(fail)?;
+    if let Some(dir) = path.parent()
+        && let Ok(dir_file) = File::open(dir)
+    {
+        let _ = dir_file.sync_all();
+    }
+    warn!(
+        valid_end,
+        removed_bytes = copied,
+        saved = %saved.display(),
+        "wal torn tail cut off the file; the removed bytes were saved"
+    );
+    Ok(())
+}
+
 /// Replays one segment. With `repair_tail`, a torn tail is also cut off the file: the active WAL is opened
 /// for append, so leaving the partial record in place would put every later frame behind garbage and the
 /// next replay would discard it as part of the "torn tail".
@@ -860,14 +914,7 @@ fn replay_one(path: &Path, db: &Db, min_epoch: u64, repair_tail: bool) -> Result
         Ok(()) => Ok(()),
         Err(ReadStop::TornTail(valid_end)) => {
             if repair_tail {
-                let file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(path)
-                    .map_err(|e| format!("cannot repair wal torn tail: {e}"))?;
-                file.set_len(valid_end)
-                    .and_then(|()| file.sync_all())
-                    .map_err(|e| format!("cannot repair wal torn tail: {e}"))?;
-                warn!(valid_end, "wal torn tail removed from the file");
+                cut_torn_tail(path, valid_end)?;
             }
             Ok(())
         }
@@ -2165,6 +2212,28 @@ mod tests {
             std::fs::metadata(&wal_path).unwrap().len(),
             first.len() as u64,
             "the partial record must be cut off the file"
+        );
+
+        let saved: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("appendonly.wal.torn-")
+            })
+            .collect();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            std::fs::read(saved[0].path()).unwrap(),
+            second[..second.len() - 3].to_vec(),
+            "the removed bytes must be saved"
+        );
+        // A second replay has nothing left to cut.
+        replay(&wal_path, &Db::new(4, 0, Policy::NoEviction, 5), 0).unwrap();
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            first.len() as u64
         );
 
         // The reopened WAL appends after the repaired end; both frames must replay.
