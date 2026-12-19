@@ -12,10 +12,15 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 /// The `ring` crypto provider, with the cipher suites, key exchange groups and signature algorithms it ships.
 ///
 /// rustls 0.23.48 deprecated `ring::default_provider()` because *ring* has no post-quantum key exchange, and
-/// offers no replacement for *ring*: building a provider by hand is not possible (its signature algorithms and
-/// key provider are private), and the alternative, the `aws-lc-rs` provider, would add a C/CMake build and
+/// offers no replacement for *ring*: the alternative, the `aws-lc-rs` provider, would add a C/CMake build and
 /// negotiate `X25519MLKEM768`, which is a behavior change this project has not decided on. Until it does, the
 /// deprecation is silenced here, in the only place the provider is built.
+///
+/// The order of `kx_groups` cannot bring back the X25519 preference of rustls 0.23.47: since 0.23.48 the server
+/// picks, among the groups the client offers, the one with the lowest `NamedGroup::rank()`
+/// (`rustls-0.23.49/src/server/hs.rs` ~L645-L665, `src/msgs/enums.rs` L266: P-384 is rank 1, X25519 and P-256 are
+/// rank 2) and uses the provider's order only to break ties. Dropping P-384 from the list would stop clients that
+/// offer only P-384 from connecting, so the default list is kept as it is.
 #[allow(deprecated)]
 fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
