@@ -20,6 +20,11 @@ debug = "line-tables-only"
 [profile.bench]
 inherits = "release"
 
+[features]
+# Exposes `crabcache::fuzz_api` (hidden from docs) so the cargo-fuzz targets in `fuzz/` can reach the
+# parsers that are otherwise crate-private. Not part of the public API and not enabled by default.
+fuzzing = []
+
 [dependencies]
 ahash = "0.8.12"
 bytes = "1.12.1"

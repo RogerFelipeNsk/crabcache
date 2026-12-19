@@ -17,4 +17,8 @@ pub mod store;
 pub mod tls;
 pub mod util;
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzz_api;
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
