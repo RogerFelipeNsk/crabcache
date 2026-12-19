@@ -9,6 +9,23 @@ use std::path::Path;
 use std::sync::Arc;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+/// The `ring` crypto provider, with the cipher suites, key exchange groups and signature algorithms it ships.
+///
+/// rustls 0.23.48 deprecated `ring::default_provider()` because *ring* has no post-quantum key exchange, and
+/// offers no replacement for *ring*: the alternative, the `aws-lc-rs` provider, would add a C/CMake build and
+/// negotiate `X25519MLKEM768`, which is a behavior change this project has not decided on. Until it does, the
+/// deprecation is silenced here, in the only place the provider is built.
+///
+/// The order of `kx_groups` cannot bring back the X25519 preference of rustls 0.23.47: since 0.23.48 the server
+/// picks, among the groups the client offers, the one with the lowest `NamedGroup::rank()`
+/// (`rustls-0.23.49/src/server/hs.rs` ~L645-L665, `src/msgs/enums.rs` L266: P-384 is rank 1, X25519 and P-256 are
+/// rank 2) and uses the provider's order only to break ties. Dropping P-384 from the list would stop clients that
+/// offer only P-384 from connecting, so the default list is kept as it is.
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// Builds a `TlsAcceptor` from `config` when `tls_port > 0`, validating all PEM files upfront.
 pub fn build_tls_acceptor(config: &Config) -> Result<Option<TlsAcceptor>, String> {
     if config.tls_port == 0 {
@@ -27,7 +44,7 @@ pub fn build_tls_acceptor(config: &Config) -> Result<Option<TlsAcceptor>, String
 
     let certs = load_certs(Path::new(cert_path), "certificate")?;
     let key = load_key(Path::new(key_path))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = ring_provider();
 
     let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
@@ -89,7 +106,7 @@ pub fn build_tls_connector_from_files(
             .map_err(|e| format!("invalid CA certificate in {ca_path}: {e}"))?;
     }
 
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = ring_provider();
     let builder = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("TLS client protocol configuration failed: {e}"))?
