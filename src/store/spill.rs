@@ -144,7 +144,9 @@ impl SpillStore {
     }
 
     /// Writes `key` + `stored` bytes to the active append-only spill segment.
-    /// Returns `Ok(None)` when `stored.len() < min_size` or when `--spill-max-bytes` would be exceeded.
+    /// Returns `Ok(None)` when the logical size is below `min_size` or when `--spill-max-bytes` would be exceeded.
+    /// The logical size is `packed.original_len` for CrabPack entries and `stored.len()` otherwise, so whether a
+    /// value spills does not depend on whether background compression shrank it first.
     pub fn write_record(
         &self,
         key: &[u8],
@@ -152,7 +154,8 @@ impl SpillStore {
         expire_at: u64,
         packed: Option<Packed>,
     ) -> io::Result<Option<SpillWritten>> {
-        if stored.len() < self.min_size {
+        let logical_len = packed.map_or(stored.len(), |p| p.original_len as usize);
+        if logical_len < self.min_size {
             return Ok(None);
         }
         let frame_len = HEADER_LEN + key.len() + stored.len() + CRC_LEN;
@@ -501,6 +504,36 @@ mod tests {
         store.on_remove(loc.segment_id, loc.stored_len, loc.frame_bytes);
         assert_eq!(store.stats.disk_bytes.load(Relaxed), 0);
         assert_eq!(store.stats.spilled_keys.load(Relaxed), 0);
+        drop(store);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn min_size_uses_logical_size_for_packed_entries() {
+        let dir = tmp_dir("packed-min");
+        let store = SpillStore::open(&dir, 0, 128).unwrap();
+        // A highly compressible 1 KB value stored as 13 bytes must still be eligible: whether it
+        // spills must not depend on whether background compression got to it first.
+        let packed = Packed::lz4(1024);
+        let w = store
+            .write_record(b"doc:packed", &[7u8; 13], 0, Some(packed))
+            .unwrap();
+        assert!(
+            w.is_some(),
+            "packed entry with original_len >= min_size must spill"
+        );
+        // A packed entry whose logical size is below min_size stays ineligible.
+        let small = store
+            .write_record(b"doc:small", &[7u8; 13], 0, Some(Packed::lz4(64)))
+            .unwrap();
+        assert!(small.is_none());
+        // Plain entries keep using the stored length.
+        assert!(
+            store
+                .write_record(b"plain", &[7u8; 13], 0, None)
+                .unwrap()
+                .is_none()
+        );
         drop(store);
         let _ = fs::remove_dir_all(&dir);
     }

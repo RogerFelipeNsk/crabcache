@@ -261,7 +261,7 @@ pub struct Config {
     #[arg(long, env = "CRABCACHE_SPILL_MAX_BYTES", default_value = "0", value_parser = parse_mem_arg)]
     pub spill_max_bytes: u64,
 
-    /// Minimum stored payload size in bytes required to spill to disk.
+    /// Minimum payload size in bytes required to spill to disk (uncompressed size for CrabPack entries).
     #[arg(long, env = "CRABCACHE_SPILL_MIN_SIZE", default_value = "256", value_parser = parse_mem_arg)]
     pub spill_min_size: u64,
 
