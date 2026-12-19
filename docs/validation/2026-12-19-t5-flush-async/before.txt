@@ -1,0 +1,5 @@
+T5 (1000000 keys, used_memory 112000840 B): FLUSHALL SYNC : cmd=39.54 ms | drained after 43.4 ms | used_memory right after cmd=0 | GET samples=13151 P50=46.1 us P99=93.8 us max=39515.2 us | RSS before=124 MB, right after cmd=123 MB, drained+300ms=123 MB
+T5 (1000000 keys, used_memory 112000840 B): FLUSHALL ASYNC: cmd=37.47 ms | drained after 41.6 ms | used_memory right after cmd=0 | GET samples=12699 P50=48.6 us P99=83.8 us max=37398.6 us | RSS before=128 MB, right after cmd=127 MB, drained+300ms=127 MB
+thread 't5_flushall_async_vs_sync_get_latency_with_one_million_keys' (45419853) panicked at tests/lazyfree_unlink.rs:777:5:
+FLUSHALL ASYNC (37.466542ms) must return at least 2x faster than FLUSHALL SYNC (39.537583ms)
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 2.09s

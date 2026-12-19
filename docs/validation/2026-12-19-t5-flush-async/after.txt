@@ -1,0 +1,11 @@
+test unlink_hands_large_strings_to_the_background_but_not_small_ones ... ok
+test flush_async_empties_at_once_and_frees_every_type_in_the_background ... ok
+test flushall_async_during_bgsave_keeps_the_point_in_time_snapshot ... ok
+test t10_unlink_vs_del_huge_hash_same_shard_hot_get_latency ... ok
+T5 (1000000 keys, used_memory 112000839 B): FLUSHALL SYNC : cmd=41.26 ms | drained after 45.1 ms | used_memory right after cmd=0 | GET samples=15906 P50=37.5 us P99=67.1 us max=41193.4 us | RSS before=231 MB, right after cmd=172 MB, drained+300ms=172 MB
+T5 (1000000 keys, used_memory 112000839 B): FLUSHALL ASYNC: cmd=0.08 ms | drained after 36.8 ms | used_memory right after cmd=0 | GET samples=15377 P50=42.0 us P99=103.5 us max=2132.8 us | RSS before=174 MB, right after cmd=174 MB, drained+300ms=174 MB
+test t5_flushall_async_vs_sync_get_latency_with_one_million_keys ... ok
+test unlink_bgsave_preserves_preimage_while_dropping_live_memory ... ok
+test flushall_async_is_not_resurrected_by_wal_replay_or_by_an_older_snapshot ... ok
+test unlink_all_types_watch_multi_exec_wal_and_immediate_accounting ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.62s

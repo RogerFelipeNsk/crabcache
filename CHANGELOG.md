@@ -8,12 +8,15 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Adicionado
+- **`FLUSHALL ASYNC` e `FLUSHDB ASYNC` de verdade** (`src/commands/keys.rs`, `Db::flush_async`, `Shard::clear_deferred`): o comando devolve `OK` quando o keyspace já está vazio e `used_memory`/`DBSIZE` já estão zerados, e a memória é liberada na thread `crab-lazyfree`, sem segurar o lock do shard por um `free` por chave. Antes `ASYNC` era aceito mas executava de forma síncrona. Com 1M de chaves: comando `~41 ms → ~0,08 ms` e pior `GET` concorrente `~41 ms → ~2,1 ms` (macOS; ver `docs/validation/2026-12-19-t5-flush-async/`). `FLUSHALL`/`FLUSHDB` sem opção e com `SYNC` continuam síncronos, como no Redis, e as respostas são idênticas às do Redis em teste diferencial.
+- **`UNLINK` libera `String` grande em background** (valor armazenado `>= 64 KiB`); strings menores e `DEL` continuam inline.
 - **Fuzzing** (`fuzz/`, cargo-fuzz): alvos para o parser RESP, o carregamento do snapshot `.crab`, o replay do WAL e a descompressão CrabPack, com corpus semente e o workflow semanal `fuzz.yml` (nightly, 120 s por alvo, nunca em PR). As funções ficam atrás da feature `fuzzing` (`src/fuzz_api.rs`, `#[doc(hidden)]`); a API pública não muda. Como rodar: `CONTRIBUTING.md`.
 
 ### Corrigido
 - **Amplificação de memória ao descomprimir valores CrabPack LZ4 corrompidos** (`src/store/compress.rs`, `append_packed` e `with_packed_value`): achada pelo fuzzing. Um `original_len` declarado de até 512 MiB com poucos bytes comprimidos fazia o decoder alocar e zerar o buffer inteiro antes de perceber que o bloco não podia expandir tanto. Agora um bloco LZ4 com `original_len` acima de ~255x o tamanho armazenado é rejeitado como corrompido antes de alocar. Regressão: `lz4_decompress_rejects_implausible_original_len_without_allocating`.
 
 ### Alterado
+- O *lazy-free* continua parcial: entradas em spill, objetos com até 64 elementos e a remoção dos arquivos de spill do flush seguem síncronos. Num servidor ocioso o mimalloc pode manter parte do RSS até cada thread de I/O voltar a alocar.
 - **CI:** o `redis-server` de referência dos testes diferenciais no Linux vem da imagem oficial `redis` 8.10.2 fixada por digest, em vez de `packages.redis.io` (o endpoint da chave GPG passou a devolver 403). O passo imprime a versão, exige a major 8 e falha se faltar alguma biblioteca.
 - **CI:** `actions/checkout` (v7), `actions/configure-pages` (v6), `actions/deploy-pages` (v5), `actions/upload-pages-artifact` (v5), `docker/setup-qemu-action` (v4), `docker/setup-buildx-action` (v4), `docker/login-action` (v4) e `docker/build-push-action` (v7) atualizadas para versões que rodam em Node 24, mantendo o pin por SHA completo.
 

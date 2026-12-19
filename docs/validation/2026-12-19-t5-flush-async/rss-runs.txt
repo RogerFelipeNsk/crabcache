@@ -1,0 +1,12 @@
+RSS ASYNC: populated=109 MB, cmd=0.21 ms, used_memory right after=0, RSS right after=109 MB, idle=109 MB, after light traffic=42 MB
+RSS SYNC: populated=109 MB, cmd=10.52 ms, used_memory right after=0, RSS right after=109 MB, idle=44 MB, after light traffic=44 MB
+RSS ASYNC: populated=109 MB, cmd=0.27 ms, used_memory right after=0, RSS right after=109 MB, idle=15 MB, after light traffic=15 MB
+RSS SYNC: populated=109 MB, cmd=11.28 ms, used_memory right after=0, RSS right after=109 MB, idle=53 MB, after light traffic=53 MB
+RSS ASYNC: populated=109 MB, cmd=0.18 ms, used_memory right after=0, RSS right after=109 MB, idle=51 MB, after light traffic=51 MB
+RSS SYNC: populated=109 MB, cmd=10.41 ms, used_memory right after=0, RSS right after=109 MB, idle=3 MB, after light traffic=3 MB
+RSS ASYNC: populated=107 MB, cmd=1.83 ms, used_memory right after=0, RSS right after=108 MB, idle=3 MB, after light traffic=3 MB
+RSS SYNC: populated=107 MB, cmd=13.43 ms, used_memory right after=0, RSS right after=92 MB, idle=36 MB, after light traffic=36 MB
+RSS ASYNC: populated=107 MB, cmd=0.32 ms, used_memory right after=0, RSS right after=108 MB, idle=41 MB, after light traffic=41 MB
+RSS SYNC: populated=109 MB, cmd=10.07 ms, used_memory right after=0, RSS right after=109 MB, idle=109 MB, after light traffic=89 MB
+RSS ASYNC: populated=109 MB, cmd=0.20 ms, used_memory right after=0, RSS right after=109 MB, idle=109 MB, after light traffic=110 MB
+RSS SYNC: populated=109 MB, cmd=9.84 ms, used_memory right after=0, RSS right after=109 MB, idle=109 MB, after light traffic=110 MB
