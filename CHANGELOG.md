@@ -10,6 +10,9 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Alterado
 - **CI:** o `redis-server` de referência dos testes diferenciais no Linux vem da imagem oficial `redis` 8.10.2 fixada por digest, em vez de `packages.redis.io` (o endpoint da chave GPG passou a devolver 403). O passo imprime a versão, exige a major 8 e falha se faltar alguma biblioteca.
 
+### Corrigido
+- **Tiered Storage: chave perdida quando a compressão em background rodava antes do despejo** (`src/store/spill.rs`, `Shard::evict_one`): `--spill-min-size` era comparado com o tamanho já comprimido, então um valor muito compressível (ex.: 1,6 KB → 13 bytes) deixava de ser elegível ao spill e era despejado de verdade, dependendo só do timing do CrabPack. Agora o limite usa o tamanho lógico (original, para entradas CrabPack). Regressão: `min_size_uses_logical_size_for_packed_entries`; também corrige o teste instável `tiered_storage_ram_crabpack_nvme_and_cleanup`.
+
 ## [0.15.1] - 2026-12-16
 
 Corrige a persistência no Linux arm64 e na imagem Docker. **Quem usa `appendonly` em Linux arm64 (AWS Graviton, Docker em Apple Silicon, Raspberry Pi) deve atualizar.** Notas em [docs/releases/v0.15.1.md](docs/releases/v0.15.1.md).
