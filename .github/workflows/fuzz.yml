@@ -44,7 +44,11 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p "corpus/$TARGET"
-          cargo +nightly fuzz run "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
+          # cargo-fuzz defaults --target to the triple it was built for. The prebuilt binary that
+          # install-action downloads is musl, whose std the nightly toolchain does not have and which
+          # cannot take the sanitizer. Name the runner's own host triple instead.
+          HOST=$(rustc +nightly -vV | sed -n 's/^host: //p')
+          cargo +nightly fuzz run --target "$HOST" "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- \
             -max_total_time="$SECONDS_PER_TARGET" -timeout=10 -rss_limit_mb=2048
       - name: Upload crash inputs
         if: failure()
